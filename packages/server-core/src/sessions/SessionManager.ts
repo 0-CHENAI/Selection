@@ -1,7 +1,7 @@
 import { LatestTaskQueue } from '../services/latest-task-queue.ts'
 import { OfficePreviewService, OFFICE_SAMPLE_READ_ONLY, officePreviewBytes, verifyOfficeSelection } from '../reliability/office-preview'
 import { matchOfficeCasePreview, prepareOfficeCasePreview, removeOfficeCasePreviews } from '../services/office-case-preview'
-import { getOfficePageCaptureHost, renderOfficePages } from '../services/office-page-render'
+import { getOfficePageCaptureHost, renderOfficePages, renderPptxSlideDigests } from '../services/office-page-render'
 import { projectHistory } from './project-history'
 import { buildChatPlan, chatInputHash, chatRequestKey } from '../tasks/chat-plan'
 import { loadTaskDocument, saveTaskDocument, serializeTaskYaml, planValueKey } from '@craft-agent/shared/tasks'
@@ -192,7 +192,22 @@ import { generatePresentationImage } from '../services/ppt-image-generate'
 import { pptRouteMismatch } from '../services/ppt-route'
 import { createTemplateTaskProject } from '../services/ppt-template-project'
 import { recordVisualInspection } from '../services/ppt-visual-record'
-import { PptVisualTurn, markVisualDeliveryBlocked, pptVisualBlock, readVisualRender, takeHeadlessVisualRenders, visualSha256, type PptVisualBlock } from '../services/ppt-visual-verdict'
+import {
+  PptVisualTurn,
+  carryUnchangedVisualVerdict,
+  hasCleanSlideDigestBaseline,
+  markVisualDeliveryBlocked,
+  pptVisualBlock,
+  readPendingPptVisualBlocks,
+  readVisualRender,
+  saveLastPptVisualBlocks,
+  takeHeadlessVisualRenders,
+  visualSha256,
+  type DirectReviewOutcome,
+  type PendingPptVisualBlock,
+  type PptVisualBlock,
+  type PptVisualRender,
+} from '../services/ppt-visual-verdict'
 import { assertOfficeSelectionFresh, buildOfficeInjection, executeOfficeTemplates, getOfficeBusinessRoot, listOfficeTemplates, officeFingerprint, officeUserMaterialNote, preserveOfficeInjection, reconcileOfficeInjection, routedOfficeSkillNote, selectOfficeRequest } from '../services/office-catalog'
 import { buildPptTurnPrompt, clearStalePptGenerating, ensurePptChecks, exportIncrementalPptx, isPptGenerating, markPptGenerating, pptTurnRun, readPptProgress, readPptRun, validatePptRevision, watchPptDeck, writePptRun } from '../services/ppt-live'
 import { type Session, type SessionEvent, type FileAttachment, type SendMessageOptions, type UnreadSummary, type RemoteSessionTransferPayload, type ImportRemoteSessionTransferResult, type SwarmRunDetailsDto, type SwarmRunNodeDto, RPC_CHANNELS, generateMessageId, OFFICE_FOLLOW_UP_ATTACHMENT_CONFLICT, directedOfficeElements, officeSelectionAttachmentConflict, OFFICE_CASE_PREVIEW_SESSION } from '@craft-agent/shared/protocol'
@@ -5503,16 +5518,29 @@ export class SessionManager implements ISessionManager {
               previewHtml: (path, sha256) => this.officePreviews.htmlFor(path, sha256),
             })
             try {
-              const recorded = recordVisualInspection(getSessionStoragePath(managed.workspace.rootPath, managed.id), outcome.file, outcome.renderer, outcome.images.map(image => ({ label: image.label, path: image.path })))
+              const recorded = recordVisualInspection(
+                getSessionStoragePath(managed.workspace.rootPath, managed.id),
+                outcome.file,
+                outcome.renderer,
+                outcome.images.map(image => ({ label: image.label, path: image.path })),
+                outcome.sourceSha256,
+              )
               if (recorded.atLimit) outcome.notes = [...(outcome.notes ?? []), `这份文件的原生读图已有 ${recorded.rounds} 轮，上限是 3 轮。不要再开新的一轮，也不要改用 OCR。`]
             } catch { /* A missing record must not hide the page images. */ }
             if (outcome.kind === 'pptx' && outcome.sourceSha256) {
               const pages = outcome.images.filter(image => !image.truncated && /^\d+$/.test(image.label))
                 .map(image => ({ page: Number(image.label), path: image.path, sha256: visualSha256(Buffer.from(image.data, 'base64')) }))
-              visual?.addRender(
-                { path: outcome.file, sha256: outcome.sourceSha256, pages },
-                managed.agent?.currentModelSupportsImages?.() === true,
-              )
+              if (pages.length > 0) {
+                visual?.addRender(
+                  {
+                    path: outcome.file,
+                    sha256: outcome.sourceSha256,
+                    pages: pages as PptVisualRender['pages'],
+                    ...(outcome.slideDigests ? { slideDigests: outcome.slideDigests } : {}),
+                  },
+                  managed.agent?.currentModelSupportsImages?.() === true,
+                )
+              }
             }
             return outcome
           },
@@ -8407,9 +8435,13 @@ export class SessionManager implements ISessionManager {
       const sourceFailNote = managed.sourceSyncFailures?.length
         ? `\n\n${sourceSyncModelReminder(managed.sourceSyncFailures)}`
         : ''
+      const pendingPptBlocks = readPendingPptVisualBlocks(chatSessionDir)
+      const pptBlockNote = pendingPptBlocks.length
+        ? `\n\n${this.formatPendingPptVisualBlockNote(pendingPptBlocks)}`
+        : ''
       const chatMessage = priorTaskList?.some(item => item.status !== 'completed')
-        ? `${currentInput}${imageSkipNote}${sourceFailNote}\n\n<conversation_task_list>${JSON.stringify(priorTaskList)}</conversation_task_list>\nThis is the last saved conversation plan. If continuing that goal, resume remaining items and preserve completed work; if the user changed the goal, replace the list. It grants no delegation or workflow authority.`
-        : `${currentInput}${imageSkipNote}${sourceFailNote}`
+        ? `${currentInput}${imageSkipNote}${sourceFailNote}${pptBlockNote}\n\n<conversation_task_list>${JSON.stringify(priorTaskList)}</conversation_task_list>\nThis is the last saved conversation plan. If continuing that goal, resume remaining items and preserve completed work; if the user changed the goal, replace the list. It grants no delegation or workflow authority.`
+        : `${currentInput}${imageSkipNote}${sourceFailNote}${pptBlockNote}`
       officeTiming = new OfficeTurnTiming(
         !!(managed.office || pptRun || userMessage.officeDocumentPath || managed.isolatedWorkspace?.officeDocumentPath
           || [...(attachments ?? []), ...(storedAttachments ?? [])].some(file => isTimedOfficeFile(file.name))),
@@ -8418,7 +8450,9 @@ export class SessionManager implements ISessionManager {
       )
       this.officeTurnTimings.set(managed, { generation: myGeneration, timing: officeTiming })
       takeHeadlessVisualRenders(chatSessionDir)
-      this.pptVisualTurns.set(managed, new PptVisualTurn())
+      const pptVisualTurn = new PptVisualTurn()
+      pptVisualTurn.setPendingDeliveryTargets(pendingPptBlocks.map(item => item.path))
+      this.pptVisualTurns.set(managed, pptVisualTurn)
       const chatIterator = this.runAnswerDelivery(managed, agent, this.runProgressExecution(managed, agent, chatMessage, preparedImages.attachments, chatOptions), chatOptions)
       this.announceRegenerateReplacement(managed)
       sessionLog.info('Got chat iterator, starting iteration...')
@@ -10067,7 +10101,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
         (content, hash) => saveBodyFeedbackVersion(getSessionStoragePath(managed.workspace.rootPath, managed.id), content, hash))
       const ppt = await this.pptDeliveryAnswer(managed, answer.content, changedArtifacts)
       answer.content = ppt.content
-      answer.artifactVersions = await this.captureChangedArtifacts(managed, state.userMessageId, submission.artifactVersionTitle, answer.content, ppt.blocked, changedArtifacts)
+      answer.artifactVersions = await this.captureChangedArtifacts(managed, state.userMessageId, submission.artifactVersionTitle, answer.content, ppt.blocked, changedArtifacts, ppt.resolved)
       if (managed.stopRequested || managed.processingGeneration !== state.generation || managed.answerDelivery !== state) throw new Error('Answer delivery was interrupted.')
       managed.messages.push(answer)
       state.committedMessageId = answer.id
@@ -10212,7 +10246,39 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     if (block) throw new Error(block)
   }
 
-  private savePptVisualVerdict(managed: ManagedSession, review: ReturnType<PptVisualTurn['finishReview']>): void {
+  private pptVisualBaseDirs(managed: ManagedSession): string[] {
+    const dirs = [
+      managed.isolatedWorkspace?.directory,
+      managed.workingDirectory,
+      getSessionStoragePath(managed.workspace.rootPath, managed.id),
+      managed.workspace.rootPath,
+    ].filter((dir): dir is string => typeof dir === 'string' && dir.length > 0)
+    return [...new Set(dirs)]
+  }
+
+  private formatPendingPptVisualBlockNote(blocks: readonly PendingPptVisualBlock[]): string {
+    const lines = blocks.map(item => {
+      const reason = item.reason === 'failed'
+        ? `failed (${(item.findings ?? []).map(finding => `slide ${finding.page}: ${finding.issue}`).join('; ') || 'visual defects'})`
+        : item.reason === 'coverage'
+          ? `coverage missing for slides ${(item.pages ?? []).join(', ')}`
+          : item.reason === 'stale'
+            ? 'stale (saved file changed after last visual review)'
+            : 'missing verified visual review result'
+      const detail = item.detail ? ` [detail: ${item.detail}]` : ''
+      return `- ${item.path}: ${reason}${detail}`
+    })
+    return [
+      '<ppt_g4_delivery_blocked>',
+      'Your previous reply was replaced by the host G4 PowerPoint visual-review gate (the user did NOT see your draft completion message and no deliverable card was published).',
+      'Still blocked:',
+      ...lines,
+      'If the user is asking to continue or deliver this PowerPoint, do NOT claim it was already delivered. Visually verify the exact saved .pptx file above (via office_render or deck-cli.mjs screenshot + Read/call_llm) and submit the structured G4 result (<ppt_g4>...</ppt_g4> or call_llm pptReview) matching that exact file path.',
+      '</ppt_g4_delivery_blocked>',
+    ].join('\n')
+  }
+
+  private savePptVisualVerdict(managed: ManagedSession, review: DirectReviewOutcome | undefined): void {
     if (!review) return
     const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
     try {
@@ -10220,16 +10286,32 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       const action = readPptRun(dir)?.action
       const local = !!managed.artifactCandidateInventory?.existedAtStart(path)
         && action !== 'generate' && action !== 'restyle' && action !== 'recolor'
-      this.pptVisualTurns.get(managed)?.recordVerdict(dir, review.render, review.verdict, local)
+      this.pptVisualTurns.get(managed)?.recordVerdict(dir, review.render, review.verdict, local, review.carriedPages)
     } catch (error) {
       sessionLog.warn('PPT visual verdict could not be recorded', { sessionId: managed.id, error })
     }
   }
 
-  private async pptDeliveryAnswer(managed: ManagedSession, markdown: string, precomputedChanged?: readonly string[]): Promise<{ content: string; blocked: string[] }> {
+  private async pptDeliveryAnswer(managed: ManagedSession, markdown: string, precomputedChanged?: readonly string[]): Promise<{ content: string; blocked: string[]; resolved: string[] }> {
     const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
+    const visual = this.pptVisualTurns.get(managed)
+    const baseDirs = this.pptVisualBaseDirs(managed)
+    const action = readPptRun(dir)?.action
+    const allowLocalForPath = (canonical: string) => !!managed.artifactCandidateInventory?.existedAtStart(canonical)
+      && action !== 'generate' && action !== 'restyle' && action !== 'recolor'
+    let directReviewRejection: string | undefined
     const content = markdown.replace(/<ppt_g4>([\s\S]*?)<\/ppt_g4>/g, (_, packet: string) => {
-      this.savePptVisualVerdict(managed, this.pptVisualTurns.get(managed)?.directReview(packet.trim()))
+      const outcome = visual?.inspectDirectReview(packet.trim(), {
+        sessionDir: dir,
+        baseDirs,
+        allowLocalScope: allowLocalForPath,
+      })
+      if (outcome?.ok) {
+        this.savePptVisualVerdict(managed, { render: outcome.render, verdict: outcome.verdict, carriedPages: outcome.carriedPages })
+      } else if (outcome) {
+        directReviewRejection = outcome.reason
+        sessionLog.warn('PPT <ppt_g4> packet rejected', { sessionId: managed.id, reason: outcome.reason })
+      }
       return ''
     })
     const changedFiles = precomputedChanged ?? managed.artifactCandidateInventory?.changed() ?? []
@@ -10250,13 +10332,57 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     }
     const blocks: Array<{ path: string; result: PptVisualBlock }> = []
     for (const path of candidates) {
-      const result = pptVisualBlock(dir, path)
+      let result = pptVisualBlock(dir, path)
+      if ((result?.reason === 'missing' || result?.reason === 'stale') && visual?.propagatePassingVerdict(dir, path)) {
+        result = pptVisualBlock(dir, path)
+      }
+      if (result?.reason === 'stale') {
+        const proof = visual?.freshProofForFile(path)
+        if (proof && carryUnchangedVisualVerdict(dir, path, proof)) {
+          result = pptVisualBlock(dir, path)
+        } else if (hasCleanSlideDigestBaseline(dir, path)) {
+          const computed = await renderPptxSlideDigests(path, {
+            previewHtml: (targetPath, sha256) => this.officePreviews.htmlFor(targetPath, sha256),
+          })
+          if (computed && carryUnchangedVisualVerdict(dir, path, { sha256: computed.sha256, slideDigests: computed.slideDigests })) {
+            result = pptVisualBlock(dir, path)
+          }
+        }
+      }
       if (result) {
         blocks.push({ path, result })
         try { markVisualDeliveryBlocked(dir, path) } catch { /* The final answer still reports the blocker. */ }
       }
     }
-    if (!blocks.length) return { content, blocked: [] }
+    if (!blocks.length) {
+      // Collect any previously blocked PPTX targets whose G4 verdict passed in
+      // this follow-up turn without modifying the deck bytes, so a delivery card
+      // is published when the resumed review succeeds.
+      const resolved: string[] = []
+      const pendingTargets = visual?.pendingDeliveryTargets() ?? []
+      for (const target of pendingTargets) {
+        try {
+          if (!existsSync(target)) continue
+          let targetBlock = pptVisualBlock(dir, target)
+          if ((targetBlock?.reason === 'missing' || targetBlock?.reason === 'stale') && visual?.propagatePassingVerdict(dir, target)) {
+            targetBlock = pptVisualBlock(dir, target)
+          }
+          if (!targetBlock) resolved.push(target)
+        } catch { /* Ignore vanished or inaccessible targets. */ }
+      }
+      // Prune resolved entries from last-block.json once a previously blocked deck passes.
+      if (candidates.size > 0 || resolved.length > 0) readPendingPptVisualBlocks(dir)
+      return { content, blocked: [], resolved }
+    }
+    try {
+      saveLastPptVisualBlocks(dir, blocks.map(({ path, result }) => ({
+        path,
+        reason: result.reason,
+        ...(result.pages?.length ? { pages: result.pages } : {}),
+        ...(result.findings?.length ? { findings: result.findings } : {}),
+        ...(directReviewRejection ? { detail: directReviewRejection } : {}),
+      })))
+    } catch { /* Persisting the next-turn reminder is best-effort. */ }
     const escape = (text: string) => text.replace(/[\\`*_{}\[\]()<>#!|]/g, '\\$&').replace(/\s+/g, ' ').trim()
     const translate = (key: string, fallback: string, values: Record<string, string | number | undefined> = {}) =>
       i18n.isInitialized ? String(i18n.t(key, { ...values, defaultValue: fallback }))
@@ -10276,7 +10402,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       const mismatch = result.reason === 'missing' && (managed.agent?.currentModelSupportsImages?.() === false || markdown.includes('image_capability_mismatch'))
       return `**${name}** — ${reason}${mismatch ? ' (`image_capability_mismatch`)' : ''}`
     })
-    return { content: [heading, ...message].join('\n\n'), blocked: blocks.map(block => block.path) }
+    return { content: [heading, ...message].join('\n\n'), blocked: blocks.map(block => block.path), resolved: [] }
   }
 
   /** Finish file discovery before the answer is persisted and published. */
@@ -10287,6 +10413,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     answerMarkdown = '',
     blocked: string[] = [],
     precomputedChanged?: readonly string[],
+    resolvedBlockedTargets: readonly string[] = [],
   ): Promise<Message['artifactVersions']> {
     const inventory = managed.artifactCandidateInventory
     const tracker = managed.conversationArtifactVersions
@@ -10296,6 +10423,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       const blockedLocations = new ArtifactLocationSet(blocked)
       const isBlocked = (path: string) => blockedLocations.size > 0 && blockedLocations.has(path)
       const candidates: string[] = []
+      const forcedPublish: string[] = []
       const candidateLocations = new ArtifactLocationSet()
       const editedExistingLocations = new ArtifactLocationSet()
       const changedFiles = precomputedChanged ?? inventory?.changed() ?? []
@@ -10308,6 +10436,19 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
           candidateLocations.add(safe)
           candidates.push(safe)
           if (inventory?.existedAtStart(path)) editedExistingLocations.add(safe)
+        } catch { /* Inaccessible or deleted files cannot be opened from a card. */ }
+      }
+      for (const path of resolvedBlockedTargets) {
+        if (isBlocked(path)) continue
+        if (!isArtifactCardPath(path)) continue
+        try {
+          const safe = await authorize(path)
+          if (!isArtifactCardPath(safe)) continue
+          forcedPublish.push(safe)
+          if (!candidateLocations.has(safe)) {
+            candidateLocations.add(safe)
+            candidates.push(safe)
+          }
         } catch { /* Inaccessible or deleted files cannot be opened from a card. */ }
       }
       // Explicit destinations outside the scanned roots are discoverable through
@@ -10325,7 +10466,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
           }
         } catch { /* A missing or inaccessible link is a citation, not a card. */ }
       }
-      const versions = await tracker.capture(answerMarkdown, `${managed.id}/${userMessageId}`, title, candidates, !inventory, blocked, authorize)
+      const versions = await tracker.capture(answerMarkdown, `${managed.id}/${userMessageId}`, title, candidates, !inventory, blocked, authorize, forcedPublish)
       const missing = managed.messages.flatMap(message => message.artifactVersions?.filter(ref => !ref.artifactId).map(ref => ref.versionId) ?? [])
       const prior = missing.length ? withArtifactIdentities(managed.messages, tracker.store.versionArtifactIds(missing)) : managed.messages
       return numberSessionArtifactRefs(prior, versions.map(ref =>
@@ -10388,7 +10529,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     let rollbackFeedback: (() => void) | undefined
     try {
       const ppt = await this.pptDeliveryAnswer(managed, draft.content, changedArtifacts)
-      const artifactVersions = await this.captureChangedArtifacts(managed, state.userMessageId, undefined, ppt.content, ppt.blocked, changedArtifacts)
+      const artifactVersions = await this.captureChangedArtifacts(managed, state.userMessageId, undefined, ppt.content, ppt.blocked, changedArtifacts, ppt.resolved)
       if (!isActive()) throw new Error('Answer delivery was interrupted.')
       this.assertAnswerReady(managed, state, draft.content)
       if (!changedArtifacts) this.assertOfficeDeliveryReady(managed)
@@ -14734,7 +14875,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
               const changedArtifacts = managed.artifactCandidateInventory?.changed()
               const ppt = await this.pptDeliveryAnswer(managed, content, changedArtifacts)
               assistantMessage.content = ppt.content
-              assistantMessage.artifactVersions = await this.captureChangedArtifacts(managed, owner.id, undefined, ppt.content, ppt.blocked, changedArtifacts)
+              assistantMessage.artifactVersions = await this.captureChangedArtifacts(managed, owner.id, undefined, ppt.content, ppt.blocked, changedArtifacts, ppt.resolved)
             } catch (error) {
               sessionLog.warn('Artifact version recording failed for streamed answer', { sessionId, messageId: assistantMessage.id, error })
             }
@@ -14821,7 +14962,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       case 'tool_start': {
         if (managed.answerDelivery?.committedMessageId) break
         if (/^(?:mcp__session__)?call_llm$/.test(event.toolName) && event.input) {
-          this.pptVisualTurns.get(managed)?.beginReview(event.toolUseId, event.input)
+          this.pptVisualTurns.get(managed)?.beginReview(event.toolUseId, event.input, this.pptVisualBaseDirs(managed))
         }
         if (toolCallBypassesWorkspaceCache(event.toolName)) {
           managed.usedExternalToolsThisTurn = true
@@ -14974,7 +15115,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
         const previewToolName = event.toolName ?? priorTool?.toolName ?? ''
         const visual = this.pptVisualTurns.get(managed)
         if (visual && !event.parentToolUseId) {
-          if (/^(?:Bash|bash|shell)$/.test(previewToolName) && /(?:^|[\\/\s"'])deck-cli\.mjs["']?\s+screenshot\b/i.test(String(priorTool?.toolInput?.command ?? ''))) {
+          if (/^(?:Bash|bash|shell)$/.test(previewToolName) && /(?:^|[\\/\s"'])deck-cli\.mjs["']?\s+(?:screenshot\b|render\b[\s\S]*--screenshot\b)/i.test(String(priorTool?.toolInput?.command ?? ''))) {
             const renders = takeHeadlessVisualRenders(getSessionStoragePath(managed.workspace.rootPath, managed.id))
             for (const render of renders) visual.addRender(render)
             if (renders.length === 0 && !event.isError) {
@@ -14985,7 +15126,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
             this.savePptVisualVerdict(managed, visual.finishReview(event.toolUseId, event.result))
           } else if (!event.isError && /^Read$/i.test(previewToolName) && event.content?.some(item => item.type === 'image')) {
             const path = priorTool?.toolInput?.path ?? priorTool?.toolInput?.file_path
-            if (typeof path === 'string') visual.noteRead(resolve(managed.workingDirectory ?? managed.workspace.rootPath, path))
+            if (typeof path === 'string') visual.noteRead(path, this.pptVisualBaseDirs(managed))
           }
         }
         const toolPurpose = priorTool?.toolPurpose ?? (/^(?:mcp__session__|session__)?submit_answer$/.test(previewToolName) ? 'answer-delivery' : 'work')

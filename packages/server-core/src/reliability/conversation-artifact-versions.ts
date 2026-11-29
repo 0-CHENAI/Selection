@@ -190,13 +190,15 @@ export class ConversationArtifactVersions {
       } catch { this.onFailure() }
     }
   }
-  async capture(markdown: string, sourceRunId: string, aiTitle?: string, changedPaths: readonly string[] = [], includeAnswerLinks = true, excludedPaths: readonly string[] = [], authorizeOverride?: (path: string) => Promise<string>): Promise<ArtifactDeliveryRef[]> {
+  async capture(markdown: string, sourceRunId: string, aiTitle?: string, changedPaths: readonly string[] = [], includeAnswerLinks = true, excludedPaths: readonly string[] = [], authorizeOverride?: (path: string) => Promise<string>, forcedPublishPaths: readonly string[] = []): Promise<ArtifactDeliveryRef[]> {
     const authorize = authorizeOverride ?? this.authorize
     const title = suppliedVersionTitle(aiTitle) ?? artifactVersionTitle(markdown)
     const deliveries = new Map<string, string>()
-    const writtenPaths = [...changedPaths, ...this.pendingWrites]
+    const writtenPaths = [...changedPaths, ...forcedPublishPaths, ...this.pendingWrites]
     const excludedLocations = new ArtifactLocationSet(excludedPaths)
     const excluded = (path: string) => excludedLocations.size > 0 && excludedLocations.has(path)
+    const forcedPublishLocations = new ArtifactLocationSet(forcedPublishPaths)
+    const isForcedPublish = (path: string) => forcedPublishLocations.size > 0 && forcedPublishLocations.has(path)
     const writtenByLocation = new ArtifactLocationMap<string>()
     for (const path of writtenPaths) writtenByLocation.setIfAbsent(path, path)
 
@@ -325,8 +327,9 @@ export class ConversationArtifactVersions {
           const after = this.store.capture(record.id, sourceRunId, title, title ? 'assistant' : undefined)
           const current = after.versions.find(version => version.id === after.currentVersion)!
           const restored = after.lastRestore?.versionId === current.id && after.lastRestore.sourceRunId === sourceRunId
-          if (baseline?.versionId === current.id && !restored) continue
-          if (!baseline && current.sourceRunId !== sourceRunId && !restored) continue
+          const forcedPublish = isForcedPublish(record.path) || isForcedPublish(published)
+          if (!forcedPublish && baseline?.versionId === current.id && !restored) continue
+          if (!forcedPublish && !baseline && current.sourceRunId !== sourceRunId && !restored) continue
           const change = restored || current.restoredFrom ? 'restored' : current.ordinal === 1 ? 'created' : 'modified'
           result.push({ path: published, artifactId: record.id, versionId: current.id, ordinal: current.ordinal!, change })
         } catch { this.onFailure() }

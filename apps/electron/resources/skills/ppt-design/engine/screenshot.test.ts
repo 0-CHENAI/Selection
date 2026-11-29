@@ -105,3 +105,32 @@ test('bundled CLI renders each saved revision at a path isolated from OfficeCLI 
   }
   expect(new Set(sources).size).toBe(2)
 })
+
+test('bundled CLI render --screenshot persists pptVisualRender receipt for the saved deck', async () => {
+  const { dir, cli } = renderer()
+  const outPptx = join(dir, 'rendered.pptx')
+  const shotsDir = join(dir, 'slides')
+  const session = join(dir, 'session')
+  const receipts = join(session, 'data', 'ppt-visual-renders')
+  const deckPath = join(import.meta.dir, '../styles/dsh-cartesian/deck.json')
+  const child = Bun.spawn([
+    process.execPath,
+    join(import.meta.dir, 'deck-cli.mjs'),
+    'render',
+    deckPath,
+    '--out',
+    outPptx,
+    '--screenshot',
+    shotsDir,
+    '--officecli',
+    cli,
+  ], { env: { ...process.env, CRAFT_SESSION_DIR: session }, stdout: 'pipe', stderr: 'pipe' })
+  const body = JSON.parse(await new Response(child.stdout).text())
+  expect(await child.exited).toBe(0)
+  expect(body.status).toBe('ok')
+  expect(body.pptVisualRender).toBeDefined()
+  expect(body.pptVisualRender.path).toBe(realpathSync(outPptx))
+  expect(body.pptVisualRender.pages).toHaveLength(body.pages)
+  expect(readdirSync(receipts)).toHaveLength(1)
+  expect(readFileSync(join(receipts, readdirSync(receipts)[0]!), 'utf8')).toBe(JSON.stringify(body.pptVisualRender))
+})

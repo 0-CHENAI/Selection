@@ -560,6 +560,141 @@ describe('explicit answer delivery lifecycle (#330)', () => {
     expect(prompts).toHaveLength(1)
   })
 
+  it('consumes receipts from deck-cli render --screenshot and allows same-turn copies to final path', async () => {
+    const tempPath = join(root, 'outputs-render.pptx')
+    const finalPath = join(root, 'desktop-render.pptx')
+    const receipts = join(getSessionPath(root, managed.id), 'data', 'ppt-visual-renders')
+    const body = `Delivered to [Final](<${finalPath}>).`
+    const coveredPages = [1, 2, 3, 4, 5]
+    install(async function* () {
+      const pptx = readFileSync(fixturePptx)
+      writeFileSync(tempPath, pptx)
+      yield { type: 'tool_start', toolName: 'Bash', toolUseId: 'render',
+        input: { command: 'bun engine/deck-cli.mjs render data/deck.json --out outputs-render.pptx --screenshot data/slides | head -c 120' } }
+      const pages = coveredPages.map(page => {
+        const image = join(root, `render-slide-${page}.png`)
+        const bytes = Buffer.from(`rendered slide ${page}`)
+        writeFileSync(image, bytes)
+        return { page, path: image, sha256: visualSha256(bytes) }
+      })
+      mkdirSync(receipts, { recursive: true })
+      writeFileSync(join(receipts, '1234-00000000-0000-4000-8000-000000000001.json'),
+        JSON.stringify({ path: tempPath, sha256: visualSha256(pptx), pages }))
+      yield { type: 'tool_result', toolName: 'Bash', toolUseId: 'render', isError: false,
+        result: '{"status":"ok","issues":[]' }
+      for (const page of pages) {
+        yield { type: 'tool_start', toolName: 'Read', toolUseId: `read-${page.page}`, input: { file_path: page.path } }
+        yield { type: 'tool_result', toolName: 'Read', toolUseId: `read-${page.page}`, isError: false,
+          result: 'image', content: [{ type: 'image', data: 'aQ==', mimeType: 'image/png' }] }
+      }
+      writeFileSync(finalPath, pptx)
+      rmSync(tempPath)
+      const packet = JSON.stringify({ path: finalPath, coveredPages, verdict: 'pass', findings: [] })
+      yield { type: 'text_complete', text: `${body}\n\n<ppt_g4>${packet}</ppt_g4>`, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'ppt-copy', sdkMessageId: 'ppt-copy-sdk' }
+      yield { type: 'complete' }
+    })
+    await manager.sendMessage(managed.id, 'Create a PowerPoint on Desktop.')
+    const final = managed.messages.find(message => message.answerCommitted)!
+    expect(final.content).toContain('Delivered to')
+    expect(final.content).not.toContain('<ppt_g4>')
+    expect(final.content).not.toContain('G4')
+    expect(final.artifactVersions ?? []).toHaveLength(1)
+  })
+
+  it('informs the model on the next turn when a previous PowerPoint delivery was blocked by G4', async () => {
+    const path = join(root, 'blocked-next-turn.pptx')
+    const pptx = readFileSync(fixturePptx)
+    const coveredPages = [1, 2, 3, 4, 5]
+    install(async function* (index) {
+      if (index === 1) {
+        writeFileSync(path, pptx)
+        yield { type: 'text_complete', text: 'Done.', isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 't1', sdkMessageId: 's1' }
+        yield { type: 'complete' }
+        return
+      }
+      if (index === 3) {
+        yield { type: 'text_complete', text: 'You are welcome.', isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 't3', sdkMessageId: 's3' }
+        yield { type: 'complete' }
+        return
+      }
+      const pages = coveredPages.map(page => {
+        const image = join(root, `t2-slide-${page}.png`)
+        const bytes = Buffer.from(`t2 slide ${page}`)
+        writeFileSync(image, bytes)
+        return { page, path: image, sha256: visualSha256(bytes) }
+      })
+      yield { type: 'tool_start', toolName: 'Bash', toolUseId: 'render2', input: { command: 'bun engine/deck-cli.mjs screenshot blocked-next-turn.pptx --pages 5 --out slides' } }
+      yield { type: 'tool_result', toolName: 'Bash', toolUseId: 'render2', isError: false,
+        result: JSON.stringify({ pptVisualRender: { path, sha256: visualSha256(pptx), pages } }) }
+      yield { type: 'tool_start', toolName: 'mcp__session__call_llm', toolUseId: 'review2',
+        input: { pptReview: { path, pages: coveredPages }, attachments: pages.map(page => page.path) } }
+      yield { type: 'tool_result', toolName: 'mcp__session__call_llm', toolUseId: 'review2', isError: false,
+        result: JSON.stringify({ coveredPages, verdict: 'pass', findings: [] }) }
+      yield { type: 'text_complete', text: 'Verified and delivered.', isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 't2', sdkMessageId: 's2' }
+      yield { type: 'complete' }
+    })
+    await manager.sendMessage(managed.id, 'Build a deck.')
+    expect(managed.messages.findLast(m => m.answerCommitted)?.content).toContain('G4')
+    expect(managed.messages.findLast(m => m.answerCommitted)?.artifactVersions ?? []).toHaveLength(0)
+    await manager.sendMessage(managed.id, 'Continue.')
+    expect(prompts[1]).toContain('<ppt_g4_delivery_blocked>')
+    expect(prompts[1]).toContain('blocked-next-turn.pptx')
+    const resumed = managed.messages.findLast(m => m.answerCommitted)!
+    expect(resumed.content).toContain('Verified and delivered.')
+    expect(resumed.artifactVersions).toHaveLength(1)
+    expect(resumed.artifactVersions?.[0]?.path).toContain('blocked-next-turn.pptx')
+    expect(resumed.artifactVersions?.[0]?.change).toBe('created')
+    await manager.sendMessage(managed.id, 'Thanks.')
+    expect(prompts[2]).not.toContain('<ppt_g4_delivery_blocked>')
+  })
+
+  it('propagates a reviewed temporary copy over a previously delivered stale destination even after temp cleanup', async () => {
+    const dir = getSessionPath(root, managed.id)
+    const draftPath = join(root, 'draft-replace.pptx')
+    const finalPath = join(root, 'final-replace.pptx')
+    const pptx = readFileSync(fixturePptx)
+    const coveredPages = [1, 2, 3, 4, 5]
+    // Seed an earlier passing verdict on finalPath for older bytes -> overwriting makes it stale.
+    writeFileSync(finalPath, pptx)
+    const oldPages = coveredPages.map(page => {
+      const image = join(root, `old-slide-${page}.png`)
+      const bytes = Buffer.from(`old slide ${page}`)
+      writeFileSync(image, bytes)
+      return { page, path: image, sha256: visualSha256(bytes) }
+    })
+    recordVisualVerdict(dir, { path: finalPath, sha256: visualSha256(pptx), pages: oldPages }, { coveredPages, verdict: 'pass', findings: [] })
+
+    // Create a visually distinct valid PPTX revision (append a trailing comment byte to ZIP? Use a real modified copy by re-zipping with updated XML!)
+    const updatedBytes = Buffer.concat([pptx, Buffer.from('\n')])
+    install(async function* () {
+      writeFileSync(draftPath, updatedBytes)
+      const newPages = coveredPages.map(page => {
+        const image = join(root, `new-slide-${page}.png`)
+        const bytes = Buffer.from(`new slide ${page}`)
+        writeFileSync(image, bytes)
+        return { page, path: image, sha256: visualSha256(bytes) }
+      })
+      yield { type: 'tool_start', toolName: 'Bash', toolUseId: 'render-draft', input: { command: 'bun engine/deck-cli.mjs screenshot draft-replace.pptx --pages 5 --out slides' } }
+      yield { type: 'tool_result', toolName: 'Bash', toolUseId: 'render-draft', isError: false,
+        result: JSON.stringify({ pptVisualRender: { path: draftPath, sha256: visualSha256(updatedBytes), pages: newPages } }) }
+      yield { type: 'tool_start', toolName: 'mcp__session__call_llm', toolUseId: 'review-draft',
+        input: { pptReview: { path: draftPath, pages: coveredPages }, attachments: newPages.map(p => p.path) } }
+      yield { type: 'tool_result', toolName: 'mcp__session__call_llm', toolUseId: 'review-draft', isError: false,
+        result: JSON.stringify({ coveredPages, verdict: 'pass', findings: [] }) }
+      // Overwrite the stale final destination and delete the temporary draft.
+      writeFileSync(finalPath, updatedBytes)
+      rmSync(draftPath)
+      yield { type: 'text_complete', text: `Replaced [Final](<${finalPath}>).`, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'replace-turn', sdkMessageId: 'replace-sdk' }
+      yield { type: 'complete' }
+    })
+    await manager.sendMessage(managed.id, 'Update Final.pptx from draft.')
+    const final = managed.messages.findLast(m => m.answerCommitted)!
+    expect(final.content).toContain('Replaced')
+    expect(final.content).not.toContain('G4')
+    expect(final.artifactVersions).toHaveLength(1)
+    expect(final.artifactVersions?.[0]?.path).toContain('final-replace.pptx')
+  })
+
   it('blocks unchecked PowerPoint at streaming answer completion', async () => {
     const path = join(root, 'streamed.pptx')
     const body = `The deck is delivered. [PowerPoint](<${path}>)`
