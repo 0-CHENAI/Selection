@@ -207,17 +207,67 @@ describe('G4 outcome bound to the final PowerPoint', () => {
     expect(pptVisualBlock(root, desktopPath)).toBeUndefined()
   })
 
-  it('propagates a same-turn passing verdict to an identical-bytes copy at another path', () => {
+  it('propagates a same-turn passing verdict to an identical-bytes copy even after the reviewed temp file is deleted', () => {
+    const tempPath = join(root, 'temp-reviewed.pptx')
     const desktopPath = join(root, 'desktop-propagated.pptx')
+    const bytes = readFileSync(path)
+    writeFileSync(tempPath, bytes)
     const visual = new PptVisualTurn()
-    visual.addRender(render)
-    visual.beginReview('review', { pptReview: { path, pages: [1, 2] }, attachments: render.pages.map(image => image.path) })
+    const tempRender: PptVisualRender = { ...render, path: tempPath, sha256: visualSha256(bytes) }
+    visual.addRender(tempRender)
+    visual.beginReview('review', { pptReview: { path: tempPath, pages: [1, 2] }, attachments: render.pages.map(image => image.path) })
     const reviewed = visual.finishReview('review', JSON.stringify(pass))!
     visual.recordVerdict(root, reviewed.render, reviewed.verdict, false)
-    writeFileSync(desktopPath, readFileSync(path))
+    writeFileSync(desktopPath, bytes)
+    rmSync(tempPath)
     expect(pptVisualBlock(root, desktopPath)).toEqual({ reason: 'missing' })
     expect(visual.propagatePassingVerdict(root, desktopPath)).toBe(true)
     expect(pptVisualBlock(root, desktopPath)).toBeUndefined()
+
+    // Never overwrite an existing failure report recorded for the destination's current bytes.
+    const failedDest = join(root, 'failed-dest.pptx')
+    writeFileSync(failedDest, bytes)
+    const finding = { page: 2, issue: 'Misaligned header' }
+    recordVisualVerdict(root, { ...render, path: failedDest, sha256: visualSha256(bytes) },
+      { coveredPages: [1, 2], verdict: 'fail', findings: [finding] })
+    expect(visual.propagatePassingVerdict(root, failedDest)).toBe(false)
+    expect(pptVisualBlock(root, failedDest)).toEqual({ reason: 'failed', pages: [2], findings: [finding] })
+  })
+
+  it('pools screenshot batches across byte-identical copies for direct, delegated, and inferred reviews', () => {
+    const draftPath = join(root, 'draft-split.pptx')
+    const finalPath = join(root, 'final-split.pptx')
+    const bytes = readFileSync(path)
+    const sha = visualSha256(bytes)
+    writeFileSync(draftPath, bytes)
+    writeFileSync(finalPath, bytes)
+
+    // Direct review: slide 1 rendered/read on draftPath (then deleted), slide 2 on finalPath
+    const directVisual = new PptVisualTurn()
+    directVisual.addRender({ path: draftPath, sha256: sha, pages: [render.pages[0]!] })
+    directVisual.noteRead(render.pages[0]!.path)
+    rmSync(draftPath)
+    directVisual.addRender({ path: finalPath, sha256: sha, pages: [render.pages[1]!] })
+    directVisual.noteRead(render.pages[1]!.path)
+    const directResult = directVisual.inspectDirectReview(JSON.stringify({ path: finalPath, ...pass }), { sessionDir: root })
+    expect(directResult.ok).toBe(true)
+    if (!directResult.ok) throw new Error(directResult.reason)
+    directVisual.recordVerdict(root, directResult.render, directResult.verdict, false, directResult.carriedPages)
+    expect(pptVisualBlock(root, finalPath)).toBeUndefined()
+
+    // Delegated + inferred reviews also pool across byte-identical copies
+    const delegatedVisual = new PptVisualTurn()
+    delegatedVisual.addRender({ path: draftPath, sha256: sha, pages: [render.pages[0]!] })
+    delegatedVisual.addRender({ path: finalPath, sha256: sha, pages: [render.pages[1]!] })
+    const attachments = render.pages.map(image => image.path)
+    delegatedVisual.beginReview('split-review', { pptReview: { path: finalPath, pages: [1, 2] }, attachments })
+    expect(delegatedVisual.finishReview('split-review', JSON.stringify(pass))).toBeDefined()
+
+    const inferredVisual = new PptVisualTurn()
+    inferredVisual.addRender({ path: draftPath, sha256: sha, pages: [render.pages[0]!] })
+    inferredVisual.addRender({ path: finalPath, sha256: sha, pages: [render.pages[1]!] })
+    const inferred = inferredVisual.inferReview({ attachments })
+    expect(inferred?.finish(JSON.stringify(pass))).toBeDefined()
   })
 
   it('allows single-turn multi-revision desktop self-repair when unchanged pages keep identical slide digests', () => {
@@ -283,7 +333,7 @@ describe('G4 outcome bound to the final PowerPoint', () => {
       .toEqual({ ok: false, reason: 'uninspected_pages:2' })
   })
 
-  it('carries forward a clean verdict on visually identical edits (e.g. speaker notes) only when every slide digest matches', () => {
+  it('carries forward a clean verdict on visually identical edits (e.g. speaker notes) only when every slide digest and file hash match', () => {
     const d1 = visualSha256(strToU8('slide-1'))
     const d2 = visualSha256(strToU8('slide-2'))
     const rev1: PptVisualRender = { ...render, slideDigests: { '1': d1, '2': d2 } }
@@ -292,16 +342,25 @@ describe('G4 outcome bound to the final PowerPoint', () => {
 
     // Modify file bytes (e.g. speaker notes added) -> stale until proven identical
     writeFileSync(path, visualTestPptx('<slide/>', '<master />'))
+    const rev2Sha = visualSha256(readFileSync(path))
+    expect(pptVisualBlock(root, path)).toEqual({ reason: 'stale' })
+
+    // If the file changed again after proof capture (TOCTOU hash mismatch), carry-forward must refuse
+    expect(carryUnchangedVisualVerdict(root, path, {
+      sha256: visualSha256(strToU8('older-snapshot-bytes')),
+      slideDigests: { '1': d1, '2': d2 },
+    })).toBe(false)
     expect(pptVisualBlock(root, path)).toEqual({ reason: 'stale' })
 
     // If any slide digest differs, carry-forward must refuse
     expect(carryUnchangedVisualVerdict(root, path, {
+      sha256: rev2Sha,
       slideDigests: { '1': d1, '2': visualSha256(strToU8('slide-2-modified')) },
     })).toBe(false)
     expect(pptVisualBlock(root, path)).toEqual({ reason: 'stale' })
 
-    // When every slide digest matches 100%, carry-forward passes
-    expect(carryUnchangedVisualVerdict(root, path, { slideDigests: { '1': d1, '2': d2 } })).toBe(true)
+    // When both the proof hash and every slide digest match 100%, carry-forward passes
+    expect(carryUnchangedVisualVerdict(root, path, { sha256: rev2Sha, slideDigests: { '1': d1, '2': d2 } })).toBe(true)
     expect(pptVisualBlock(root, path)).toBeUndefined()
   })
 

@@ -124,6 +124,25 @@ function renderRevisions(renders: PptVisualRender[]): PptVisualRender[] {
   return [...revisions.values()]
 }
 
+function poolRevisionForSha(renders: PptVisualRender[], canonicalPath: string, targetSha: string): PptVisualRender | undefined {
+  let pooled: PptVisualRender | undefined
+  for (const render of [...renders].reverse()) {
+    if (render.sha256 !== targetSha) continue
+    if (pooled) {
+      pooled.pages.push(...render.pages)
+      if (render.slideDigests) pooled.slideDigests = { ...render.slideDigests, ...pooled.slideDigests }
+    } else {
+      pooled = {
+        ...render,
+        path: canonicalPath,
+        pages: [...render.pages],
+        ...(render.slideDigests ? { slideDigests: { ...render.slideDigests } } : {}),
+      }
+    }
+  }
+  return pooled
+}
+
 function matchesScreenshot(image: PptVisualRender['pages'][number], attachment: string): boolean {
   try {
     return normalizedPath(image.path) === normalizedPath(attachment) && visualSha256(readFileSync(image.path)) === image.sha256
@@ -148,12 +167,12 @@ function reviewRender(
       const matched = selectFrom(render, canonical)
       if (matched) return matched
     }
-    // Same-turn copy (e.g. outputs/ -> Desktop/) keeps identical bytes even if the
-    // temporary source copy was subsequently moved or deleted.
+    // Pool batches across byte-identical copies (e.g. slides 1-6 on draft.pptx,
+    // slides 7-11 on Desktop/final.pptx) while strictly requiring the exact file hash.
     const actualSha = visualSha256(readFileSync(canonical))
-    for (const render of revisions) {
-      if (render.sha256 !== actualSha) continue
-      const matched = selectFrom(render, canonical)
+    const pooled = poolRevisionForSha(renders, canonical, actualSha)
+    if (pooled) {
+      const matched = selectFrom(pooled, canonical)
       if (matched) return matched
     }
   } catch { /* Missing render evidence cannot pass. */ }
@@ -169,8 +188,12 @@ function presentationPageCount(bytes: Uint8Array): number {
   return 0
 }
 
+function reportFileForCanonical(sessionDir: string, canonicalPath: string): string {
+  return join(sessionDir, 'data', 'ppt-visual-verdicts', createHash('sha256').update(canonicalPath).digest('hex') + '.json')
+}
+
 function reportFile(sessionDir: string, path: string): string {
-  return join(sessionDir, 'data', 'ppt-visual-verdicts', createHash('sha256').update(normalizedPath(path)).digest('hex') + '.json')
+  return reportFileForCanonical(sessionDir, normalizedPath(path))
 }
 
 function lastBlockFile(sessionDir: string): string {
@@ -267,18 +290,22 @@ export function carryUnchangedVisualVerdict(
   sessionDir: string,
   path: string,
   proof: {
+    sha256: string
     screenshotPages?: PptVisualRender['pages']
     slideDigests?: Record<string, string>
   },
 ): boolean {
   try {
     const canonical = normalizedPath(path)
-    const file = reportFile(sessionDir, canonical)
+    const file = reportFileForCanonical(sessionDir, canonical)
     const prior = previousReport(file)
     if (!prior || prior.verdict !== 'pass' || prior.findings.length > 0) return false
     const bytes = readFileSync(canonical)
     const actualSha = visualSha256(bytes)
     if (prior.sha256 === actualSha) return true
+    // Proof must bind cryptographically to the exact bytes we are approving now;
+    // never stamp an approval onto a newer file modified during async rendering.
+    if (proof.sha256 !== actualSha) return false
     const pageCount = presentationPageCount(bytes)
     if (!pageCount || pageCount !== prior.pageCount || prior.coveredPages.length !== pageCount) return false
     for (let p = 1; p <= pageCount; p++) {
@@ -428,7 +455,16 @@ export class PptVisualTurn {
   private pending = new Map<string, { render: PptVisualRender; attachments: string[] }>()
   private delegated = new Set<string>()
   private fullyReviewed = new Set<string>()
-  private passedBySha = new Map<string, string>()
+  private passedBySha = new Map<string, { canonicalPath: string; reportPath: string }>()
+  private pendingDeliveryPaths: string[] = []
+
+  setPendingDeliveryTargets(paths: readonly string[]): void {
+    this.pendingDeliveryPaths = [...new Set(paths)]
+  }
+
+  pendingDeliveryTargets(): readonly string[] {
+    return this.pendingDeliveryPaths
+  }
 
   private noteInspectedPage(page: number, screenshotSha?: string, slideDigest?: string): void {
     if (screenshotSha) {
@@ -469,16 +505,16 @@ export class PptVisualTurn {
   ): void {
     const path = normalizedPath(render.path)
     const local = allowLocalScope || this.fullyReviewed.has(path)
-    const fresh = renderRevisions(this.renders).find(candidate => candidate.path === path && candidate.sha256 === render.sha256)
-      ?? renderRevisions(this.renders).find(candidate => candidate.sha256 === render.sha256)
-    const capture = fresh ? { ...fresh, path } : render
+    const fresh = poolRevisionForSha(this.renders, path, render.sha256)
+    const capture = fresh ?? render
     if (verdict.findings.length > 0) this.noteFailedPages(capture, verdict)
     if (recordVisualVerdict(sessionDir, render, verdict, local, capture, carriedPages)) {
       this.fullyReviewed.add(path)
       if (verdict.verdict === 'pass' && verdict.findings.length === 0) {
-        const stored = previousReport(reportFile(sessionDir, path))
+        const reportPath = reportFileForCanonical(sessionDir, path)
+        const stored = previousReport(reportPath)
         if (stored?.verdict === 'pass' && stored.findings.length === 0 && stored.coveredPages.length === stored.pageCount) {
-          this.passedBySha.set(render.sha256, path)
+          this.passedBySha.set(render.sha256, { canonicalPath: path, reportPath })
         }
       }
     }
@@ -486,20 +522,26 @@ export class PptVisualTurn {
 
   /**
    * Propagate a verified passing full-coverage verdict recorded earlier in this
-   * turn onto an identical-bytes copy saved at another path (e.g. outputs/ -> Desktop/).
+   * turn onto an identical-bytes copy saved at another path (e.g. outputs/ -> Desktop/),
+   * even if the temporary source file was already deleted after copying.
    */
   propagatePassingVerdict(sessionDir: string, targetPath: string): boolean {
     try {
       const canonical = normalizedPath(targetPath)
       const bytes = readFileSync(canonical)
       const actualSha = visualSha256(bytes)
-      const sourcePath = this.passedBySha.get(actualSha)
-      if (!sourcePath || sourcePath === canonical) return false
-      const sourceReport = previousReport(reportFile(sessionDir, sourcePath))
+      const source = this.passedBySha.get(actualSha)
+      if (!source || source.canonicalPath === canonical) return false
+      const sourceReport = previousReport(source.reportPath)
       if (!sourceReport || sourceReport.sha256 !== actualSha || sourceReport.verdict !== 'pass'
         || sourceReport.findings.length > 0 || sourceReport.coveredPages.length !== sourceReport.pageCount) return false
       if (presentationPageCount(bytes) !== sourceReport.pageCount) return false
-      const dest = reportFile(sessionDir, canonical)
+      const dest = reportFileForCanonical(sessionDir, canonical)
+      const existingDest = previousReport(dest)
+      // Preserve an existing failure report recorded for the destination's current bytes.
+      if (existingDest && existingDest.sha256 === actualSha && (existingDest.verdict === 'fail' || existingDest.findings.length > 0)) {
+        return false
+      }
       mkdirSync(join(sessionDir, 'data', 'ppt-visual-verdicts'), { recursive: true })
       writeFileSync(dest, JSON.stringify(sourceReport))
       this.fullyReviewed.add(canonical)
@@ -508,15 +550,14 @@ export class PptVisualTurn {
   }
 
   /** Find in-memory fresh render proof (screenshots / slide digests) for the current bytes on disk. */
-  freshProofForFile(path: string): { screenshotPages?: PptVisualRender['pages']; slideDigests?: Record<string, string> } | undefined {
+  freshProofForFile(path: string): { sha256: string; screenshotPages?: PptVisualRender['pages']; slideDigests?: Record<string, string> } | undefined {
     try {
       const canonical = normalizedPath(path)
       const actualSha = visualSha256(readFileSync(canonical))
-      const revisions = renderRevisions(this.renders)
-      const matched = revisions.find(candidate => candidate.path === canonical && candidate.sha256 === actualSha)
-        ?? revisions.find(candidate => candidate.sha256 === actualSha)
+      const matched = poolRevisionForSha(this.renders, canonical, actualSha)
       if (!matched) return undefined
       return {
+        sha256: actualSha,
         screenshotPages: matched.pages,
         ...(matched.slideDigests ? { slideDigests: matched.slideDigests } : {}),
       }
@@ -567,10 +608,21 @@ export class PptVisualTurn {
     if (!attachments.success) return
     try {
       const paths = attachments.data.map(item => normalizedPath(typeof item === 'string' ? item : item.path))
+      const seenShas = new Set<string>()
       for (const candidate of renderRevisions(this.renders)) {
-        const pages = paths.map(path => candidate.pages.find(image => matchesScreenshot(image, path))?.page)
+        if (seenShas.has(candidate.sha256)) continue
+        let livePath: string | undefined
+        try {
+          const canonical = normalizedPath(candidate.path)
+          if (visualSha256(readFileSync(canonical)) === candidate.sha256) livePath = canonical
+        } catch { /* Look for another live copy sharing this exact file hash. */ }
+        if (!livePath) continue
+        seenShas.add(candidate.sha256)
+        const pooled = poolRevisionForSha(this.renders, livePath, candidate.sha256)
+        if (!pooled) continue
+        const pages = paths.map(path => pooled.pages.find(image => matchesScreenshot(image, path))?.page)
         if (!pages.every(page => page !== undefined)) continue
-        const render = reviewRender([candidate], candidate.path, pages, paths)
+        const render = reviewRender([pooled], livePath, pages, paths)
         if (!render || visualSha256(readFileSync(render.path)) !== render.sha256) continue
         this.delegated.add(render.sha256)
         return {
@@ -604,20 +656,17 @@ export class PptVisualTurn {
       const actualSha = visualSha256(bytes)
       const pageCount = presentationPageCount(bytes)
       if (!pageCount) return { ok: false, reason: 'invalid_pptx' }
-      const revisions = renderRevisions(this.renders)
-      const latest = revisions.find(render => render.path === canonical && render.sha256 === actualSha)
-        ?? revisions.find(render => render.sha256 === actualSha)
-      if (!latest) {
-        const hasOlder = revisions.some(render => render.path === canonical)
+      const boundLatest = poolRevisionForSha(this.renders, canonical, actualSha)
+      if (!boundLatest) {
+        const hasOlder = renderRevisions(this.renders).some(render => render.path === canonical)
         return { ok: false, reason: hasOlder ? 'stale_render' : 'no_matching_render' }
       }
-      if (this.delegated.has(latest.sha256)) return { ok: false, reason: 'delegated_review_exists' }
-      const boundLatest: PptVisualRender = { ...latest, path: canonical }
+      if (this.delegated.has(boundLatest.sha256)) return { ok: false, reason: 'delegated_review_exists' }
       const allowLocal = typeof options.allowLocalScope === 'function'
         ? options.allowLocalScope(canonical)
         : Boolean(options.allowLocalScope)
       const prior = options.sessionDir && (allowLocal || this.fullyReviewed.has(canonical))
-        ? previousReport(reportFile(options.sessionDir, canonical))
+        ? previousReport(reportFileForCanonical(options.sessionDir, canonical))
         : undefined
       const priorClean = prior && prior.coveredPages.length === pageCount && prior.pageCount === pageCount ? prior : undefined
       const directPages: PptVisualRender['pages'][number][] = []

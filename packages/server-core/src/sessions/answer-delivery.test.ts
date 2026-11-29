@@ -635,12 +635,64 @@ describe('explicit answer delivery lifecycle (#330)', () => {
     })
     await manager.sendMessage(managed.id, 'Build a deck.')
     expect(managed.messages.findLast(m => m.answerCommitted)?.content).toContain('G4')
+    expect(managed.messages.findLast(m => m.answerCommitted)?.artifactVersions ?? []).toHaveLength(0)
     await manager.sendMessage(managed.id, 'Continue.')
     expect(prompts[1]).toContain('<ppt_g4_delivery_blocked>')
     expect(prompts[1]).toContain('blocked-next-turn.pptx')
-    expect(managed.messages.findLast(m => m.answerCommitted)?.content).toContain('Verified and delivered.')
+    const resumed = managed.messages.findLast(m => m.answerCommitted)!
+    expect(resumed.content).toContain('Verified and delivered.')
+    expect(resumed.artifactVersions).toHaveLength(1)
+    expect(resumed.artifactVersions?.[0]?.path).toContain('blocked-next-turn.pptx')
+    expect(resumed.artifactVersions?.[0]?.change).toBe('created')
     await manager.sendMessage(managed.id, 'Thanks.')
     expect(prompts[2]).not.toContain('<ppt_g4_delivery_blocked>')
+  })
+
+  it('propagates a reviewed temporary copy over a previously delivered stale destination even after temp cleanup', async () => {
+    const dir = getSessionPath(root, managed.id)
+    const draftPath = join(root, 'draft-replace.pptx')
+    const finalPath = join(root, 'final-replace.pptx')
+    const pptx = readFileSync(fixturePptx)
+    const coveredPages = [1, 2, 3, 4, 5]
+    // Seed an earlier passing verdict on finalPath for older bytes -> overwriting makes it stale.
+    writeFileSync(finalPath, pptx)
+    const oldPages = coveredPages.map(page => {
+      const image = join(root, `old-slide-${page}.png`)
+      const bytes = Buffer.from(`old slide ${page}`)
+      writeFileSync(image, bytes)
+      return { page, path: image, sha256: visualSha256(bytes) }
+    })
+    recordVisualVerdict(dir, { path: finalPath, sha256: visualSha256(pptx), pages: oldPages }, { coveredPages, verdict: 'pass', findings: [] })
+
+    // Create a visually distinct valid PPTX revision (append a trailing comment byte to ZIP? Use a real modified copy by re-zipping with updated XML!)
+    const updatedBytes = Buffer.concat([pptx, Buffer.from('\n')])
+    install(async function* () {
+      writeFileSync(draftPath, updatedBytes)
+      const newPages = coveredPages.map(page => {
+        const image = join(root, `new-slide-${page}.png`)
+        const bytes = Buffer.from(`new slide ${page}`)
+        writeFileSync(image, bytes)
+        return { page, path: image, sha256: visualSha256(bytes) }
+      })
+      yield { type: 'tool_start', toolName: 'Bash', toolUseId: 'render-draft', input: { command: 'bun engine/deck-cli.mjs screenshot draft-replace.pptx --pages 5 --out slides' } }
+      yield { type: 'tool_result', toolName: 'Bash', toolUseId: 'render-draft', isError: false,
+        result: JSON.stringify({ pptVisualRender: { path: draftPath, sha256: visualSha256(updatedBytes), pages: newPages } }) }
+      yield { type: 'tool_start', toolName: 'mcp__session__call_llm', toolUseId: 'review-draft',
+        input: { pptReview: { path: draftPath, pages: coveredPages }, attachments: newPages.map(p => p.path) } }
+      yield { type: 'tool_result', toolName: 'mcp__session__call_llm', toolUseId: 'review-draft', isError: false,
+        result: JSON.stringify({ coveredPages, verdict: 'pass', findings: [] }) }
+      // Overwrite the stale final destination and delete the temporary draft.
+      writeFileSync(finalPath, updatedBytes)
+      rmSync(draftPath)
+      yield { type: 'text_complete', text: `Replaced [Final](<${finalPath}>).`, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'replace-turn', sdkMessageId: 'replace-sdk' }
+      yield { type: 'complete' }
+    })
+    await manager.sendMessage(managed.id, 'Update Final.pptx from draft.')
+    const final = managed.messages.findLast(m => m.answerCommitted)!
+    expect(final.content).toContain('Replaced')
+    expect(final.content).not.toContain('G4')
+    expect(final.artifactVersions).toHaveLength(1)
+    expect(final.artifactVersions?.[0]?.path).toContain('final-replace.pptx')
   })
 
   it('blocks unchecked PowerPoint at streaming answer completion', async () => {

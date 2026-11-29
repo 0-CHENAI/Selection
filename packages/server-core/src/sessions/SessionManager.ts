@@ -8450,7 +8450,9 @@ export class SessionManager implements ISessionManager {
       )
       this.officeTurnTimings.set(managed, { generation: myGeneration, timing: officeTiming })
       takeHeadlessVisualRenders(chatSessionDir)
-      this.pptVisualTurns.set(managed, new PptVisualTurn())
+      const pptVisualTurn = new PptVisualTurn()
+      pptVisualTurn.setPendingDeliveryTargets(pendingPptBlocks.map(item => item.path))
+      this.pptVisualTurns.set(managed, pptVisualTurn)
       const chatIterator = this.runAnswerDelivery(managed, agent, this.runProgressExecution(managed, agent, chatMessage, preparedImages.attachments, chatOptions), chatOptions)
       this.announceRegenerateReplacement(managed)
       sessionLog.info('Got chat iterator, starting iteration...')
@@ -10099,7 +10101,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
         (content, hash) => saveBodyFeedbackVersion(getSessionStoragePath(managed.workspace.rootPath, managed.id), content, hash))
       const ppt = await this.pptDeliveryAnswer(managed, answer.content, changedArtifacts)
       answer.content = ppt.content
-      answer.artifactVersions = await this.captureChangedArtifacts(managed, state.userMessageId, submission.artifactVersionTitle, answer.content, ppt.blocked, changedArtifacts)
+      answer.artifactVersions = await this.captureChangedArtifacts(managed, state.userMessageId, submission.artifactVersionTitle, answer.content, ppt.blocked, changedArtifacts, ppt.resolved)
       if (managed.stopRequested || managed.processingGeneration !== state.generation || managed.answerDelivery !== state) throw new Error('Answer delivery was interrupted.')
       managed.messages.push(answer)
       state.committedMessageId = answer.id
@@ -10290,7 +10292,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     }
   }
 
-  private async pptDeliveryAnswer(managed: ManagedSession, markdown: string, precomputedChanged?: readonly string[]): Promise<{ content: string; blocked: string[] }> {
+  private async pptDeliveryAnswer(managed: ManagedSession, markdown: string, precomputedChanged?: readonly string[]): Promise<{ content: string; blocked: string[]; resolved: string[] }> {
     const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
     const visual = this.pptVisualTurns.get(managed)
     const baseDirs = this.pptVisualBaseDirs(managed)
@@ -10331,7 +10333,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     const blocks: Array<{ path: string; result: PptVisualBlock }> = []
     for (const path of candidates) {
       let result = pptVisualBlock(dir, path)
-      if (result?.reason === 'missing' && visual?.propagatePassingVerdict(dir, path)) {
+      if ((result?.reason === 'missing' || result?.reason === 'stale') && visual?.propagatePassingVerdict(dir, path)) {
         result = pptVisualBlock(dir, path)
       }
       if (result?.reason === 'stale') {
@@ -10342,7 +10344,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
           const computed = await renderPptxSlideDigests(path, {
             previewHtml: (targetPath, sha256) => this.officePreviews.htmlFor(targetPath, sha256),
           })
-          if (computed && carryUnchangedVisualVerdict(dir, path, { slideDigests: computed.slideDigests })) {
+          if (computed && carryUnchangedVisualVerdict(dir, path, { sha256: computed.sha256, slideDigests: computed.slideDigests })) {
             result = pptVisualBlock(dir, path)
           }
         }
@@ -10353,9 +10355,24 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       }
     }
     if (!blocks.length) {
+      // Collect any previously blocked PPTX targets whose G4 verdict passed in
+      // this follow-up turn without modifying the deck bytes, so a delivery card
+      // is published when the resumed review succeeds.
+      const resolved: string[] = []
+      const pendingTargets = visual?.pendingDeliveryTargets() ?? []
+      for (const target of pendingTargets) {
+        try {
+          if (!existsSync(target)) continue
+          let targetBlock = pptVisualBlock(dir, target)
+          if ((targetBlock?.reason === 'missing' || targetBlock?.reason === 'stale') && visual?.propagatePassingVerdict(dir, target)) {
+            targetBlock = pptVisualBlock(dir, target)
+          }
+          if (!targetBlock) resolved.push(target)
+        } catch { /* Ignore vanished or inaccessible targets. */ }
+      }
       // Prune resolved entries from last-block.json once a previously blocked deck passes.
-      if (candidates.size > 0) readPendingPptVisualBlocks(dir)
-      return { content, blocked: [] }
+      if (candidates.size > 0 || resolved.length > 0) readPendingPptVisualBlocks(dir)
+      return { content, blocked: [], resolved }
     }
     try {
       saveLastPptVisualBlocks(dir, blocks.map(({ path, result }) => ({
@@ -10385,7 +10402,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       const mismatch = result.reason === 'missing' && (managed.agent?.currentModelSupportsImages?.() === false || markdown.includes('image_capability_mismatch'))
       return `**${name}** — ${reason}${mismatch ? ' (`image_capability_mismatch`)' : ''}`
     })
-    return { content: [heading, ...message].join('\n\n'), blocked: blocks.map(block => block.path) }
+    return { content: [heading, ...message].join('\n\n'), blocked: blocks.map(block => block.path), resolved: [] }
   }
 
   /** Finish file discovery before the answer is persisted and published. */
@@ -10396,6 +10413,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     answerMarkdown = '',
     blocked: string[] = [],
     precomputedChanged?: readonly string[],
+    resolvedBlockedTargets: readonly string[] = [],
   ): Promise<Message['artifactVersions']> {
     const inventory = managed.artifactCandidateInventory
     const tracker = managed.conversationArtifactVersions
@@ -10405,6 +10423,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       const blockedLocations = new ArtifactLocationSet(blocked)
       const isBlocked = (path: string) => blockedLocations.size > 0 && blockedLocations.has(path)
       const candidates: string[] = []
+      const forcedPublish: string[] = []
       const candidateLocations = new ArtifactLocationSet()
       const editedExistingLocations = new ArtifactLocationSet()
       const changedFiles = precomputedChanged ?? inventory?.changed() ?? []
@@ -10417,6 +10436,19 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
           candidateLocations.add(safe)
           candidates.push(safe)
           if (inventory?.existedAtStart(path)) editedExistingLocations.add(safe)
+        } catch { /* Inaccessible or deleted files cannot be opened from a card. */ }
+      }
+      for (const path of resolvedBlockedTargets) {
+        if (isBlocked(path)) continue
+        if (!isArtifactCardPath(path)) continue
+        try {
+          const safe = await authorize(path)
+          if (!isArtifactCardPath(safe)) continue
+          forcedPublish.push(safe)
+          if (!candidateLocations.has(safe)) {
+            candidateLocations.add(safe)
+            candidates.push(safe)
+          }
         } catch { /* Inaccessible or deleted files cannot be opened from a card. */ }
       }
       // Explicit destinations outside the scanned roots are discoverable through
@@ -10434,7 +10466,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
           }
         } catch { /* A missing or inaccessible link is a citation, not a card. */ }
       }
-      const versions = await tracker.capture(answerMarkdown, `${managed.id}/${userMessageId}`, title, candidates, !inventory, blocked, authorize)
+      const versions = await tracker.capture(answerMarkdown, `${managed.id}/${userMessageId}`, title, candidates, !inventory, blocked, authorize, forcedPublish)
       const missing = managed.messages.flatMap(message => message.artifactVersions?.filter(ref => !ref.artifactId).map(ref => ref.versionId) ?? [])
       const prior = missing.length ? withArtifactIdentities(managed.messages, tracker.store.versionArtifactIds(missing)) : managed.messages
       return numberSessionArtifactRefs(prior, versions.map(ref =>
@@ -10497,7 +10529,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     let rollbackFeedback: (() => void) | undefined
     try {
       const ppt = await this.pptDeliveryAnswer(managed, draft.content, changedArtifacts)
-      const artifactVersions = await this.captureChangedArtifacts(managed, state.userMessageId, undefined, ppt.content, ppt.blocked, changedArtifacts)
+      const artifactVersions = await this.captureChangedArtifacts(managed, state.userMessageId, undefined, ppt.content, ppt.blocked, changedArtifacts, ppt.resolved)
       if (!isActive()) throw new Error('Answer delivery was interrupted.')
       this.assertAnswerReady(managed, state, draft.content)
       if (!changedArtifacts) this.assertOfficeDeliveryReady(managed)
@@ -14843,7 +14875,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
               const changedArtifacts = managed.artifactCandidateInventory?.changed()
               const ppt = await this.pptDeliveryAnswer(managed, content, changedArtifacts)
               assistantMessage.content = ppt.content
-              assistantMessage.artifactVersions = await this.captureChangedArtifacts(managed, owner.id, undefined, ppt.content, ppt.blocked, changedArtifacts)
+              assistantMessage.artifactVersions = await this.captureChangedArtifacts(managed, owner.id, undefined, ppt.content, ppt.blocked, changedArtifacts, ppt.resolved)
             } catch (error) {
               sessionLog.warn('Artifact version recording failed for streamed answer', { sessionId, messageId: assistantMessage.id, error })
             }
