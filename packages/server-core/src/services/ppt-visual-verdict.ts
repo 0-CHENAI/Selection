@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join, resolve } from 'node:path'
 import { strFromU8 } from 'fflate'
 import { z } from 'zod'
 import { readOoxmlPackage } from './office-template/ooxml-package'
@@ -12,6 +12,7 @@ const renderSchema = z.object({
   path: z.string(),
   sha256: digest,
   pages: z.array(z.object({ page, path: z.string(), sha256: digest })).nonempty(),
+  slideDigests: z.record(z.string(), digest).optional(),
 })
 const verdictSchema = z.object({
   coveredPages: z.array(page).nonempty(),
@@ -22,6 +23,17 @@ const reportSchema = verdictSchema.extend({
   sha256: digest,
   pageCount: page,
   screenshotDigests: z.record(z.string(), digest).optional(),
+  slideDigests: z.record(z.string(), digest).optional(),
+})
+const lastBlockSchema = z.object({
+  at: z.string(),
+  items: z.array(z.object({
+    path: z.string(),
+    reason: z.enum(['missing', 'stale', 'coverage', 'failed']),
+    pages: z.array(page).optional(),
+    findings: z.array(z.object({ page, issue: z.string() })).optional(),
+    detail: z.string().optional(),
+  })),
 })
 export type PptVisualRender = z.infer<typeof renderSchema>
 type Verdict = z.infer<typeof verdictSchema>
@@ -36,9 +48,29 @@ function json(text: string): unknown {
   try { return JSON.parse(text) } catch { return undefined }
 }
 
+function parseJsonBlock(text: string): unknown {
+  return json(text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1'))
+}
+
 function normalizedPath(path: string): string {
   const canonical = realpathSync(path)
   return process.platform === 'win32' ? canonical.toLowerCase() : canonical
+}
+
+function safeNormalizedPath(path: string): string {
+  try { return normalizedPath(path) } catch { return process.platform === 'win32' ? path.toLowerCase() : path }
+}
+
+function resolveCandidatePath(rawPath: string, baseDirs: readonly string[] = []): string | undefined {
+  const trimmed = rawPath.trim()
+  if (!trimmed) return undefined
+  const candidates = isAbsolute(trimmed)
+    ? [trimmed]
+    : [...baseDirs.map(base => resolve(base, trimmed)), trimmed]
+  for (const candidate of candidates) {
+    try { return normalizedPath(candidate) } catch { /* Try the next candidate root. */ }
+  }
+  return undefined
 }
 
 function samePages(left: number[], right: number[]): boolean {
@@ -74,13 +106,20 @@ export function takeHeadlessVisualRenders(sessionDir: string): PptVisualRender[]
 function renderRevisions(renders: PptVisualRender[]): PptVisualRender[] {
   const revisions = new Map<string, PptVisualRender>()
   for (const render of [...renders].reverse()) {
-    try {
-      const path = normalizedPath(render.path)
-      const key = `${path}\0${render.sha256}`
-      const revision = revisions.get(key)
-      if (revision) revision.pages.push(...render.pages)
-      else revisions.set(key, { ...render, path, pages: [...render.pages] })
-    } catch { /* The source is no longer available. */ }
+    const path = safeNormalizedPath(render.path)
+    const key = `${path}\0${render.sha256}`
+    const revision = revisions.get(key)
+    if (revision) {
+      revision.pages.push(...render.pages)
+      if (render.slideDigests) revision.slideDigests = { ...render.slideDigests, ...revision.slideDigests }
+    } else {
+      revisions.set(key, {
+        ...render,
+        path,
+        pages: [...render.pages],
+        ...(render.slideDigests ? { slideDigests: { ...render.slideDigests } } : {}),
+      })
+    }
   }
   return [...revisions.values()]
 }
@@ -92,17 +131,30 @@ function matchesScreenshot(image: PptVisualRender['pages'][number], attachment: 
 }
 
 function reviewRender(
-  renders: PptVisualRender[], path: string, pages: number[], attachments?: string[],
+  renders: PptVisualRender[], path: string, pages: number[], attachments?: string[], baseDirs: readonly string[] = [],
 ): PptVisualRender | undefined {
   try {
-    const canonical = normalizedPath(path)
-    if (new Set(pages).size !== pages.length || (attachments && attachments.length !== pages.length)) return
-    for (const render of renderRevisions(renders)) {
-      if (render.path !== canonical) continue
-      const selected = pages.map((page, index) => render.pages.find(image => image.page === page
+    const canonical = resolveCandidatePath(path, baseDirs)
+    if (!canonical || new Set(pages).size !== pages.length || (attachments && attachments.length !== pages.length)) return
+    const revisions = renderRevisions(renders)
+    const selectFrom = (candidate: PptVisualRender, boundPath: string): PptVisualRender | undefined => {
+      const selected = pages.map((page, index) => candidate.pages.find(image => image.page === page
         && (!attachments || matchesScreenshot(image, attachments[index]!))))
-      if (!selected.every(image => image !== undefined)) continue
-      return { ...render, pages: selected }
+      if (!selected.every(image => image !== undefined)) return undefined
+      return { ...candidate, path: boundPath, pages: selected }
+    }
+    for (const render of revisions) {
+      if (render.path !== canonical) continue
+      const matched = selectFrom(render, canonical)
+      if (matched) return matched
+    }
+    // Same-turn copy (e.g. outputs/ -> Desktop/) keeps identical bytes even if the
+    // temporary source copy was subsequently moved or deleted.
+    const actualSha = visualSha256(readFileSync(canonical))
+    for (const render of revisions) {
+      if (render.sha256 !== actualSha) continue
+      const matched = selectFrom(render, canonical)
+      if (matched) return matched
     }
   } catch { /* Missing render evidence cannot pass. */ }
 }
@@ -121,6 +173,10 @@ function reportFile(sessionDir: string, path: string): string {
   return join(sessionDir, 'data', 'ppt-visual-verdicts', createHash('sha256').update(normalizedPath(path)).digest('hex') + '.json')
 }
 
+function lastBlockFile(sessionDir: string): string {
+  return join(sessionDir, 'data', 'ppt-visual-verdicts', 'last-block.json')
+}
+
 export function markVisualDeliveryBlocked(sessionDir: string, path: string): void {
   const file = reportFile(sessionDir, path)
   mkdirSync(join(sessionDir, 'data', 'ppt-visual-verdicts'), { recursive: true })
@@ -134,6 +190,55 @@ export function hasVisualDeliveryBlock(sessionDir: string, path: string): boolea
   } catch { return false }
 }
 
+export type PendingPptVisualBlock = {
+  path: string
+  reason: PptVisualBlock['reason']
+  pages?: number[]
+  findings?: Verdict['findings']
+  detail?: string
+}
+
+export function saveLastPptVisualBlocks(sessionDir: string, items: readonly PendingPptVisualBlock[]): void {
+  const file = lastBlockFile(sessionDir)
+  if (!items.length) {
+    try { rmSync(file, { force: true }) } catch { /* Best-effort cleanup. */ }
+    return
+  }
+  mkdirSync(join(sessionDir, 'data', 'ppt-visual-verdicts'), { recursive: true })
+  writeFileSync(file, JSON.stringify({ at: new Date().toISOString(), items }))
+}
+
+export function readPendingPptVisualBlocks(sessionDir: string): PendingPptVisualBlock[] {
+  const file = lastBlockFile(sessionDir)
+  let parsed: z.infer<typeof lastBlockSchema> | undefined
+  try {
+    const checked = lastBlockSchema.safeParse(json(readFileSync(file, 'utf8')))
+    if (checked.success) parsed = checked.data
+  } catch { return [] }
+  if (!parsed?.items.length) return []
+  const stillBlocked: PendingPptVisualBlock[] = []
+  for (const item of parsed.items) {
+    try {
+      // If the previously blocked file was removed from disk, stop reminding about it.
+      normalizedPath(item.path)
+      const current = pptVisualBlock(sessionDir, item.path)
+      if (current) {
+        stillBlocked.push({
+          path: item.path,
+          reason: current.reason,
+          ...(current.pages?.length ? { pages: current.pages } : {}),
+          ...(current.findings?.length ? { findings: current.findings } : {}),
+          ...(item.detail ? { detail: item.detail } : {}),
+        })
+      }
+    } catch { /* File disappeared; no longer an active delivery blocker. */ }
+  }
+  if (!stillBlocked.length) {
+    try { rmSync(file, { force: true }) } catch { /* Best-effort cleanup. */ }
+  }
+  return stillBlocked
+}
+
 function previousReport(file: string): Report | undefined {
   try {
     const parsed = reportSchema.safeParse(json(readFileSync(file, 'utf8')))
@@ -141,8 +246,71 @@ function previousReport(file: string): Report | undefined {
   } catch { return undefined }
 }
 
+export function hasCleanSlideDigestBaseline(sessionDir: string, path: string): boolean {
+  try {
+    const report = previousReport(reportFile(sessionDir, path))
+    if (!report || report.verdict !== 'pass' || report.findings.length > 0) return false
+    if (report.coveredPages.length !== report.pageCount || !report.slideDigests) return false
+    for (let p = 1; p <= report.pageCount; p++) {
+      if (!report.slideDigests[String(p)]) return false
+    }
+    return true
+  } catch { return false }
+}
+
+/**
+ * Carry forward an already-passing full-coverage verdict when a saved revision
+ * has provably identical rendered output on every slide (for example, after a
+ * speaker-notes-only edit). Any visual change on even one slide returns false.
+ */
+export function carryUnchangedVisualVerdict(
+  sessionDir: string,
+  path: string,
+  proof: {
+    screenshotPages?: PptVisualRender['pages']
+    slideDigests?: Record<string, string>
+  },
+): boolean {
+  try {
+    const canonical = normalizedPath(path)
+    const file = reportFile(sessionDir, canonical)
+    const prior = previousReport(file)
+    if (!prior || prior.verdict !== 'pass' || prior.findings.length > 0) return false
+    const bytes = readFileSync(canonical)
+    const actualSha = visualSha256(bytes)
+    if (prior.sha256 === actualSha) return true
+    const pageCount = presentationPageCount(bytes)
+    if (!pageCount || pageCount !== prior.pageCount || prior.coveredPages.length !== pageCount) return false
+    for (let p = 1; p <= pageCount; p++) {
+      if (!prior.coveredPages.includes(p)) return false
+      const key = String(p)
+      const img = proof.screenshotPages?.find(candidate => candidate.page === p)
+      const sameScreenshot = Boolean(
+        img
+        && prior.screenshotDigests?.[key]
+        && img.sha256 === prior.screenshotDigests[key]
+        && matchesScreenshot(img, img.path),
+      )
+      const sameSlideDigest = Boolean(
+        proof.slideDigests?.[key]
+        && prior.slideDigests?.[key]
+        && proof.slideDigests[key] === prior.slideDigests[key],
+      )
+      if (!sameScreenshot && !sameSlideDigest) return false
+    }
+    const updated: Report = {
+      ...prior,
+      sha256: actualSha,
+      ...(proof.slideDigests ? { slideDigests: { ...prior.slideDigests, ...proof.slideDigests } } : {}),
+    }
+    mkdirSync(join(sessionDir, 'data', 'ppt-visual-verdicts'), { recursive: true })
+    writeFileSync(file, JSON.stringify(updated))
+    return true
+  } catch { return false }
+}
+
 export function readVisualVerdict(text: string): Verdict | undefined {
-  const parsed = verdictSchema.safeParse(json(text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')))
+  const parsed = verdictSchema.safeParse(parseJsonBlock(text))
   if (!parsed.success) return undefined
   const verdict = parsed.data
   if (verdict.findings.some(finding => !verdict.coveredPages.includes(finding.page))) return undefined
@@ -150,38 +318,66 @@ export function readVisualVerdict(text: string): Verdict | undefined {
   return { ...verdict, verdict: verdict.findings.length ? 'fail' : verdict.verdict }
 }
 
+export type PptVisualVerdictRender = Omit<PptVisualRender, 'pages'> & {
+  pages: PptVisualRender['pages'][number][]
+}
+
 export function recordVisualVerdict(
-  sessionDir: string, render: PptVisualRender, verdict: Verdict, allowLocalScope = false,
-  capture: PptVisualRender = render,
+  sessionDir: string,
+  render: PptVisualVerdictRender,
+  verdict: Verdict,
+  allowLocalScope = false,
+  capture: PptVisualVerdictRender = render,
+  carriedPages: readonly number[] = [],
 ): boolean | undefined {
-  const pages = render.pages.map(image => image.page)
-  if (!samePages(verdict.coveredPages, pages) || !render.pages.every(image => matchesScreenshot(image, image.path))) return
+  const renderedPages = render.pages.map(image => image.page)
+  const expectedPages = [...new Set([...renderedPages, ...carriedPages])]
+  if (!samePages(verdict.coveredPages, expectedPages) || !render.pages.every(image => matchesScreenshot(image, image.path))) return
   const bytes = readFileSync(render.path)
   if (visualSha256(bytes) !== render.sha256) return
   const pageCount = presentationPageCount(bytes)
-  if (!pageCount || pages.some(page => page > pageCount)) return
+  if (!pageCount || expectedPages.some(page => page > pageCount)) return
   const file = reportFile(sessionDir, render.path)
   const prior = previousReport(file)
   const sameRevision = prior?.sha256 === render.sha256
   const findings = sameRevision ? [...prior.findings, ...verdict.findings].slice(0, 200) : verdict.findings
   const inherited = sameRevision ? prior.coveredPages.slice() : []
   if (!sameRevision && allowLocalScope && prior?.coveredPages.length === pageCount && prior.pageCount === pageCount
-    && capture.sha256 === render.sha256 && normalizedPath(capture.path) === normalizedPath(render.path)) {
+    && capture.sha256 === render.sha256 && safeNormalizedPath(capture.path) === normalizedPath(render.path)) {
     for (const page of prior.coveredPages) {
-      if (pages.includes(page) || prior.findings.some(finding => finding.page === page)) continue
+      if (expectedPages.includes(page) || prior.findings.some(finding => finding.page === page)) continue
+      const key = String(page)
       const image = capture.pages.find(image => image.page === page)
-      if (image && image.sha256 === prior.screenshotDigests?.[page] && matchesScreenshot(image, image.path)) inherited.push(page)
+      const sameScreenshot = Boolean(image && image.sha256 === prior.screenshotDigests?.[key] && matchesScreenshot(image, image.path))
+      const sameSlideDigest = Boolean(capture.slideDigests?.[key] && prior.slideDigests?.[key] && capture.slideDigests[key] === prior.slideDigests[key])
+      if (sameScreenshot || sameSlideDigest) inherited.push(page)
     }
   }
-  const coveredPages = [...new Set([...inherited, ...pages])].sort((a, b) => a - b)
+  const coveredPages = [...new Set([...inherited, ...expectedPages])].sort((a, b) => a - b)
   const screenshotDigests = Object.fromEntries([
     ...inherited.flatMap(page => {
-      const sha256 = prior?.screenshotDigests?.[page]
-      return sha256 ? [[page, sha256] as const] : []
+      const sha256 = prior?.screenshotDigests?.[String(page)]
+      return sha256 ? [[String(page), sha256] as const] : []
     }),
-    ...render.pages.map(image => [image.page, image.sha256] as const),
+    ...render.pages.map(image => [String(image.page), image.sha256] as const),
   ])
-  const record: Report = { sha256: render.sha256, pageCount, screenshotDigests, coveredPages, verdict: findings.length ? 'fail' : verdict.verdict, findings }
+  const currentSlideDigests = { ...(render.slideDigests ?? {}), ...(capture.slideDigests ?? {}) }
+  const inheritedSet = new Set(inherited)
+  const slideDigestEntries = coveredPages.flatMap(page => {
+    const key = String(page)
+    const sha256 = currentSlideDigests[key] ?? (inheritedSet.has(page) ? prior?.slideDigests?.[key] : undefined)
+    return sha256 ? [[key, sha256] as const] : []
+  })
+  const slideDigests = slideDigestEntries.length ? Object.fromEntries(slideDigestEntries) : undefined
+  const record: Report = {
+    sha256: render.sha256,
+    pageCount,
+    screenshotDigests,
+    ...(slideDigests ? { slideDigests } : {}),
+    coveredPages,
+    verdict: findings.length ? 'fail' : verdict.verdict,
+    findings,
+  }
   mkdirSync(join(sessionDir, 'data', 'ppt-visual-verdicts'), { recursive: true })
   writeFileSync(file, JSON.stringify(record))
   return coveredPages.length === pageCount
@@ -206,42 +402,157 @@ export function pptVisualBlock(sessionDir: string, path: string): PptVisualBlock
   } catch { return { reason: 'missing' } }
 }
 
+export type DirectReviewOptions = {
+  sessionDir?: string
+  baseDirs?: readonly string[]
+  allowLocalScope?: boolean | ((canonicalPath: string) => boolean)
+}
+
+export type DirectReviewOutcome = {
+  render: PptVisualVerdictRender
+  verdict: Verdict
+  carriedPages?: number[]
+}
+
+export type DirectReviewDiagnostic =
+  | ({ ok: true } & DirectReviewOutcome)
+  | { ok: false; reason: string }
+
 export class PptVisualTurn {
   private renders: PptVisualRender[] = []
   private inspected = new Map<string, string>()
+  private inspectedScreenshotDigests = new Map<number, Set<string>>()
+  private inspectedSlideDigests = new Map<number, Set<string>>()
+  private failedScreenshotDigests = new Map<number, Set<string>>()
+  private failedSlideDigests = new Map<number, Set<string>>()
   private pending = new Map<string, { render: PptVisualRender; attachments: string[] }>()
   private delegated = new Set<string>()
   private fullyReviewed = new Set<string>()
+  private passedBySha = new Map<string, string>()
 
-  recordVerdict(sessionDir: string, render: PptVisualRender, verdict: Verdict, allowLocalScope: boolean): void {
+  private noteInspectedPage(page: number, screenshotSha?: string, slideDigest?: string): void {
+    if (screenshotSha) {
+      let set = this.inspectedScreenshotDigests.get(page)
+      if (!set) { set = new Set(); this.inspectedScreenshotDigests.set(page, set) }
+      set.add(screenshotSha)
+    }
+    if (slideDigest) {
+      let set = this.inspectedSlideDigests.get(page)
+      if (!set) { set = new Set(); this.inspectedSlideDigests.set(page, set) }
+      set.add(slideDigest)
+    }
+  }
+
+  private noteFailedPages(render: PptVisualRender, verdict: Verdict): void {
+    for (const finding of verdict.findings) {
+      const img = render.pages.find(item => item.page === finding.page)
+      if (img) {
+        let set = this.failedScreenshotDigests.get(finding.page)
+        if (!set) { set = new Set(); this.failedScreenshotDigests.set(finding.page, set) }
+        set.add(img.sha256)
+      }
+      const sd = render.slideDigests?.[String(finding.page)]
+      if (sd) {
+        let set = this.failedSlideDigests.get(finding.page)
+        if (!set) { set = new Set(); this.failedSlideDigests.set(finding.page, set) }
+        set.add(sd)
+      }
+    }
+  }
+
+  recordVerdict(
+    sessionDir: string,
+    render: PptVisualVerdictRender,
+    verdict: Verdict,
+    allowLocalScope: boolean,
+    carriedPages: readonly number[] = [],
+  ): void {
     const path = normalizedPath(render.path)
     const local = allowLocalScope || this.fullyReviewed.has(path)
-    const fresh = local ? renderRevisions(this.renders).find(candidate => candidate.path === path && candidate.sha256 === render.sha256) : undefined
-    if (recordVisualVerdict(sessionDir, render, verdict, local, fresh)) {
+    const fresh = renderRevisions(this.renders).find(candidate => candidate.path === path && candidate.sha256 === render.sha256)
+      ?? renderRevisions(this.renders).find(candidate => candidate.sha256 === render.sha256)
+    const capture = fresh ? { ...fresh, path } : render
+    if (verdict.findings.length > 0) this.noteFailedPages(capture, verdict)
+    if (recordVisualVerdict(sessionDir, render, verdict, local, capture, carriedPages)) {
       this.fullyReviewed.add(path)
+      if (verdict.verdict === 'pass' && verdict.findings.length === 0) {
+        const stored = previousReport(reportFile(sessionDir, path))
+        if (stored?.verdict === 'pass' && stored.findings.length === 0 && stored.coveredPages.length === stored.pageCount) {
+          this.passedBySha.set(render.sha256, path)
+        }
+      }
     }
+  }
+
+  /**
+   * Propagate a verified passing full-coverage verdict recorded earlier in this
+   * turn onto an identical-bytes copy saved at another path (e.g. outputs/ -> Desktop/).
+   */
+  propagatePassingVerdict(sessionDir: string, targetPath: string): boolean {
+    try {
+      const canonical = normalizedPath(targetPath)
+      const bytes = readFileSync(canonical)
+      const actualSha = visualSha256(bytes)
+      const sourcePath = this.passedBySha.get(actualSha)
+      if (!sourcePath || sourcePath === canonical) return false
+      const sourceReport = previousReport(reportFile(sessionDir, sourcePath))
+      if (!sourceReport || sourceReport.sha256 !== actualSha || sourceReport.verdict !== 'pass'
+        || sourceReport.findings.length > 0 || sourceReport.coveredPages.length !== sourceReport.pageCount) return false
+      if (presentationPageCount(bytes) !== sourceReport.pageCount) return false
+      const dest = reportFile(sessionDir, canonical)
+      mkdirSync(join(sessionDir, 'data', 'ppt-visual-verdicts'), { recursive: true })
+      writeFileSync(dest, JSON.stringify(sourceReport))
+      this.fullyReviewed.add(canonical)
+      return true
+    } catch { return false }
+  }
+
+  /** Find in-memory fresh render proof (screenshots / slide digests) for the current bytes on disk. */
+  freshProofForFile(path: string): { screenshotPages?: PptVisualRender['pages']; slideDigests?: Record<string, string> } | undefined {
+    try {
+      const canonical = normalizedPath(path)
+      const actualSha = visualSha256(readFileSync(canonical))
+      const revisions = renderRevisions(this.renders)
+      const matched = revisions.find(candidate => candidate.path === canonical && candidate.sha256 === actualSha)
+        ?? revisions.find(candidate => candidate.sha256 === actualSha)
+      if (!matched) return undefined
+      return {
+        screenshotPages: matched.pages,
+        ...(matched.slideDigests ? { slideDigests: matched.slideDigests } : {}),
+      }
+    } catch { return undefined }
   }
 
   addRender(render: PptVisualRender, shown = false): void {
     this.renders.push(render)
-    if (shown) for (const page of render.pages) this.inspected.set(page.path, page.sha256)
+    if (shown) {
+      for (const page of render.pages) {
+        this.inspected.set(safeNormalizedPath(page.path), page.sha256)
+        this.noteInspectedPage(page.page, page.sha256, render.slideDigests?.[String(page.page)])
+      }
+    }
   }
 
-  noteRead(path: string): void {
+  noteRead(path: string, baseDirs: readonly string[] = []): void {
+    const file = resolveCandidatePath(path, baseDirs)
+    if (!file) return
     try {
-      const file = normalizedPath(path)
-      const image = this.renders.flatMap(render => render.pages).find(image => normalizedPath(image.path) === file
-        && visualSha256(readFileSync(image.path)) === image.sha256)
-      if (image) this.inspected.set(image.path, image.sha256)
+      const actual = visualSha256(readFileSync(file))
+      for (const render of this.renders) {
+        const image = render.pages.find(candidate => safeNormalizedPath(candidate.path) === file && candidate.sha256 === actual)
+        if (!image) continue
+        this.inspected.set(file, image.sha256)
+        this.noteInspectedPage(image.page, image.sha256, render.slideDigests?.[String(image.page)])
+      }
     } catch { /* Cannot bind the Read result to a known render. */ }
   }
 
-  beginReview(id: string, input: Record<string, unknown>): void {
+  beginReview(id: string, input: Record<string, unknown>, baseDirs: readonly string[] = []): void {
     const request = z.object({ path: z.string(), pages: z.array(page).nonempty() }).safeParse(input.pptReview)
     const attachments = attachmentSchema.safeParse(input.attachments)
     if (!request.success || !attachments.success) return
     const paths = attachments.data.map(item => typeof item === 'string' ? item : item.path)
-    const render = reviewRender(this.renders, request.data.path, request.data.pages, paths)
+    const render = reviewRender(this.renders, request.data.path, request.data.pages, paths, baseDirs)
     if (render) {
       this.delegated.add(render.sha256)
       this.pending.set(id, { render, attachments: paths })
@@ -282,17 +593,91 @@ export class PptVisualTurn {
     if (reviewRender([render], render.path, render.pages.map(image => image.page), attachments)) return { render, verdict }
   }
 
-  directReview(text: string): { render: PptVisualRender; verdict: Verdict } | undefined {
-    const packet = json(text) as { path?: string } | undefined
+  inspectDirectReview(text: string, options: DirectReviewOptions = {}): DirectReviewDiagnostic {
+    const packet = parseJsonBlock(text) as { path?: string } | undefined
     const verdict = readVisualVerdict(text)
-    if (!verdict || typeof packet?.path !== 'string') return
+    if (!verdict || typeof packet?.path !== 'string') return { ok: false, reason: 'invalid_packet' }
+    const canonical = resolveCandidatePath(packet.path, options.baseDirs)
+    if (!canonical) return { ok: false, reason: 'path_not_found' }
     try {
-      const canonical = normalizedPath(packet.path)
-      const latest = renderRevisions(this.renders).find(render => render.path === canonical)
-      if (!latest || this.delegated.has(latest.sha256)) return
-      const shown = latest.pages.filter(image => this.inspected.get(image.path) === image.sha256)
-      const pages = verdict.coveredPages.map(page => shown.find(image => image.page === page))
-      if (pages.every(image => image !== undefined)) return { render: { ...latest, pages }, verdict }
-    } catch { /* Missing render evidence cannot pass. */ }
+      const bytes = readFileSync(canonical)
+      const actualSha = visualSha256(bytes)
+      const pageCount = presentationPageCount(bytes)
+      if (!pageCount) return { ok: false, reason: 'invalid_pptx' }
+      const revisions = renderRevisions(this.renders)
+      const latest = revisions.find(render => render.path === canonical && render.sha256 === actualSha)
+        ?? revisions.find(render => render.sha256 === actualSha)
+      if (!latest) {
+        const hasOlder = revisions.some(render => render.path === canonical)
+        return { ok: false, reason: hasOlder ? 'stale_render' : 'no_matching_render' }
+      }
+      if (this.delegated.has(latest.sha256)) return { ok: false, reason: 'delegated_review_exists' }
+      const boundLatest: PptVisualRender = { ...latest, path: canonical }
+      const allowLocal = typeof options.allowLocalScope === 'function'
+        ? options.allowLocalScope(canonical)
+        : Boolean(options.allowLocalScope)
+      const prior = options.sessionDir && (allowLocal || this.fullyReviewed.has(canonical))
+        ? previousReport(reportFile(options.sessionDir, canonical))
+        : undefined
+      const priorClean = prior && prior.coveredPages.length === pageCount && prior.pageCount === pageCount ? prior : undefined
+      const directPages: PptVisualRender['pages'][number][] = []
+      const carriedPages: number[] = []
+      const uninspected: number[] = []
+      for (const pageNum of verdict.coveredPages) {
+        const key = String(pageNum)
+        const directImg = boundLatest.pages.find(image =>
+          image.page === pageNum
+          && this.inspected.get(safeNormalizedPath(image.path)) === image.sha256
+          && matchesScreenshot(image, image.path))
+        if (directImg) {
+          directPages.push(directImg)
+          continue
+        }
+        // Carry forward unchanged pages when the latest revision provides fresh
+        // verified proof (either a fresh identical PNG on disk or an identical
+        // rendered slide DOM digest from office_render) matching an already
+        // inspected clean page from earlier in this turn or a prior clean pass.
+        const freshImg = boundLatest.pages.find(image => image.page === pageNum && matchesScreenshot(image, image.path))
+        const freshSlideDigest = boundLatest.slideDigests?.[key]
+        const inspectedSameShot = Boolean(
+          freshImg
+          && this.inspectedScreenshotDigests.get(pageNum)?.has(freshImg.sha256)
+          && !this.failedScreenshotDigests.get(pageNum)?.has(freshImg.sha256),
+        )
+        const inspectedSameSlide = Boolean(
+          freshSlideDigest
+          && this.inspectedSlideDigests.get(pageNum)?.has(freshSlideDigest)
+          && !this.failedSlideDigests.get(pageNum)?.has(freshSlideDigest),
+        )
+        const priorHasCleanPage = Boolean(priorClean && !priorClean.findings.some(finding => finding.page === pageNum))
+        const priorSameShot = Boolean(
+          priorHasCleanPage && freshImg && priorClean?.screenshotDigests?.[key] === freshImg.sha256,
+        )
+        const priorSameSlide = Boolean(
+          priorHasCleanPage && freshSlideDigest && priorClean?.slideDigests?.[key] === freshSlideDigest,
+        )
+        if (inspectedSameShot || priorSameShot) {
+          directPages.push(freshImg!)
+          continue
+        }
+        if (inspectedSameSlide || priorSameSlide) {
+          carriedPages.push(pageNum)
+          continue
+        }
+        uninspected.push(pageNum)
+      }
+      if (uninspected.length > 0) return { ok: false, reason: `uninspected_pages:${uninspected.join(',')}` }
+      return {
+        ok: true,
+        render: { ...boundLatest, pages: directPages },
+        verdict,
+        ...(carriedPages.length ? { carriedPages } : {}),
+      }
+    } catch { return { ok: false, reason: 'read_error' } }
+  }
+
+  directReview(text: string, options: DirectReviewOptions = {}): DirectReviewOutcome | undefined {
+    const outcome = this.inspectDirectReview(text, options)
+    return outcome.ok ? { render: outcome.render, verdict: outcome.verdict, carriedPages: outcome.carriedPages } : undefined
   }
 }

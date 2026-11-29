@@ -8993,7 +8993,7 @@ var require_zipEntries = __commonJS((exports, module) => {
       if (this.centralDirRecords !== this.files.length) {
         if (this.centralDirRecords !== 0 && this.files.length === 0) {
           throw new Error("Corrupted zip or bug: expected " + this.centralDirRecords + " records in central dir, got " + this.files.length);
-        } else {}
+        }
       }
     },
     readEndOfCentral: function() {
@@ -24397,25 +24397,25 @@ if (flags.command === "layouts") {
 if (!flags.file)
   usage();
 var file = resolve2(flags.file);
-if (flags.command === "screenshot") {
-  if (!flags.out)
-    usage();
-  const hash = (bytes2) => createHash3("sha256").update(bytes2).digest("hex");
-  const bytes = readFileSync6(file);
-  const before = hash(bytes);
+function sha256(bytes) {
+  return createHash3("sha256").update(bytes).digest("hex");
+}
+async function captureVisualEvidence(targetFile, outDir, pagesCount, options) {
+  const bytes = readFileSync6(targetFile);
+  const before = sha256(bytes);
   const scratch = mkdtempSync2(join6(tmpdir2(), "selection-ppt-screenshot-"));
-  const snapshot = join6(scratch, basename(file));
-  const result = await (async () => {
+  const snapshot = join6(scratch, basename(targetFile));
+  const screenshots = await (async () => {
     try {
       writeFileSync5(snapshot, bytes, { mode: 384 });
       process.env.OFFICECLI_NO_AUTO_RESIDENT = "1";
-      return await captureSlides(snapshot, resolve2(flags.out), flags.pages && flags.pages > 0 ? flags.pages : 0, { officecli: flags.officecli, pageNumbers: flags.pageNumbers });
+      return await captureSlides(snapshot, outDir, pagesCount > 0 ? pagesCount : 0, options);
     } finally {
       rmSync2(scratch, { recursive: true, force: true });
     }
   })();
-  const pages = flags.pageNumbers ? [...new Set(flags.pageNumbers)].sort((a, b) => a - b) : result.files.map((_, index) => index + 1);
-  const pptVisualRender = result.available && result.files.length && hash(readFileSync6(file)) === before ? { path: realpathSync2(file), sha256: before, pages: result.files.map((path, index) => ({ page: pages[index], path, sha256: hash(readFileSync6(path)) })) } : undefined;
+  const pages = options.pageNumbers ? [...new Set(options.pageNumbers)].sort((a, b) => a - b) : screenshots.files.map((_, index) => index + 1);
+  const pptVisualRender = screenshots.available && screenshots.files.length && sha256(readFileSync6(targetFile)) === before ? { path: realpathSync2(targetFile), sha256: before, pages: screenshots.files.map((path, index) => ({ page: pages[index], path, sha256: sha256(readFileSync6(path)) })) } : undefined;
   if (pptVisualRender && process.env.CRAFT_SESSION_DIR) {
     const dir = join6(process.env.CRAFT_SESSION_DIR, "data", "ppt-visual-renders");
     const receipt = join6(dir, `${Date.now()}-${randomUUID()}.json`);
@@ -24430,7 +24430,13 @@ if (flags.command === "screenshot") {
       } catch {}
     }
   }
-  emit(result.available ? "ok" : "error", { screenshots: result, pptVisualRender }, result.available ? 0 : 1);
+  return { screenshots, pptVisualRender };
+}
+if (flags.command === "screenshot") {
+  if (!flags.out)
+    usage();
+  const { screenshots, pptVisualRender } = await captureVisualEvidence(file, resolve2(flags.out), flags.pages ?? 0, { officecli: flags.officecli, pageNumbers: flags.pageNumbers });
+  emit(screenshots.available ? "ok" : "error", { screenshots, pptVisualRender }, screenshots.available ? 0 : 1);
 }
 var stamp;
 if (flags.waitForExport) {
@@ -24466,16 +24472,17 @@ if (flags.command === "render") {
     usage();
   const result = await exportDeck(loaded.deck, resolve2(flags.out), {
     platform: flags.platform ?? platformFromProcess(),
-    screenshotDir: flags.screenshot ? resolve2(flags.screenshot) : undefined,
     officecli: flags.officecli
   });
   const retained = result.pptx ? loadRetained(file) : undefined;
   if (result.pptx && retained)
     await mergeRetained(result.pptx, retained);
+  const captured = result.pptx && flags.screenshot ? await captureVisualEvidence(result.pptx, resolve2(flags.screenshot), loaded.deck.pages.length, { officecli: flags.officecli }) : undefined;
   emit(result.status, {
     issues: result.issues,
     pptx: result.pptx ? realpathSync2(result.pptx) : undefined,
-    screenshots: result.screenshots,
+    screenshots: captured?.screenshots ?? result.screenshots,
+    ...captured?.pptVisualRender ? { pptVisualRender: captured.pptVisualRender } : {},
     pages: loaded.deck.pages.length
   }, result.status === "ok" ? 0 : 2);
 }

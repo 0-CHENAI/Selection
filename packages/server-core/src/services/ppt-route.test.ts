@@ -35,3 +35,20 @@ test('visual inspection records page hashes and flags the third round', () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('visual inspection merges disjoint page batches of the same PPTX revision into one round', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ppt-visual-batch-'))
+  try {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+    const rev1 = 'a'.repeat(64)
+    const rev2 = 'b'.repeat(64)
+    const rev3 = 'c'.repeat(64)
+    expect(recordVisualInspection(dir, '/tmp/deck.pptx', 'officecli-html', [{ label: '1', bytes: png }], rev1)).toEqual({ rounds: 1, atLimit: false })
+    expect(recordVisualInspection(dir, '/tmp/deck.pptx', 'officecli-html', [{ label: '2', bytes: png }, { label: '3', bytes: png }], rev1)).toEqual({ rounds: 1, atLimit: false })
+    expect(recordVisualInspection(dir, '/tmp/deck.pptx', 'officecli-html', [{ label: '4', bytes: png }], rev1)).toEqual({ rounds: 1, atLimit: false })
+    expect(recordVisualInspection(dir, '/tmp/deck.pptx', 'officecli-html', [{ label: '2', bytes: png }], rev2)).toEqual({ rounds: 2, atLimit: false })
+    expect(recordVisualInspection(dir, '/tmp/deck.pptx', 'officecli-html', [{ label: '2', bytes: png }], rev3)).toEqual({ rounds: 3, atLimit: true })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

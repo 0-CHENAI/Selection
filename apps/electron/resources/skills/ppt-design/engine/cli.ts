@@ -98,26 +98,36 @@ if (flags.command === 'layouts') {
 if (!flags.file) usage()
 const file = resolve(flags.file)
 
-if (flags.command === 'screenshot') {
-  if (!flags.out) usage()
-  const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
-  const bytes = readFileSync(file)
-  const before = hash(bytes)
+function sha256(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+async function captureVisualEvidence(
+  targetFile: string,
+  outDir: string,
+  pagesCount: number,
+  options: { officecli?: string; pageNumbers?: number[] },
+): Promise<{
+  screenshots: Awaited<ReturnType<typeof captureSlides>>
+  pptVisualRender?: { path: string; sha256: string; pages: Array<{ page: number; path: string; sha256: string }> }
+}> {
+  const bytes = readFileSync(targetFile)
+  const before = sha256(bytes)
   const scratch = mkdtempSync(join(tmpdir(), 'selection-ppt-screenshot-'))
-  const snapshot = join(scratch, basename(file))
-  const result = await (async () => {
+  const snapshot = join(scratch, basename(targetFile))
+  const screenshots = await (async () => {
     try {
       // OfficeCLI can serve the original path from a resident's memory instead of from disk.
       writeFileSync(snapshot, bytes, { mode: 0o600 })
       process.env.OFFICECLI_NO_AUTO_RESIDENT = '1'
-      return await captureSlides(snapshot, resolve(flags.out!), flags.pages && flags.pages > 0 ? flags.pages : 0, { officecli: flags.officecli, pageNumbers: flags.pageNumbers })
+      return await captureSlides(snapshot, outDir, pagesCount > 0 ? pagesCount : 0, options)
     } finally {
       rmSync(scratch, { recursive: true, force: true })
     }
   })()
-  const pages = flags.pageNumbers ? [...new Set(flags.pageNumbers)].sort((a, b) => a - b) : result.files.map((_, index) => index + 1)
-  const pptVisualRender = result.available && result.files.length && hash(readFileSync(file)) === before
-    ? { path: realpathSync(file), sha256: before, pages: result.files.map((path, index) => ({ page: pages[index], path, sha256: hash(readFileSync(path)) })) }
+  const pages = options.pageNumbers ? [...new Set(options.pageNumbers)].sort((a, b) => a - b) : screenshots.files.map((_, index) => index + 1)
+  const pptVisualRender = screenshots.available && screenshots.files.length && sha256(readFileSync(targetFile)) === before
+    ? { path: realpathSync(targetFile), sha256: before, pages: screenshots.files.map((path, index) => ({ page: pages[index]!, path, sha256: sha256(readFileSync(path)) })) }
     : undefined
   if (pptVisualRender && process.env.CRAFT_SESSION_DIR) {
     const dir = join(process.env.CRAFT_SESSION_DIR, 'data', 'ppt-visual-renders')
@@ -131,7 +141,18 @@ if (flags.command === 'screenshot') {
       try { rmSync(partial, { force: true }) } catch { /* The render is still available on stdout. */ }
     }
   }
-  emit(result.available ? 'ok' : 'error', { screenshots: result, pptVisualRender }, result.available ? 0 : 1)
+  return { screenshots, pptVisualRender }
+}
+
+if (flags.command === 'screenshot') {
+  if (!flags.out) usage()
+  const { screenshots, pptVisualRender } = await captureVisualEvidence(
+    file,
+    resolve(flags.out!),
+    flags.pages ?? 0,
+    { officecli: flags.officecli, pageNumbers: flags.pageNumbers },
+  )
+  emit(screenshots.available ? 'ok' : 'error', { screenshots, pptVisualRender }, screenshots.available ? 0 : 1)
 }
 
 let stamp: string | undefined
@@ -166,15 +187,18 @@ if (flags.command === 'render') {
   if (!flags.out) usage()
   const result = await exportDeck(loaded.deck, resolve(flags.out), {
     platform: flags.platform ?? platformFromProcess(),
-    screenshotDir: flags.screenshot ? resolve(flags.screenshot) : undefined,
     officecli: flags.officecli,
   })
   const retained = result.pptx ? loadRetained(file) : undefined
   if (result.pptx && retained) await mergeRetained(result.pptx, retained)
+  const captured = result.pptx && flags.screenshot
+    ? await captureVisualEvidence(result.pptx, resolve(flags.screenshot), loaded.deck.pages.length, { officecli: flags.officecli })
+    : undefined
   emit(result.status, {
     issues: result.issues,
     pptx: result.pptx ? realpathSync(result.pptx) : undefined,
-    screenshots: result.screenshots,
+    screenshots: captured?.screenshots ?? result.screenshots,
+    ...(captured?.pptVisualRender ? { pptVisualRender: captured.pptVisualRender } : {}),
     pages: loaded.deck.pages.length,
   }, result.status === 'ok' ? 0 : 2)
 }

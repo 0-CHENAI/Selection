@@ -26,6 +26,8 @@ export type OfficeRenderKind = 'docx' | 'xlsx' | 'pptx'
 export interface OfficeRenderOutcome {
   file: string
   sourceSha256?: string
+  /** Deterministic per-slide rendered visual digests (1-based page -> sha256) for PPTX. */
+  slideDigests?: Record<string, string>
   kind: OfficeRenderKind
   renderer: string
   pageCount: number
@@ -188,17 +190,123 @@ export function sanitizeOfficeHtml(html: string): string {
   return `${CSP}${stripped}`
 }
 
+function hasClassToken(openTag: string, token: string): boolean {
+  const match = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(openTag)
+  const classes = (match?.[1] ?? match?.[2] ?? '').split(/\s+/)
+  return classes.includes(token)
+}
+
+function extractBalancedDiv(html: string, startIndex: number): { html: string; endIndex: number } | undefined {
+  const tagPattern = /<(\/?)div\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi
+  tagPattern.lastIndex = startIndex
+  let depth = 0
+  let match: RegExpExecArray | null
+  while ((match = tagPattern.exec(html)) !== null) {
+    if (depth === 0 && match.index !== startIndex) return undefined
+    const isClose = match[1] === '/'
+    const isSelfClose = !isClose && match[0].endsWith('/>')
+    if (!isClose && !isSelfClose) depth++
+    else if (isClose) depth--
+    if (depth === 0) {
+      const endIndex = match.index + match[0].length
+      return { html: html.slice(startIndex, endIndex), endIndex }
+    }
+  }
+  return undefined
+}
+
+/**
+ * Compute deterministic per-slide visual digests from OfficeCLI PPTX HTML.
+ * Hashes global `<style>` rules plus each slide's `.slide` DOM subtree while
+ * excluding non-visual chrome (`.slide-label`) and speaker notes (`.slide-notes`).
+ */
+export function extractPptxSlideDigests(html: string): Record<string, string> | undefined {
+  const styles = [...html.matchAll(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi)].map(match => match[0]).join('\n')
+  const containerPattern = /<div\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi
+  const digests: Record<string, string> = {}
+  let match: RegExpExecArray | null
+  while ((match = containerPattern.exec(html)) !== null) {
+    const tag = match[0]
+    if (!hasClassToken(tag, 'slide-container')) continue
+    const pageMatch = /\bdata-slide\s*=\s*(?:"(\d+)"|'(\d+)')/i.exec(tag)
+    const page = Number(pageMatch?.[1] ?? pageMatch?.[2])
+    if (!Number.isSafeInteger(page) || page < 1) continue
+    const container = extractBalancedDiv(html, match.index)
+    if (!container) continue
+    containerPattern.lastIndex = container.endIndex
+    const innerPattern = /<div\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi
+    let inner: RegExpExecArray | null
+    let slideHtml: string | undefined
+    while ((inner = innerPattern.exec(container.html)) !== null) {
+      if (inner.index === 0) continue
+      if (!hasClassToken(inner[0], 'slide')) continue
+      const extracted = extractBalancedDiv(container.html, inner.index)
+      if (extracted) {
+        slideHtml = extracted.html
+        break
+      }
+    }
+    if (!slideHtml) continue
+    digests[String(page)] = createHash('sha256').update(`${styles}\0${slideHtml}`).digest('hex')
+  }
+  return Object.keys(digests).length > 0 ? digests : undefined
+}
+
 async function officecliHtml(file: string, signal: AbortSignal): Promise<string> {
   const binary = resolveOfficecliBinary({ env: { ...process.env, CRAFT_OFFICECLI: undefined } })
   if (!binary || /\.(cmd|bat)$/i.test(binary)) throw new Error('OfficeCLI 不可用，无法渲染页图')
   const { stdout } = await exec(binary, ['view', file, 'html'], {
-    env: { ...process.env, OFFICECLI_SKIP_UPDATE: '1' },
+    env: { ...process.env, OFFICECLI_SKIP_UPDATE: '1', OFFICECLI_NO_AUTO_RESIDENT: '1' },
     timeout: 60_000,
     maxBuffer: OFFICE_PAGE_RENDER_LIMITS.maxHtmlBytes,
     windowsHide: true,
     signal,
   })
   return stdout
+}
+
+/**
+ * Render a saved PPTX via OfficeCLI HTML in an isolated temp copy and return
+ * deterministic per-slide visual digests without launching a capture window.
+ */
+export async function renderPptxSlideDigests(
+  file: string,
+  options: {
+    signal?: AbortSignal
+    previewHtml?: (path: string, sha256: string) => string | undefined
+    loadHtml?: (file: string, signal: AbortSignal) => Promise<string>
+  } = {},
+): Promise<{ sha256: string; slideDigests: Record<string, string> } | undefined> {
+  if (officeRenderKind(file) !== 'pptx') return undefined
+  const controller = new AbortController()
+  const outer = options.signal
+  const cancel = () => controller.abort(new Error('渲染已取消'))
+  if (outer?.aborted) return undefined
+  outer?.addEventListener('abort', cancel, { once: true })
+  const timer = setTimeout(() => controller.abort(new Error('PPTX slide digest timed out')), 30_000)
+  let scratch: string | undefined
+  try {
+    const info = await stat(file).catch(() => null)
+    if (!info?.isFile() || info.size > OFFICE_PAGE_RENDER_LIMITS.maxInputBytes) return undefined
+    const bytes = await readFile(file, { signal: controller.signal })
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    let html = options.previewHtml?.(file, sha256)
+    if (!html) {
+      scratch = await mkdtemp(join(tmpdir(), 'selection-office-digest-'))
+      const copy = join(scratch, 'document.pptx')
+      await writeFile(copy, bytes, { mode: 0o600, signal: controller.signal })
+      html = await abortable((options.loadHtml ?? officecliHtml)(copy, controller.signal), controller.signal)
+    }
+    if (!html || html.length > OFFICE_PAGE_RENDER_LIMITS.maxHtmlBytes) return undefined
+    const slideDigests = extractPptxSlideDigests(sanitizeOfficeHtml(html))
+    return slideDigests ? { sha256, slideDigests } : undefined
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+    outer?.removeEventListener('abort', cancel)
+    if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => {})
+  }
 }
 
 export interface RenderOfficePagesOptions {
@@ -275,11 +383,13 @@ async function renderNow(options: RenderOfficePagesOptions, signal: AbortSignal)
     }
     if (html.length > OFFICE_PAGE_RENDER_LIMITS.maxHtmlBytes) throw new Error('文档渲染结果过大，请缩小范围')
     if (kind === 'xlsx') html = alignXlsxFloats(html, bytes)
+    const sanitizedHtml = sanitizeOfficeHtml(html)
+    const slideDigests = kind === 'pptx' ? extractPptxSlideDigests(sanitizedHtml) : undefined
     let notRendered: string[] = []
     signal.throwIfAborted()
     const captured = await abortable(host.capture({
       kind,
-      html: sanitizeOfficeHtml(html),
+      html: sanitizedHtml,
       selectPages: count => {
         const resolved = resolvePageSpec(options.pages, count)
         notRendered = resolved.notRendered
@@ -313,6 +423,7 @@ async function renderNow(options: RenderOfficePagesOptions, signal: AbortSignal)
     return {
       file,
       sourceSha256: sha256,
+      ...(slideDigests ? { slideDigests } : {}),
       kind,
       renderer: host.renderer,
       pageCount: captured.pageCount,

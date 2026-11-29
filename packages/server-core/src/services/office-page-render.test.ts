@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   OFFICE_PAGE_RENDER_STEP,
+  extractPptxSlideDigests,
   officeRenderKind,
   renderOfficePages,
   resolvePageSpec,
@@ -70,7 +71,7 @@ describe('page selection', () => {
   })
 })
 
-test('sanitizing matches the preview panel: no remote scripts or fonts, no-network CSP', () => {
+  test('sanitizing matches the preview panel: no remote scripts or fonts, no-network CSP', () => {
   const html = `<html><head><script src="https://cdn.example/katex.js"></script><script>var q='https://fonts.googleapis.com/css2?family=Calibri'</script><link rel="stylesheet" href="https://fonts.googleapis.com/x.css"><script>function switchSheet(i){}</script></head><body><div class="page" data-page="1"></div></body></html>`
   const clean = sanitizeOfficeHtml(html)
   expect(clean).not.toContain('cdn.example')
@@ -78,6 +79,33 @@ test('sanitizing matches the preview panel: no remote scripts or fonts, no-netwo
   expect(clean).toContain('function switchSheet')
   expect(clean).toContain("connect-src 'none'")
   expect(clean.indexOf('Content-Security-Policy')).toBeLessThan(clean.indexOf('<body>'))
+})
+
+test('extractPptxSlideDigests hashes visual slide DOM + styles while ignoring speaker notes', () => {
+  const buildHtml = (slide2Text: string, note2Text: string, css = '.slide{color:#111}') => `
+    <html><head><style>${css}</style></head><body>
+      <div class="slide-container" data-slide="1">
+        <div class="slide-label">Slide 1</div>
+        <div class="slide-wrapper"><div class="slide"><div>Title 1</div></div></div>
+      </div>
+      <div class="slide-container" data-slide="2">
+        <div class="slide-label">Slide 2</div>
+        <div class="slide-wrapper"><div class="slide"><div>${slide2Text}</div></div></div>
+        <div class="slide-notes"><div class="slide-notes-body">${note2Text}</div></div>
+      </div>
+    </body></html>
+  `
+  const base = extractPptxSlideDigests(buildHtml('Body A', 'Note A'))!
+  const notesChanged = extractPptxSlideDigests(buildHtml('Body A', 'Note B with speaker script'))!
+  const slide2Changed = extractPptxSlideDigests(buildHtml('Body B', 'Note A'))!
+  const styleChanged = extractPptxSlideDigests(buildHtml('Body A', 'Note A', '.slide{color:#222}'))!
+
+  expect(Object.keys(base)).toEqual(['1', '2'])
+  expect(notesChanged).toEqual(base)
+  expect(slide2Changed['1']).toBe(base['1'])
+  expect(slide2Changed['2']).not.toBe(base['2'])
+  expect(styleChanged['1']).not.toBe(base['1'])
+  expect(styleChanged['2']).not.toBe(base['2'])
 })
 
 test('the in-page script is a self-contained expression with the request inlined safely', () => {
@@ -146,6 +174,24 @@ describe('renderOfficePages', () => {
     expect(asked?.[0]).toBe(docx)
     expect(asked?.[1]).toMatch(/^[a-f0-9]{64}$/)
     expect(result.sharedWithPreviewPanel).toBe(true)
+  })
+
+  test('returns per-slide slideDigests for all slides even when rendering a subset of PPTX pages', async () => {
+    const pptx = join(dir, 'deck.pptx')
+    writeFileSync(pptx, 'pptx-bytes')
+    const html = `<html><head><style>.slide{background:#fff}</style></head><body>
+      <div class="slide-container" data-slide="1"><div class="slide-wrapper"><div class="slide">S1</div></div></div>
+      <div class="slide-container" data-slide="2"><div class="slide-wrapper"><div class="slide">S2</div></div></div>
+      <div class="slide-container" data-slide="3"><div class="slide-wrapper"><div class="slide">S3</div></div></div>
+    </body></html>`
+    const result = await renderOfficePages({
+      path: pptx, outDir: join(dir, 'out-pptx'), pages: '2',
+      host: fakeHost(3),
+      loadHtml: async () => html,
+    })
+    expect(result.images.map(image => image.label)).toEqual(['2'])
+    expect(Object.keys(result.slideDigests ?? {})).toEqual(['1', '2', '3'])
+    expect(result.slideDigests?.['1']).toMatch(/^[a-f0-9]{64}$/)
   })
 
   test('Excel uses sheet + range, not pages', async () => {
