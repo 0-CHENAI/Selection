@@ -1323,6 +1323,7 @@
   "ppt.customTitle": "Custom templates",
   "ppt.customUpload": "Upload template",
   "ppt.delivery.blocked": "A PowerPoint nem adható át: a G4 vizuális ellenőrzés elakadt.",
+  "ppt.delivery.checking": "A mentett bemutató vizuális ellenőrzése folyamatban van.",
   "ppt.delivery.coverage": "Hiányzik a(z) {{pages}}. dia vizuális ellenőrzése.",
   "ppt.delivery.finding": "{{page}}. dia: {{issue}}",
   "ppt.delivery.missing": "A mentett bemutatóhoz nincs igazolt vizuális ellenőrzési eredmény.",

@@ -721,6 +721,73 @@ describe('explicit answer delivery lifecycle (#330)', () => {
     }
   })
 
+  for (const retry of ['inspect', 'repeat-pass', 'empty'] as const) it(`rechecks an unread final PPTX in the streaming legacy path (${retry})`, async () => {
+    managed.llmConnection = 'streaming'
+    managed.workMode = 'PRO'
+    const connection = spyOn(config, 'getLlmConnection').mockReturnValue({
+      slug: 'streaming', providerType: 'pi', authType: 'api_key', answerDelivery: 'streaming', presentationProtocol: 'legacy',
+    } as NonNullable<ReturnType<typeof config.getLlmConnection>>)
+    const path = join(root, 'final-revision.pptx')
+    const original = readFileSync(fixturePptx)
+    const saved = Buffer.concat([original, Buffer.from('\n')])
+    const coveredPages = [1, 2, 3, 4, 5]
+    const body = `已生成汇报。[汇报](<${path}>)`
+    const packet = `<ppt_g4>${JSON.stringify({ path, coveredPages, verdict: 'pass', findings: [] })}</ppt_g4>`
+    try {
+      install(async function* (index) {
+        expect(control).toBeUndefined()
+        const visual = (manager as any).pptVisualTurns.get(managed)
+        const pages = coveredPages.map(page => {
+          const image = join(root, `final-slide-${page}.png`)
+          const bytes = Buffer.from(`final page ${page}`)
+          writeFileSync(image, bytes)
+          return { page, path: image, sha256: visualSha256(bytes) }
+        })
+        const render = { path, pages, sha256: visualSha256(saved) }
+        if (index === 1) {
+          writeFileSync(path, original)
+          const oldPages = pages.map(({ page }) => {
+            const image = join(root, `prior-slide-${page}.png`)
+            const bytes = Buffer.from(`previous page ${page}`)
+            writeFileSync(image, bytes)
+            return { page, path: image, sha256: visualSha256(bytes) }
+          })
+          visual.addRender({ path, pages: oldPages, sha256: visualSha256(original) }, true)
+          writeFileSync(path, saved)
+          yield { type: 'tool_start', toolName: 'Bash', toolUseId: 'render', input: { command: 'bun deck-cli.mjs screenshot final-revision.pptx --pages 5' } }
+          yield { type: 'tool_result', toolName: 'Bash', toolUseId: 'render', result: JSON.stringify({ pptVisualRender: render }), isError: false }
+          yield { type: 'text_delta', text: body, turnId: 'draft' }
+          yield { type: 'text_complete', text: body + '\n' + packet, turnId: 'draft', presentationProtocol: 'legacy' }
+        } else {
+          expect(index).toBe(2)
+          expect(prompts[1]).toContain('slides [1, 2, 3, 4, 5]')
+          expect(prompts[1]).toContain('read-only')
+          if (retry === 'inspect') {
+            for (const image of pages) {
+              const toolUseId = `read-${image.page}`
+              yield { type: 'tool_start', toolName: 'Read', toolUseId, input: { file_path: image.path } }
+              yield { type: 'tool_result', toolName: 'Read', toolUseId, isError: false, result: 'image',
+                content: [{ type: 'image', mimeType: 'image/png', data: readFileSync(image.path).toString('base64') }] }
+            }
+          }
+          if (retry !== 'empty') yield { type: 'text_complete', text: packet, turnId: 'retry', presentationProtocol: 'legacy' }
+        }
+        yield { type: 'complete' }
+      })
+      await manager.sendMessage(managed.id, '编制汇报并交付')
+      expect(prompts).toHaveLength(2)
+      const finals = events.filter(event => event.type === 'text_complete' && !event.isIntermediate)
+      expect(finals).toHaveLength(1)
+      expect(finals[0].text).not.toContain('<ppt_g4>')
+      expect(finals[0].artifactVersions ?? []).toHaveLength(retry === 'inspect' ? 1 : 0)
+      if (retry === 'inspect') expect(finals[0].text).toBe(body)
+      else {
+        expect(finals[0].text).toContain('G4')
+        expect(finals[0].text).toContain('1, 2, 3, 4, 5')
+      }
+    } finally { connection.mockRestore() }
+  })
+
   it('does not snapshot a blocked edit of a previously delivered PowerPoint', async () => {
     const dir = getSessionPath(root, managed.id)
     const path = join(dir, 'revised.pptx')

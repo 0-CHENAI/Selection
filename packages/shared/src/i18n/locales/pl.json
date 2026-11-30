@@ -1323,6 +1323,7 @@
   "ppt.customTitle": "Custom templates",
   "ppt.customUpload": "Upload template",
   "ppt.delivery.blocked": "Plik PowerPoint nie jest gotowy: kontrola wizualna G4 jest zablokowana.",
+  "ppt.delivery.checking": "Trwa weryfikacja wizualna zapisanej prezentacji.",
   "ppt.delivery.coverage": "Brak kontroli wizualnej slajdów {{pages}}.",
   "ppt.delivery.finding": "Slajd {{page}}: {{issue}}",
   "ppt.delivery.missing": "Zapisana prezentacja nie ma zweryfikowanego wyniku kontroli wizualnej.",

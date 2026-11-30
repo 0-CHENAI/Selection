@@ -47,6 +47,8 @@ The following **replaces**, rather than supplements, legacy Gate numbering and s
 
 ### Hard limit: three visual passes total
 
+A host `<ppt_g4_delivery_check>` can request a read-only verification of the final saved revision after these passes. Inspect the requested images in batches and submit the actual result. Leave the file unchanged and report any remaining defects.
+
 For **PowerPoint only**, this replaces the router's otherwise unbounded QA rule and every inherited “fix until clean”, “max 3 cycles”, independent fresh-eyes, or additional scene review loop:
 
 1. Initial scoped G4 review is **pass 1**.
