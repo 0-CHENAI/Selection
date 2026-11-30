@@ -932,6 +932,109 @@ describe('explicit answer delivery lifecycle (#330)', () => {
     expect(final.artifactVersions).toHaveLength(1)
   })
 
+  it('recovers in-turn on an in-place revision whose prior verdict became stale after inspecting the revised file', async () => {
+    const dir = getSessionPath(root, managed.id)
+    const path = join(dir, 'in-place-revise.pptx')
+    const pptx1 = readFileSync(fixturePptx)
+    const pptx2 = Buffer.concat([pptx1, Buffer.from('\n')])
+    const coveredPages = [1, 2, 3, 4, 5]
+    const makeDigests = (p3: string) => ({
+      '1': visualSha256(Buffer.from('in-place-1')),
+      '2': visualSha256(Buffer.from('in-place-2')),
+      '3': visualSha256(Buffer.from(p3)),
+      '4': visualSha256(Buffer.from('in-place-4')),
+      '5': visualSha256(Buffer.from('in-place-5')),
+    })
+    // Seed turn 1: passing verdict on disk for pptx1
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path, pptx1)
+    const v1Pages = coveredPages.map(page => {
+      const image = join(dir, `inplace-v1-${page}.png`)
+      const bytes = Buffer.from(`inplace v1 slide ${page}`)
+      writeFileSync(image, bytes)
+      return { page, path: image, sha256: visualSha256(bytes) }
+    })
+    recordVisualVerdict(dir, {
+      path,
+      sha256: visualSha256(pptx1),
+      pages: v1Pages,
+      slideDigests: makeDigests('slide-3-v1'),
+    }, { coveredPages, verdict: 'pass', findings: [] })
+
+    const revisedBody = `已原地修改第 3 页并复核：[演示稿.pptx](<${path}>)`
+    install(async function* (index) {
+      if (index === 1) {
+        // Turn 2: revise slide 3 in-place at the same path -> prior verdict is now `stale`
+        writeFileSync(path, pptx2)
+        const v2Img3 = join(dir, 'inplace-v2-3.png')
+        const v2Bytes3 = Buffer.from('inplace v2 slide 3 updated')
+        writeFileSync(v2Img3, v2Bytes3)
+        const visual = (manager as any).pptVisualTurns.get(managed)
+        visual.addRender({
+          path,
+          sha256: visualSha256(pptx2),
+          pages: [{ page: 3, path: v2Img3, sha256: visualSha256(v2Bytes3) }],
+          slideDigests: makeDigests('slide-3-v2'),
+        }, true)
+        // Model omits <ppt_g4>
+        yield { type: 'text_complete', text: revisedBody, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'stale-1', sdkMessageId: 'stale-sdk-1' }
+        yield { type: 'complete' }
+        return
+      }
+      // Host triggers 1 bounded in-turn recovery even though the prior verdict was `stale`
+      expect(prompts[1]).toContain('<ppt_g4_delivery_check>')
+      expect(prompts[1]).toContain('Do NOT re-render the slides')
+      const packet = JSON.stringify({ path, coveredPages: [3], verdict: 'pass', findings: [] })
+      yield { type: 'text_complete', text: `<ppt_g4>${packet}</ppt_g4>`, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'stale-2', sdkMessageId: 'stale-sdk-2' }
+      yield { type: 'complete' }
+    })
+
+    await manager.sendMessage(managed.id, 'Revise slide 3 in place.')
+    expect(prompts).toHaveLength(2)
+    const final = managed.messages.findLast(m => m.answerCommitted)!
+    expect(final.content).toBe(revisedBody)
+    expect(final.content).not.toContain('<ppt_g4>')
+    expect(final.content).not.toContain('G4')
+    expect(final.artifactVersions).toHaveLength(1)
+  })
+
+  it('suppresses <ppt_g4> deltas during live streaming so tag-only intermediate turns never leak to the renderer', async () => {
+    const path = join(root, 'stream-tag-only.pptx')
+    const pptx = readFileSync(fixturePptx)
+    const coveredPages = [1, 2, 3, 4, 5]
+    install(async function* () {
+      writeFileSync(path, pptx)
+      const pages = coveredPages.map(page => {
+        const image = join(root, `stream-tag-${page}.png`)
+        const bytes = Buffer.from(`stream tag slide ${page}`)
+        writeFileSync(image, bytes)
+        return { page, path: image, sha256: visualSha256(bytes) }
+      })
+      const visual = (manager as any).pptVisualTurns.get(managed)
+      visual.addRender({ path, sha256: visualSha256(pptx), pages }, true)
+      const packet = JSON.stringify({ path, coveredPages, verdict: 'pass', findings: [] })
+      const tagOnly = `  \n<ppt_g4>${packet}</ppt_g4>\n`
+      // Stream the tag-only intermediate message in split chunks via text_delta
+      for (const chunk of [tagOnly.slice(0, 6), tagOnly.slice(6, 20), tagOnly.slice(20)]) {
+        yield { type: 'text_delta', text: chunk, phase: 'intermediate', presentationProtocol: 'native', turnId: 'tag-only-turn' }
+      }
+      ;(manager as any).flushDelta(managed.id, managed.workspace.id)
+      yield { type: 'text_complete', text: tagOnly, isIntermediate: true, phase: 'intermediate', presentationProtocol: 'native', turnId: 'tag-only-turn' }
+      yield { type: 'text_complete', text: `已交付：[演示稿.pptx](<${path}>)`, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'tag-final', sdkMessageId: 'tag-final-sdk' }
+      yield { type: 'complete' }
+    })
+
+    await manager.sendMessage(managed.id, 'Build a PowerPoint.')
+    expect(prompts).toHaveLength(1)
+    // No text_delta or text_complete event was emitted for the tag-only intermediate turn
+    expect(events.filter(e => e.turnId === 'tag-only-turn')).toEqual([])
+    expect(events.some(e => (e.type === 'text_delta' && String(e.delta ?? '').includes('ppt_g4'))
+      || (e.type === 'text_complete' && String(e.text ?? '').includes('ppt_g4')))).toBe(false)
+    const final = managed.messages.findLast(m => m.answerCommitted)!
+    expect(final.content).toContain('已交付')
+    expect(final.artifactVersions).toHaveLength(1)
+  })
+
   it('reveals a refused candidate as process text when a later tool runs', async () => {
     install(async function* () {
       yield { type: 'text_complete', text: '初稿答案', isIntermediate: false, phase: 'final', turnId: 'early' }

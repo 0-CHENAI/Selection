@@ -193,6 +193,7 @@ import { pptRouteMismatch } from '../services/ppt-route'
 import { createTemplateTaskProject } from '../services/ppt-template-project'
 import { recordVisualInspection } from '../services/ppt-visual-record'
 import {
+  PptG4StreamFilter,
   PptVisualTurn,
   carryUnchangedVisualVerdict,
   hasCleanSlideDigestBaseline,
@@ -1682,6 +1683,7 @@ export class SessionManager implements ISessionManager {
   private sessions: Map<string, ManagedSession> = new Map()
   private officeTurnTimings = new WeakMap<ManagedSession, { generation: number; timing: OfficeTurnTiming }>()
   private pptVisualTurns = new WeakMap<ManagedSession, PptVisualTurn>()
+  private pptG4StreamFilters = new WeakMap<ManagedSession, { turnId?: string; filter: PptG4StreamFilter }>()
   private pendingUserSubmissions = new Map<string, Promise<void>>()
   private executionOwners = new Map<string, { release: () => void; calls: number; completion?: SessionCompletionEvent }>()
   private startupRecoveryClaims = new Set<string>()
@@ -8461,6 +8463,7 @@ export class SessionManager implements ISessionManager {
       const pptVisualTurn = new PptVisualTurn()
       pptVisualTurn.setPendingDeliveryTargets(pendingPptBlocks.map(item => item.path))
       this.pptVisualTurns.set(managed, pptVisualTurn)
+      this.pptG4StreamFilters.delete(managed)
       const chatIterator = this.runAnswerDelivery(managed, agent, this.runProgressExecution(managed, agent, chatMessage, preparedImages.attachments, chatOptions), chatOptions)
       this.announceRegenerateReplacement(managed)
       sessionLog.info('Got chat iterator, starting iteration...')
@@ -10461,7 +10464,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       }))
       const hasFailedVerdict = inspectedBlocks.some(item => item.result.reason === 'failed')
       const allRecoverable = !hasFailedVerdict && inspectedBlocks.every(item =>
-        ((item.result.reason === 'missing' || item.result.reason === 'coverage')
+        ((item.result.reason === 'missing' || item.result.reason === 'coverage' || item.result.reason === 'stale')
           && Boolean(item.coverage?.boundRevision && !item.coverage.hasDelegatedReview && item.coverage.directPages.length > 0))
         || (parsed.sawPacket && parsed.rejectedReasons.length > 0),
       )
@@ -14965,7 +14968,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
         this.sendEvent({ ...event, sessionId, answerRunId: delivery.runId, userMessageId: delivery.userMessageId }, workspaceId)
         break
       }
-      case 'text_delta':
+      case 'text_delta': {
         if (managed.answerDelivery?.committedMessageId) break
         if (!managed.streamingText) {
           managed.streamingStartedAt = this.monotonic()
@@ -14974,22 +14977,37 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
         managed.streamingTurnId = event.turnId ?? managed.streamingTurnId
         managed.streamingPhase = event.phase ?? 'unclassified'
         managed.streamingPresentationProtocol = event.presentationProtocol
-        // Queue delta. Same-turn bursts still coalesce; paced tokens are not held.
-        this.queueDelta(
-          sessionId,
-          workspaceId,
-          event.text,
-          event.phase ?? 'unclassified',
-          event.turnId,
-          event.presentationProtocol,
-          isThinkingText(event) ? 'thinking' : undefined,
-        )
+        const thinkingDelta = isThinkingText(event)
+        let visibleDelta = event.text
+        if (!thinkingDelta) {
+          let state = this.pptG4StreamFilters.get(managed)
+          if (!state || state.turnId !== event.turnId) {
+            state = { turnId: event.turnId, filter: new PptG4StreamFilter() }
+            this.pptG4StreamFilters.set(managed, state)
+          }
+          visibleDelta = state.filter.push(event.text)
+        }
+        if (visibleDelta) {
+          // Queue delta. Same-turn bursts still coalesce; paced tokens are not held.
+          this.queueDelta(
+            sessionId,
+            workspaceId,
+            visibleDelta,
+            event.phase ?? 'unclassified',
+            event.turnId,
+            event.presentationProtocol,
+            thinkingDelta ? 'thinking' : undefined,
+          )
+        }
         break
+      }
 
       case 'text_complete': {
         if (managed.answerDelivery?.committedMessageId) break
         // Flush any pending deltas before sending complete (ensures renderer has all content)
         this.flushDelta(sessionId, workspaceId)
+        const streamFilterState = this.pptG4StreamFilters.get(managed)
+        if (!isThinkingText(event)) this.pptG4StreamFilters.delete(managed)
 
         const aggregation = managed.orchestrationAggregation
         const isManagedSwarmDispatch = managed.orchestrationStatus === 'running'
@@ -15022,6 +15040,21 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
             managed.streamingTurnId = undefined
             managed.streamingPhase = undefined
             managed.streamingStartedAt = undefined
+          }
+          // If anything was somehow emitted for this turnId earlier, close the
+          // renderer's streaming state cleanly so no dangling pending row remains.
+          if (streamFilterState?.filter.hasEmittedVisible() && (!event.turnId || !streamFilterState.turnId || streamFilterState.turnId === event.turnId)) {
+            this.sendEvent({
+              type: 'text_complete',
+              sessionId,
+              text: '',
+              isIntermediate: true,
+              phase: 'intermediate',
+              presentationProtocol: event.presentationProtocol,
+              turnId: event.turnId,
+              parentToolUseId: event.parentToolUseId,
+              timestamp: this.monotonic(),
+            }, workspaceId)
           }
           break
         }

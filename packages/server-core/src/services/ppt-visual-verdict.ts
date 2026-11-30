@@ -474,6 +474,7 @@ export class PptVisualTurn {
   private inspectedSlideDigests = new Map<number, Set<string>>()
   private failedScreenshotDigests = new Map<number, Set<string>>()
   private failedSlideDigests = new Map<number, Set<string>>()
+  private failedPagesBySha = new Map<string, Set<number>>()
   private pending = new Map<string, { render: PptVisualRender; attachments: string[] }>()
   private delegated = new Set<string>()
   private fullyReviewed = new Set<string>()
@@ -502,7 +503,10 @@ export class PptVisualTurn {
   }
 
   private noteFailedPages(render: PptVisualRender, verdict: Verdict): void {
+    let shaPages = this.failedPagesBySha.get(render.sha256)
+    if (!shaPages) { shaPages = new Set(); this.failedPagesBySha.set(render.sha256, shaPages) }
     for (const finding of verdict.findings) {
+      shaPages.add(finding.page)
       const img = render.pages.find(item => item.page === finding.page)
       if (img) {
         let set = this.failedScreenshotDigests.get(finding.page)
@@ -673,23 +677,49 @@ export class PptVisualTurn {
     if (reviewRender([render], render.path, render.pages.map(image => image.page), attachments)) return { render, verdict }
   }
 
+  private isKnownFailedPage(
+    pageNum: number,
+    boundSha256: string,
+    img?: PptVisualRender['pages'][number],
+    slideDigest?: string,
+    priorReport?: Report,
+  ): boolean {
+    if (this.failedPagesBySha.get(boundSha256)?.has(pageNum)) return true
+    if (img && this.failedScreenshotDigests.get(pageNum)?.has(img.sha256)) return true
+    if (slideDigest && this.failedSlideDigests.get(pageNum)?.has(slideDigest)) return true
+    if (priorReport?.findings.some(finding => finding.page === pageNum)) {
+      const key = String(pageNum)
+      const priorShot = priorReport.screenshotDigests?.[key]
+      const priorSlide = priorReport.slideDigests?.[key]
+      const shotUnchanged = Boolean(img && priorShot && priorShot === img.sha256)
+      const slideUnchanged = Boolean(slideDigest && priorSlide && priorSlide === slideDigest)
+      const cannotProveChanged = (!priorShot || !img) && (!priorSlide || !slideDigest)
+      if (shotUnchanged || slideUnchanged || cannotProveChanged) return true
+    }
+    return false
+  }
+
   private evaluateDirectPage(
     pageNum: number,
     boundLatest: PptVisualRender,
     priorClean: Report | undefined,
+    options: { requireClean?: boolean; priorReport?: Report } = {},
   ): { kind: 'direct'; image: PptVisualRender['pages'][number] } | { kind: 'carried' } | { kind: 'uninspected' } {
     const key = String(pageNum)
     const directImg = boundLatest.pages.find(image =>
       image.page === pageNum
       && this.inspected.get(safeNormalizedPath(image.path)) === image.sha256
       && matchesScreenshot(image, image.path))
+    const freshImg = directImg ?? boundLatest.pages.find(image => image.page === pageNum && matchesScreenshot(image, image.path))
+    const freshSlideDigest = boundLatest.slideDigests?.[key]
+    if (options.requireClean && this.isKnownFailedPage(pageNum, boundLatest.sha256, freshImg, freshSlideDigest, options.priorReport)) {
+      return { kind: 'uninspected' }
+    }
     if (directImg) return { kind: 'direct', image: directImg }
     // Carry forward unchanged pages when the latest revision provides fresh
     // verified proof (either a fresh identical PNG on disk or an identical
     // rendered slide DOM digest from office_render) matching an already
     // inspected clean page from earlier in this turn or a prior clean pass.
-    const freshImg = boundLatest.pages.find(image => image.page === pageNum && matchesScreenshot(image, image.path))
-    const freshSlideDigest = boundLatest.slideDigests?.[key]
     const inspectedSameShot = Boolean(
       freshImg
       && this.inspectedScreenshotDigests.get(pageNum)?.has(freshImg.sha256)
@@ -712,14 +742,16 @@ export class PptVisualTurn {
     return { kind: 'uninspected' }
   }
 
-  private resolvePriorClean(canonical: string, pageCount: number, options: DirectReviewOptions): Report | undefined {
+  private resolvePriorReports(canonical: string, pageCount: number, options: DirectReviewOptions): { priorRaw?: Report; priorClean?: Report } {
+    const priorRaw = options.sessionDir ? previousReport(reportFileForCanonical(options.sessionDir, canonical)) : undefined
     const allowLocal = typeof options.allowLocalScope === 'function'
       ? options.allowLocalScope(canonical)
       : Boolean(options.allowLocalScope)
-    const prior = options.sessionDir && (allowLocal || this.fullyReviewed.has(canonical))
-      ? previousReport(reportFileForCanonical(options.sessionDir, canonical))
+    const priorClean = (allowLocal || this.fullyReviewed.has(canonical))
+      && priorRaw && priorRaw.coveredPages.length === pageCount && priorRaw.pageCount === pageCount
+      ? priorRaw
       : undefined
-    return prior && prior.coveredPages.length === pageCount && prior.pageCount === pageCount ? prior : undefined
+    return { priorRaw, priorClean }
   }
 
   /**
@@ -747,12 +779,12 @@ export class PptVisualTurn {
           missingPages: Array.from({ length: pageCount }, (_, i) => i + 1),
         }
       }
-      const priorClean = this.resolvePriorClean(canonical, pageCount, options)
+      const { priorRaw, priorClean } = this.resolvePriorReports(canonical, pageCount, options)
       const directPages: number[] = []
       const carriedPages: number[] = []
       const missingPages: number[] = []
       for (let pageNum = 1; pageNum <= pageCount; pageNum++) {
-        const state = this.evaluateDirectPage(pageNum, boundLatest, priorClean)
+        const state = this.evaluateDirectPage(pageNum, boundLatest, priorClean, { requireClean: true, priorReport: priorRaw })
         if (state.kind === 'direct') directPages.push(pageNum)
         else if (state.kind === 'carried') carriedPages.push(pageNum)
         else missingPages.push(pageNum)
@@ -788,12 +820,16 @@ export class PptVisualTurn {
         return { ok: false, reason: hasOlder ? 'stale_render' : 'no_matching_render' }
       }
       if (this.delegated.has(boundLatest.sha256)) return { ok: false, reason: 'delegated_review_exists' }
-      const priorClean = this.resolvePriorClean(canonical, pageCount, options)
+      const { priorRaw, priorClean } = this.resolvePriorReports(canonical, pageCount, options)
+      const isCleanPass = verdict.verdict === 'pass' && verdict.findings.length === 0
       const directPages: PptVisualRender['pages'][number][] = []
       const carriedPages: number[] = []
       const uninspected: number[] = []
       for (const pageNum of verdict.coveredPages) {
-        const state = this.evaluateDirectPage(pageNum, boundLatest, priorClean)
+        const state = this.evaluateDirectPage(pageNum, boundLatest, priorClean, {
+          requireClean: isCleanPass,
+          priorReport: priorRaw,
+        })
         if (state.kind === 'direct') directPages.push(state.image)
         else if (state.kind === 'carried') carriedPages.push(pageNum)
         else uninspected.push(pageNum)
@@ -803,11 +839,14 @@ export class PptVisualTurn {
       // When a passing direct review lists only the re-inspected changed pages
       // (e.g. pages [8, 11, 12] after fixing defects from an earlier full pass),
       // automatically carry forward remaining slides that have fresh verified
-      // proof matching an already cleanly inspected slide/screenshot.
-      if (verdict.verdict === 'pass' && verdict.findings.length === 0) {
+      // clean proof (excluding any page with known unresolved defects).
+      if (isCleanPass) {
         for (let pageNum = 1; pageNum <= pageCount; pageNum++) {
           if (effectiveCovered.has(pageNum)) continue
-          const state = this.evaluateDirectPage(pageNum, boundLatest, priorClean)
+          const state = this.evaluateDirectPage(pageNum, boundLatest, priorClean, {
+            requireClean: true,
+            priorReport: priorRaw,
+          })
           if (state.kind === 'direct') {
             directPages.push(state.image)
             effectiveCovered.add(pageNum)
@@ -831,4 +870,80 @@ export class PptVisualTurn {
     const outcome = this.inspectDirectReview(text, options)
     return outcome.ok ? { render: outcome.render, verdict: outcome.verdict, carriedPages: outcome.carriedPages } : undefined
   }
+}
+
+const PPT_G4_OPEN_TAG = '<ppt_g4>'
+const PPT_G4_CLOSE_TAG = '</ppt_g4>'
+
+/**
+ * Incrementally strips `<ppt_g4>...</ppt_g4>` blocks from streamed `text_delta`
+ * chunks before forwarding to the renderer, so hidden G4 JSON packets never
+ * flash in the live stream or leave orphaned streaming bubbles on tag-only turns.
+ */
+export class PptG4StreamFilter {
+  private insideTag = false
+  private pending = ''
+  private leadingWs = ''
+  private emittedVisible = false
+
+  push(chunk: string): string {
+    if (!chunk) return ''
+    let out = ''
+    let data = this.pending + chunk
+    this.pending = ''
+
+    while (data.length > 0) {
+      if (this.insideTag) {
+        const closeIdx = data.indexOf(PPT_G4_CLOSE_TAG)
+        if (closeIdx !== -1) {
+          data = data.slice(closeIdx + PPT_G4_CLOSE_TAG.length)
+          this.insideTag = false
+          continue
+        }
+        // Keep only the longest suffix that could start `</ppt_g4>`.
+        this.pending = trailingPrefix(data, PPT_G4_CLOSE_TAG)
+        break
+      }
+
+      const openIdx = data.indexOf(PPT_G4_OPEN_TAG)
+      if (openIdx !== -1) {
+        if (openIdx > 0) out += this.emitVisible(data.slice(0, openIdx))
+        data = data.slice(openIdx + PPT_G4_OPEN_TAG.length)
+        this.insideTag = true
+        continue
+      }
+
+      const partial = trailingPrefix(data, PPT_G4_OPEN_TAG)
+      const safeLen = data.length - partial.length
+      if (safeLen > 0) out += this.emitVisible(data.slice(0, safeLen))
+      this.pending = partial
+      break
+    }
+
+    return out
+  }
+
+  hasEmittedVisible(): boolean {
+    return this.emittedVisible
+  }
+
+  private emitVisible(text: string): string {
+    if (this.emittedVisible) return text
+    if (!/\S/.test(text)) {
+      this.leadingWs += text
+      return ''
+    }
+    this.emittedVisible = true
+    const combined = this.leadingWs + text
+    this.leadingWs = ''
+    return combined
+  }
+}
+
+function trailingPrefix(text: string, needle: string): string {
+  const maxCheck = Math.min(text.length, needle.length - 1)
+  for (let len = maxCheck; len > 0; len--) {
+    if (text.endsWith(needle.slice(0, len))) return text.slice(text.length - len)
+  }
+  return ''
 }
