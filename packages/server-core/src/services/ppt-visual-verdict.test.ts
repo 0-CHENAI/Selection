@@ -378,4 +378,99 @@ describe('G4 outcome bound to the final PowerPoint', () => {
     recordVisualVerdict(root, render, readVisualVerdict(JSON.stringify(pass))!)
     expect(readPendingPptVisualBlocks(root)).toEqual([])
   })
+
+  it('auto-carries unchanged cleanly-inspected pages when a passing <ppt_g4> only lists re-inspected changed pages', () => {
+    const d1 = visualSha256(strToU8('slide-1-unchanged'))
+    const d2v1 = visualSha256(strToU8('slide-2-v1'))
+    const d2v2 = visualSha256(strToU8('slide-2-v2'))
+    const final1 = join(root, 'final.pptx')
+    const final2 = join(root, 'final2.pptx')
+    const desktop = join(root, 'desktop-final.pptx')
+    const bytes1 = visualTestPptx('<slide>v1</slide>')
+    const bytes2 = visualTestPptx('<slide>v2</slide>')
+    writeFileSync(final1, bytes1)
+    writeFileSync(final2, bytes2)
+    writeFileSync(desktop, bytes2)
+    const rev2Img2 = join(root, 'final2-slide-2.png')
+    const rev2Img2Bytes = strToU8('final2 screenshot 2')
+    writeFileSync(rev2Img2, rev2Img2Bytes)
+
+    const visual = new PptVisualTurn()
+    // Round 1: full inspection on final.pptx (pages 1 & 2)
+    visual.addRender({
+      path: final1,
+      sha256: visualSha256(bytes1),
+      pages: render.pages,
+      slideDigests: { '1': d1, '2': d2v1 },
+    }, true)
+    // Round 2: only re-render changed page 2 on final2.pptx (page 1 digest unchanged)
+    visual.addRender({
+      path: final2,
+      sha256: visualSha256(bytes2),
+      pages: [{ page: 2, path: rev2Img2, sha256: visualSha256(rev2Img2Bytes) }],
+      slideDigests: { '1': d1, '2': d2v2 },
+    }, true)
+
+    // directCoverageForFile sees full verified coverage on the Desktop copy (byte-identical to final2.pptx)
+    const coverage = visual.directCoverageForFile(desktop, { sessionDir: root })
+    expect(coverage).toMatchObject({
+      boundRevision: true,
+      hasDelegatedReview: false,
+      directPages: [2],
+      carriedPages: [1],
+      verifiedPages: [1, 2],
+      missingPages: [],
+    })
+
+    // Model emits <ppt_g4> listing only the re-inspected page [2] (plus angle-bracket path) -> auto-carries clean unchanged page 1
+    const outcome = visual.inspectDirectReview(JSON.stringify({
+      path: `<${desktop}>`,
+      coveredPages: [2],
+      verdict: 'pass',
+      findings: [],
+    }), { sessionDir: root })
+    expect(outcome.ok).toBe(true)
+    if (!outcome.ok) throw new Error(outcome.reason)
+    expect(outcome.verdict.coveredPages).toEqual([1, 2])
+    expect(outcome.carriedPages).toEqual([1])
+    visual.recordVerdict(root, outcome.render, outcome.verdict, false, outcome.carriedPages)
+    expect(pptVisualBlock(root, desktop)).toBeUndefined()
+  })
+
+  it('never auto-carries an omitted page whose slide digest changed without re-inspection', () => {
+    const d1v1 = visualSha256(strToU8('slide-1-v1'))
+    const d1v2 = visualSha256(strToU8('slide-1-modified'))
+    const d2v1 = visualSha256(strToU8('slide-2-v1'))
+    const d2v2 = visualSha256(strToU8('slide-2-v2'))
+    const bytes2 = visualTestPptx('<slide>v2</slide>')
+    const final2 = join(root, 'final2-drift.pptx')
+    writeFileSync(final2, bytes2)
+    const rev2Img2 = join(root, 'final2-drift-2.png')
+    const rev2Img2Bytes = strToU8('final2 drift screenshot 2')
+    writeFileSync(rev2Img2, rev2Img2Bytes)
+
+    const visual = new PptVisualTurn()
+    visual.addRender({ ...render, slideDigests: { '1': d1v1, '2': d2v1 } }, true)
+    visual.addRender({
+      path: final2,
+      sha256: visualSha256(bytes2),
+      pages: [{ page: 2, path: rev2Img2, sha256: visualSha256(rev2Img2Bytes) }],
+      slideDigests: { '1': d1v2, '2': d2v2 },
+    }, true)
+
+    const coverage = visual.directCoverageForFile(final2, { sessionDir: root })
+    expect(coverage?.missingPages).toEqual([1])
+
+    const outcome = visual.inspectDirectReview(JSON.stringify({
+      path: final2,
+      coveredPages: [2],
+      verdict: 'pass',
+      findings: [],
+    }), { sessionDir: root })
+    expect(outcome.ok).toBe(true)
+    if (!outcome.ok) throw new Error(outcome.reason)
+    expect(outcome.verdict.coveredPages).toEqual([2])
+    visual.recordVerdict(root, outcome.render, outcome.verdict, false, outcome.carriedPages)
+    expect(pptVisualBlock(root, final2)).toEqual({ reason: 'coverage', pages: [1] })
+  })
 })

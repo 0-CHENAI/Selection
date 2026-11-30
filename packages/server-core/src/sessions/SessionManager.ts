@@ -203,6 +203,7 @@ import {
   saveLastPptVisualBlocks,
   takeHeadlessVisualRenders,
   visualSha256,
+  type DirectCoverageStatus,
   type DirectReviewOutcome,
   type PendingPptVisualBlock,
   type PptVisualBlock,
@@ -1011,6 +1012,13 @@ interface ManagedSession extends WorkModeMetadata {
     /** Set when the streaming path hits the Office delivery guard. One continuation, then a visible error. */
     officeDeliveryNote?: string
     officeDeliveryRetried?: boolean
+    /** Set when natural/explicit delivery hits a recoverable PPT G4 verdict omission/mismatch after direct visual inspection. One continuation, then standard G4 block. */
+    pptDeliveryNote?: string
+    pptDeliveryRetried?: boolean
+    /** Preserves the user-facing draft prose across a 1-shot PPT G4 retry in case the retry replies with only <ppt_g4>. */
+    pptPriorDraftContent?: string
+    /** Preserves candidate PPTX paths (including external Desktop links) across a 1-shot PPT G4 retry. */
+    pptRetryTargets?: string[]
   }
 
   id: string
@@ -10077,11 +10085,31 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     const changedArtifacts = managed.artifactCandidateInventory?.changed()
     this.assertOfficeDeliveryReady(managed, changedArtifacts)
     state.accepting = true
+    let ppt: Awaited<ReturnType<SessionManager['pptDeliveryAnswer']>>
+    try {
+      ppt = await this.pptDeliveryAnswer(managed, submission.markdown, changedArtifacts, {
+        allowInTurnRetry: !state.pptDeliveryRetried && managed.agent?.currentModelSupportsImages?.() !== false,
+        priorDraftContent: state.pptPriorDraftContent,
+        extraTargets: state.pptRetryTargets,
+      })
+      if (ppt.retryNote) {
+        state.pptDeliveryRetried = true
+        state.pptRetryTargets = ppt.retryTargets
+        if (hasRenderableAssistantText(ppt.content)) state.pptPriorDraftContent = ppt.content
+        throw new Error(ppt.retryNote)
+      }
+      if (managed.answerDelivery !== state || !managed.isProcessing || managed.stopRequested || managed.processingGeneration !== state.generation) {
+        throw new Error('Answer delivery was interrupted.')
+      }
+    } catch (error) {
+      state.accepting = false
+      throw error
+    }
     const regenerateTransaction = managed.regenerateTransaction
     const previousLastRole = managed.lastMessageRole
     const previousFinalId = managed.lastFinalMessageId
     const answer: Message = {
-      id: generateMessageId(), role: 'assistant', content: submission.markdown,
+      id: generateMessageId(), role: 'assistant', content: ppt.content,
       timestamp: this.monotonic(), isIntermediate: false, phase: 'final',
       answerProtocol: 'explicit-v1', answerRunId: state.runId, answerRoutingVersion: state.answerRoutingVersion, answerCommitted: true,
       turnId: `answer-${state.runId}`,
@@ -10099,8 +10127,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       managed.streamingStartedAt = undefined
       rollbackFeedback = linkAnnotationFollowUpResults(managed.messages, state.userMessageId, answer,
         (content, hash) => saveBodyFeedbackVersion(getSessionStoragePath(managed.workspace.rootPath, managed.id), content, hash))
-      const ppt = await this.pptDeliveryAnswer(managed, answer.content, changedArtifacts)
-      answer.content = ppt.content
       answer.artifactVersions = await this.captureChangedArtifacts(managed, state.userMessageId, submission.artifactVersionTitle, answer.content, ppt.blocked, changedArtifacts, ppt.resolved)
       if (managed.stopRequested || managed.processingGeneration !== state.generation || managed.answerDelivery !== state) throw new Error('Answer delivery was interrupted.')
       managed.messages.push(answer)
@@ -10292,15 +10318,21 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     }
   }
 
-  private async pptDeliveryAnswer(managed: ManagedSession, markdown: string, precomputedChanged?: readonly string[]): Promise<{ content: string; blocked: string[]; resolved: string[] }> {
+  private consumePptG4Packets(
+    managed: ManagedSession,
+    markdown: string,
+  ): { content: string; sawPacket: boolean; rejectedReasons: string[] } {
+    if (!markdown.includes('<ppt_g4>')) return { content: markdown, sawPacket: false, rejectedReasons: [] }
     const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
     const visual = this.pptVisualTurns.get(managed)
     const baseDirs = this.pptVisualBaseDirs(managed)
     const action = readPptRun(dir)?.action
     const allowLocalForPath = (canonical: string) => !!managed.artifactCandidateInventory?.existedAtStart(canonical)
       && action !== 'generate' && action !== 'restyle' && action !== 'recolor'
-    let directReviewRejection: string | undefined
+    let sawPacket = false
+    const rejectedReasons: string[] = []
     const content = markdown.replace(/<ppt_g4>([\s\S]*?)<\/ppt_g4>/g, (_, packet: string) => {
+      sawPacket = true
       const outcome = visual?.inspectDirectReview(packet.trim(), {
         sessionDir: dir,
         baseDirs,
@@ -10309,13 +10341,78 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       if (outcome?.ok) {
         this.savePptVisualVerdict(managed, { render: outcome.render, verdict: outcome.verdict, carriedPages: outcome.carriedPages })
       } else if (outcome) {
-        directReviewRejection = outcome.reason
+        rejectedReasons.push(outcome.reason)
         sessionLog.warn('PPT <ppt_g4> packet rejected', { sessionId: managed.id, reason: outcome.reason })
+      } else {
+        rejectedReasons.push('no_visual_turn')
       }
       return ''
     })
+    return { content, sawPacket, rejectedReasons }
+  }
+
+  private formatInTurnPptG4RecoveryNote(
+    items: ReadonlyArray<{ path: string; result: PptVisualBlock; coverage?: DirectCoverageStatus }>,
+    rejectedReasons: readonly string[],
+  ): string {
+    const lines = items.map(({ path, result, coverage }) => {
+      const allPages = coverage?.pageCount
+        ? Array.from({ length: coverage.pageCount }, (_, i) => i + 1)
+        : undefined
+      if (coverage?.boundRevision && coverage.missingPages.length === 0 && allPages) {
+        const sample = JSON.stringify({ path, coveredPages: allPages, verdict: 'pass', findings: [] })
+        return [
+          `- ${path}: Host already verified your direct visual inspection for all ${coverage.pageCount} slides (${allPages[0]}-${allPages[allPages.length - 1]}). Only the structured <ppt_g4> verdict tag was missing or rejected.`,
+          `  Do NOT re-render the slides. Reply with your complete user-facing summary (or just the tag if nothing changed) and append: <ppt_g4>${sample}</ppt_g4> (or use "verdict":"fail" with slide-numbered "findings" if any visual defect remains).`,
+        ].join('\n')
+      }
+      if (coverage?.boundRevision && coverage.missingPages.length > 0 && allPages) {
+        const sample = JSON.stringify({ path, coveredPages: allPages, verdict: 'pass', findings: [] })
+        return [
+          `- ${path}: Direct visual inspection is verified for slides [${coverage.verifiedPages.join(', ')}], but slides [${coverage.missingPages.join(', ')}] still need office_render inspection on this exact saved file.`,
+          `  Call office_render on the remaining slides, fix any visual defects, and then include <ppt_g4>${sample}</ppt_g4> (or "verdict":"fail" with "findings") in your final reply.`,
+        ].join('\n')
+      }
+      const detail = rejectedReasons.length ? ` (rejected: ${rejectedReasons.join(', ')})` : ''
+      const reason = result.reason === 'stale'
+        ? 'saved file changed after the last visual render'
+        : result.reason === 'coverage'
+          ? `missing coverage for slides ${(result.pages ?? []).join(', ')}`
+          : 'missing verified visual review on this exact saved file'
+      return `- ${path}: ${reason}${detail}. Run office_render on the exact saved .pptx path above, inspect the slides, and include <ppt_g4>{"path":${JSON.stringify(path)},"coveredPages":[...],"verdict":"pass"|"fail","findings":[...]}</ppt_g4> in your final reply.`
+    })
+    return [
+      '<ppt_g4_delivery_check>',
+      'Pre-delivery check (not a final failure; your draft has NOT been shown to the user yet).',
+      'The host G4 visual-review gate needs a valid structured <ppt_g4> verdict matching the exact saved .pptx file(s) before publishing:',
+      ...lines,
+      'Note: <ppt_g4>...</ppt_g4> is consumed by the host and hidden from the user. Do not claim a file with unresolved defects is ready.',
+      '</ppt_g4_delivery_check>',
+    ].join('\n')
+  }
+
+  private async pptDeliveryAnswer(
+    managed: ManagedSession,
+    markdown: string,
+    precomputedChanged?: readonly string[],
+    options: { allowInTurnRetry?: boolean; priorDraftContent?: string; extraTargets?: readonly string[] } = {},
+  ): Promise<{ content: string; blocked: string[]; resolved: string[]; retryNote?: string; retryTargets?: string[] }> {
+    const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
+    const visual = this.pptVisualTurns.get(managed)
+    const baseDirs = this.pptVisualBaseDirs(managed)
+    const action = readPptRun(dir)?.action
+    const allowLocalForPath = (canonical: string) => !!managed.artifactCandidateInventory?.existedAtStart(canonical)
+      && action !== 'generate' && action !== 'restyle' && action !== 'recolor'
+    const parsed = this.consumePptG4Packets(managed, markdown)
+    const directReviewRejection = parsed.rejectedReasons.at(-1)
+    const content = hasRenderableAssistantText(parsed.content)
+      ? parsed.content
+      : (options.priorDraftContent && hasRenderableAssistantText(options.priorDraftContent) ? options.priorDraftContent : parsed.content)
     const changedFiles = precomputedChanged ?? managed.artifactCandidateInventory?.changed() ?? []
     const candidates = new Set(changedFiles.filter(path => /\.pptx$/i.test(path)))
+    for (const target of options.extraTargets ?? []) {
+      if (/\.pptx$/i.test(target) && existsSync(target)) candidates.add(target)
+    }
     const pptLinks = localArtifactLinks(content).filter(link => /\.pptx$/i.test(link) && isArtifactCardPath(link))
     if (pptLinks.length > 0) {
       const authorize = createArtifactPathValidator(managed.workspace.id)
@@ -10351,15 +10448,44 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       }
       if (result) {
         blocks.push({ path, result })
-        try { markVisualDeliveryBlocked(dir, path) } catch { /* The final answer still reports the blocker. */ }
       }
     }
+    if (blocks.length > 0 && options.allowInTurnRetry) {
+      const inspectedBlocks = blocks.map(item => ({
+        ...item,
+        coverage: visual?.directCoverageForFile(item.path, {
+          sessionDir: dir,
+          baseDirs,
+          allowLocalScope: allowLocalForPath,
+        }),
+      }))
+      const hasFailedVerdict = inspectedBlocks.some(item => item.result.reason === 'failed')
+      const allRecoverable = !hasFailedVerdict && inspectedBlocks.every(item =>
+        ((item.result.reason === 'missing' || item.result.reason === 'coverage')
+          && Boolean(item.coverage?.boundRevision && !item.coverage.hasDelegatedReview && item.coverage.directPages.length > 0))
+        || (parsed.sawPacket && parsed.rejectedReasons.length > 0),
+      )
+      if (allRecoverable) {
+        return {
+          content,
+          blocked: blocks.map(block => block.path),
+          resolved: [],
+          retryNote: this.formatInTurnPptG4RecoveryNote(inspectedBlocks, parsed.rejectedReasons),
+          retryTargets: blocks.map(block => block.path),
+        }
+      }
+    }
+    for (const { path } of blocks) {
+      try { markVisualDeliveryBlocked(dir, path) } catch { /* The final answer still reports the blocker. */ }
+    }
     if (!blocks.length) {
-      // Collect any previously blocked PPTX targets whose G4 verdict passed in
-      // this follow-up turn without modifying the deck bytes, so a delivery card
-      // is published when the resumed review succeeds.
+      // Collect any previously blocked PPTX targets (or in-turn retry targets)
+      // whose G4 verdict passed so a delivery card is published reliably.
       const resolved: string[] = []
-      const pendingTargets = visual?.pendingDeliveryTargets() ?? []
+      const pendingTargets = new Set([
+        ...(visual?.pendingDeliveryTargets() ?? []),
+        ...(options.extraTargets ?? []),
+      ])
       for (const target of pendingTargets) {
         try {
           if (!existsSync(target)) continue
@@ -10528,7 +10654,17 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       artifactVersions: draft.artifactVersions, timestamp: draft.timestamp }
     let rollbackFeedback: (() => void) | undefined
     try {
-      const ppt = await this.pptDeliveryAnswer(managed, draft.content, changedArtifacts)
+      const ppt = await this.pptDeliveryAnswer(managed, draft.content, changedArtifacts, {
+        allowInTurnRetry: mode === 'natural' && !state.pptDeliveryRetried && managed.agent?.currentModelSupportsImages?.() !== false,
+        priorDraftContent: state.pptPriorDraftContent,
+        extraTargets: state.pptRetryTargets,
+      })
+      if (ppt.retryNote) {
+        state.pptDeliveryNote = ppt.retryNote
+        state.pptRetryTargets = ppt.retryTargets
+        if (hasRenderableAssistantText(ppt.content)) state.pptPriorDraftContent = ppt.content
+        return undefined
+      }
       const artifactVersions = await this.captureChangedArtifacts(managed, state.userMessageId, undefined, ppt.content, ppt.blocked, changedArtifacts, ppt.resolved)
       if (!isActive()) throw new Error('Answer delivery was interrupted.')
       this.assertAnswerReady(managed, state, draft.content)
@@ -10618,33 +10754,60 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       if (answer) this.publishCommittedAnswer(managed, answer)
       return !!answer
     }
-    if (complete && !waiting && !managed.authRetryInProgress && !(await commitNatural())
-      && !state.committedMessageId && !state.persistenceFailed && !state.recovery && !runHasError() && active()
-      && state.officeDeliveryNote && !state.officeDeliveryRetried) {
-      state.officeDeliveryRetried = true
-      const note = state.officeDeliveryNote
-      state.officeDeliveryNote = undefined
-      await this.processEvent(managed, complete)
-      if (active()) {
-        agent.configureAnswerDelivery?.(this.answerDeliveryControl(managed))
-        complete = undefined
-        for await (const event of this.runProgressExecution(managed, agent, `${note}\n\n这是交付前检查，不是最终失败。请修正列出的文件后再给出最终答复。不要把未通过检查的文件说成已就绪。`, undefined, { ...options, previousResponseInterrupted: false, continueUserTask: true })) {
-          if (event.type === 'complete') complete = event
-          else yield event
+    if (complete && !waiting && !managed.authRetryInProgress && !(await commitNatural())) {
+      while (complete && !state.committedMessageId && !state.persistenceFailed && !state.recovery && !runHasError() && active()) {
+        if (state.officeDeliveryNote && !state.officeDeliveryRetried) {
+          state.officeDeliveryRetried = true
+          const note = state.officeDeliveryNote
+          state.officeDeliveryNote = undefined
+          await this.processEvent(managed, complete)
+          if (active()) {
+            agent.configureAnswerDelivery?.(this.answerDeliveryControl(managed))
+            complete = undefined
+            for await (const event of this.runProgressExecution(managed, agent, `${note}\n\n这是交付前检查，不是最终失败。请修正列出的文件后再给出最终答复。不要把未通过检查的文件说成已就绪。`, undefined, { ...options, previousResponseInterrupted: false, continueUserTask: true })) {
+              if (event.type === 'complete') complete = event
+              else yield event
+            }
+            if (complete) await commitNatural()
+          }
+          if (!state.committedMessageId && !state.pptDeliveryNote && active()) {
+            const blocked = state.officeDeliveryNote ?? note
+            state.officeDeliveryNote = undefined
+            this.revealHiddenDrafts(managed)
+            yield { type: 'typed_error', error: createTypedError('answer_delivery_missing', { message: blocked }) }
+            if (complete) yield complete
+            return
+          }
+          continue
         }
-        if (complete) await commitNatural()
-      }
-      if (!state.committedMessageId && active()) {
-        const blocked = state.officeDeliveryNote ?? note
-        state.officeDeliveryNote = undefined
-        this.revealHiddenDrafts(managed)
-        yield { type: 'typed_error', error: createTypedError('answer_delivery_missing', { message: blocked }) }
-        if (complete) yield complete
-        return
+        if (state.pptDeliveryNote && !state.pptDeliveryRetried) {
+          state.pptDeliveryRetried = true
+          const note = state.pptDeliveryNote
+          state.pptDeliveryNote = undefined
+          await this.processEvent(managed, complete)
+          if (active()) {
+            agent.configureAnswerDelivery?.(this.answerDeliveryControl(managed))
+            complete = undefined
+            for await (const event of this.runProgressExecution(managed, agent, note, undefined, { ...options, previousResponseInterrupted: false, continueUserTask: true })) {
+              if (event.type === 'complete') complete = event
+              else yield event
+            }
+            if (complete) await commitNatural()
+          }
+          if (!state.committedMessageId && !state.officeDeliveryNote && !state.persistenceFailed && !runHasError() && active()) {
+            this.revealHiddenDrafts(managed)
+            const salvaged = await this.commitDraftAnswer(managed, state, 'salvage')
+            if (salvaged) this.publishCommittedAnswer(managed, salvaged)
+          }
+          continue
+        }
+        break
       }
     }
     if (complete && !waiting && !managed.authRetryInProgress && !state.committedMessageId
-      && !state.persistenceFailed && !state.recovery && !runHasError() && active() && !state.officeDeliveryNote && !state.officeDeliveryRetried) {
+      && !state.persistenceFailed && !state.recovery && !runHasError() && active()
+      && !state.officeDeliveryNote && !state.officeDeliveryRetried
+      && !state.pptDeliveryNote && !state.pptDeliveryRetried) {
       // The run ended without a final tool-free message. Close any refused
       // candidate as process text, then ask once for the answer as plain text.
       this.revealHiddenDrafts(managed)
@@ -14775,8 +14938,12 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     for (const draft of managed.messages) {
       if (draft.role !== 'assistant' || !draft.hidden || !draft.isIntermediate
         || draft.answerRunId !== delivery.runId) continue
+      if (draft.content.includes('<ppt_g4>')) {
+        draft.content = this.consumePptG4Packets(managed, draft.content).content.trim()
+      }
       draft.hidden = false
       draft.phase = 'intermediate'
+      if (!hasRenderableAssistantText(draft.content)) continue
       this.sendEvent({ type: 'text_complete', sessionId: managed.id, text: draft.content,
         isIntermediate: true, phase: 'intermediate', presentationProtocol: draft.presentationProtocol,
         answerProtocol: draft.answerProtocol, answerRunId: draft.answerRunId,
@@ -14841,10 +15008,23 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
         const completesActiveStream = !event.turnId
           || !managed.streamingTurnId
           || event.turnId === managed.streamingTurnId
-        const content = preferRicherAssistantText(
+        const rawContent = preferRicherAssistantText(
           event.text,
           completesActiveStream ? managed.streamingText : undefined,
         )
+        const strippedIntermediatePptG4 = isIntermediate && !thinking && !hideDraft && rawContent.includes('<ppt_g4>')
+        const content = strippedIntermediatePptG4
+          ? this.consumePptG4Packets(managed, rawContent).content.trim()
+          : rawContent
+        if (strippedIntermediatePptG4 && !hasRenderableAssistantText(content)) {
+          if (completesActiveStream) {
+            managed.streamingText = ''
+            managed.streamingTurnId = undefined
+            managed.streamingPhase = undefined
+            managed.streamingStartedAt = undefined
+          }
+          break
+        }
         // A boundary can close commentary before the SDK id arrives. Attach
         // the original message identity once, without re-emitting its text.
         if (event.sdkMessageId && event.relatedTurnIds?.length) {

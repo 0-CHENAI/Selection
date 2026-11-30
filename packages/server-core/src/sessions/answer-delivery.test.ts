@@ -755,6 +755,183 @@ describe('explicit answer delivery lifecycle (#330)', () => {
     expect(store.read(artifactId).versions).toHaveLength(1)
   })
 
+  it('recovers in-turn when direct office_render inspection covered all slides but the model omitted <ppt_g4>', async () => {
+    const draft1Path = join(root, 'build-final1.pptx')
+    const draft2Path = join(root, 'build-final2.pptx')
+    const desktopPath = join(root, 'desktop-delivered.pptx')
+    const pptx1 = readFileSync(fixturePptx)
+    const pptx2 = Buffer.concat([pptx1, Buffer.from('\n')])
+    const coveredPages = [1, 2, 3, 4, 5]
+    const makeDigests = (p5: string) => ({
+      '1': visualSha256(Buffer.from('slide-1')),
+      '2': visualSha256(Buffer.from('slide-2')),
+      '3': visualSha256(Buffer.from('slide-3')),
+      '4': visualSha256(Buffer.from('slide-4')),
+      '5': visualSha256(Buffer.from(p5)),
+    })
+    const richBody = `已完成。新 PPT 共 5 页。\n\n[江西院进展汇报（新版）.pptx](<${desktopPath}>)`
+
+    install(async function* (index) {
+      if (index === 1) {
+        writeFileSync(draft1Path, pptx1)
+        const v1Pages = coveredPages.map(page => {
+          const image = join(root, `eager-v1-${page}.png`)
+          const bytes = Buffer.from(`eager v1 slide ${page}`)
+          writeFileSync(image, bytes)
+          return { page, path: image, sha256: visualSha256(bytes) }
+        })
+        const visual = (manager as any).pptVisualTurns.get(managed)
+        // Round 1: office_render inspected all 5 pages on final.pptx
+        visual.addRender({
+          path: draft1Path,
+          sha256: visualSha256(pptx1),
+          pages: v1Pages,
+          slideDigests: makeDigests('slide-5-v1'),
+        }, true)
+        // Round 2: fixed slide 5 into final2.pptx, office_render inspected only page 5
+        writeFileSync(draft2Path, pptx2)
+        const v2Img5 = join(root, 'eager-v2-5.png')
+        const v2Bytes5 = Buffer.from('eager v2 slide 5 fixed')
+        writeFileSync(v2Img5, v2Bytes5)
+        visual.addRender({
+          path: draft2Path,
+          sha256: visualSha256(pptx2),
+          pages: [{ page: 5, path: v2Img5, sha256: visualSha256(v2Bytes5) }],
+          slideDigests: makeDigests('slide-5-v2'),
+        }, true)
+        // Copied final2.pptx to Desktop delivery path, forgot <ppt_g4>
+        writeFileSync(desktopPath, pptx2)
+        rmSync(draft1Path)
+        rmSync(draft2Path)
+        yield { type: 'text_complete', text: richBody, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'eager-1', sdkMessageId: 'eager-sdk-1' }
+        yield { type: 'complete' }
+        return
+      }
+      // Retry: model replies with ONLY the <ppt_g4> tag (listing only re-checked page [5]!)
+      expect(prompts[1]).toContain('<ppt_g4_delivery_check>')
+      expect(prompts[1]).toContain('Do NOT re-render the slides')
+      const packet = JSON.stringify({ path: desktopPath, coveredPages: [5], verdict: 'pass', findings: [] })
+      yield { type: 'text_complete', text: `<ppt_g4>${packet}</ppt_g4>`, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'eager-2', sdkMessageId: 'eager-sdk-2' }
+      yield { type: 'complete' }
+    })
+
+    await manager.sendMessage(managed.id, 'Build a PowerPoint and place it on Desktop.')
+    expect(prompts).toHaveLength(2)
+    const final = managed.messages.findLast(m => m.answerCommitted)!
+    // Original rich prose preserved despite tag-only retry reply, and tag stripped
+    expect(final.content).toBe(richBody)
+    expect(final.content).not.toContain('<ppt_g4>')
+    expect(final.content).not.toContain('G4')
+    expect(final.artifactVersions).toHaveLength(1)
+    expect(final.artifactVersions?.[0]?.path).toContain('desktop-delivered.pptx')
+  })
+
+  it('bounds in-turn PPT G4 retry to one attempt and still blocks if the retry drops the link or omits <ppt_g4>', async () => {
+    const desktopPath = join(root, 'desktop-still-blocked.pptx')
+    const pptx = readFileSync(fixturePptx)
+    const coveredPages = [1, 2, 3, 4, 5]
+    install(async function* (index) {
+      if (index === 1) {
+        writeFileSync(desktopPath, pptx)
+        const pages = coveredPages.map(page => {
+          const image = join(root, `retry-cap-${page}.png`)
+          const bytes = Buffer.from(`retry cap slide ${page}`)
+          writeFileSync(image, bytes)
+          return { page, path: image, sha256: visualSha256(bytes) }
+        })
+        const visual = (manager as any).pptVisualTurns.get(managed)
+        visual.addRender({ path: desktopPath, sha256: visualSha256(pptx), pages }, true)
+        yield { type: 'text_complete', text: `Done: [Deck](<${desktopPath}>)`, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'cap-1', sdkMessageId: 'cap-sdk-1' }
+        yield { type: 'complete' }
+        return
+      }
+      // Retry omits BOTH the link and <ppt_g4>: must NOT bypass G4 and must stop after 1 retry
+      yield { type: 'text_complete', text: 'All good, delivered.', isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'cap-2', sdkMessageId: 'cap-sdk-2' }
+      yield { type: 'complete' }
+    })
+
+    await manager.sendMessage(managed.id, 'Create a PowerPoint.')
+    expect(prompts).toHaveLength(2)
+    const final = managed.messages.findLast(m => m.answerCommitted)!
+    expect(final.content).toContain('G4')
+    expect(final.content).toContain('desktop-still-blocked.pptx')
+    expect(final.artifactVersions ?? []).toHaveLength(0)
+  })
+
+  it('consumes and hides <ppt_g4> emitted in an intermediate message before copying to the final delivery path', async () => {
+    const draftPath = join(root, 'intermediate-draft.pptx')
+    const desktopPath = join(root, 'intermediate-desktop.pptx')
+    const pptx = readFileSync(fixturePptx)
+    const coveredPages = [1, 2, 3, 4, 5]
+    install(async function* () {
+      writeFileSync(draftPath, pptx)
+      const pages = coveredPages.map(page => {
+        const image = join(root, `inter-${page}.png`)
+        const bytes = Buffer.from(`inter slide ${page}`)
+        writeFileSync(image, bytes)
+        return { page, path: image, sha256: visualSha256(bytes) }
+      })
+      const visual = (manager as any).pptVisualTurns.get(managed)
+      visual.addRender({ path: draftPath, sha256: visualSha256(pptx), pages }, true)
+      const packet = JSON.stringify({ path: draftPath, coveredPages, verdict: 'pass', findings: [] })
+      // Model emits <ppt_g4> in an intermediate commentary message right after office_render
+      yield { type: 'text_complete', text: `视觉检查全部通过，准备复制到最终位置。\n<ppt_g4>${packet}</ppt_g4>`, isIntermediate: true, phase: 'intermediate', presentationProtocol: 'native', turnId: 'inter-note' }
+      yield { type: 'tool_start', toolName: 'Bash', toolUseId: 'copy-final', input: { command: 'cp draft desktop' } }
+      writeFileSync(desktopPath, pptx)
+      rmSync(draftPath)
+      yield { type: 'tool_result', toolName: 'Bash', toolUseId: 'copy-final', isError: false, result: 'copied' }
+      // Final answer does NOT repeat <ppt_g4>
+      yield { type: 'text_complete', text: `已完成交付：[最终汇报.pptx](<${desktopPath}>)`, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'inter-final', sdkMessageId: 'inter-final-sdk' }
+      yield { type: 'complete' }
+    })
+
+    await manager.sendMessage(managed.id, 'Build a PowerPoint.')
+    expect(prompts).toHaveLength(1)
+    const final = managed.messages.findLast(m => m.answerCommitted)!
+    expect(final.content).toContain('已完成交付')
+    expect(final.content).not.toContain('<ppt_g4>')
+    expect(final.content).not.toContain('G4')
+    expect(final.artifactVersions).toHaveLength(1)
+    expect(final.artifactVersions?.[0]?.path).toContain('intermediate-desktop.pptx')
+    // Ensure <ppt_g4> never leaked into intermediate messages or emitted events
+    expect(managed.messages.some(m => m.content.includes('<ppt_g4>'))).toBe(false)
+    expect(events.some(e => e.type === 'text_complete' && String(e.text ?? '').includes('<ppt_g4>'))).toBe(false)
+  })
+
+  it('recovers in-turn when direct office_render inspection missed some slides and completes them on retry', async () => {
+    const path = join(root, 'partial-retry.pptx')
+    const pptx = readFileSync(fixturePptx)
+    const allPages = [1, 2, 3, 4, 5].map(page => {
+      const image = join(root, `partial-${page}.png`)
+      const bytes = Buffer.from(`partial slide ${page}`)
+      writeFileSync(image, bytes)
+      return { page, path: image, sha256: visualSha256(bytes) }
+    })
+    install(async function* (index) {
+      const visual = (manager as any).pptVisualTurns.get(managed)
+      if (index === 1) {
+        writeFileSync(path, pptx)
+        visual.addRender({ path, sha256: visualSha256(pptx), pages: allPages.slice(0, 3) }, true)
+        yield { type: 'text_complete', text: `完成：[Deck](<${path}>)`, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'part-1', sdkMessageId: 'part-sdk-1' }
+        yield { type: 'complete' }
+        return
+      }
+      expect(prompts[1]).toContain('<ppt_g4_delivery_check>')
+      expect(prompts[1]).toContain('4, 5')
+      visual.addRender({ path, sha256: visualSha256(pptx), pages: allPages.slice(3) }, true)
+      const packet = JSON.stringify({ path, coveredPages: [1, 2, 3, 4, 5], verdict: 'pass', findings: [] })
+      yield { type: 'text_complete', text: `已补看第 4-5 页并完成交付：[Deck](<${path}>)\n<ppt_g4>${packet}</ppt_g4>`, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'part-2', sdkMessageId: 'part-sdk-2' }
+      yield { type: 'complete' }
+    })
+
+    await manager.sendMessage(managed.id, 'Build a PowerPoint.')
+    expect(prompts).toHaveLength(2)
+    const final = managed.messages.findLast(m => m.answerCommitted)!
+    expect(final.content).toContain('已补看第 4-5 页')
+    expect(final.content).not.toContain('<ppt_g4>')
+    expect(final.artifactVersions).toHaveLength(1)
+  })
+
   it('reveals a refused candidate as process text when a later tool runs', async () => {
     install(async function* () {
       yield { type: 'text_complete', text: '初稿答案', isIntermediate: false, phase: 'final', turnId: 'early' }

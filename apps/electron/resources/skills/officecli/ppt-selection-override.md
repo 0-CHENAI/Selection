@@ -59,7 +59,7 @@ Use the installed CLI's screenshot capability, for example `officecli view "<abs
 
 Do not OCR or run a Swift/Vision/tesseract script in place of image input. For slide visual QA, report image_capability_mismatch and leave G4 blocked.
 
-Use the [structured G4 result](../ppt-design/references/visual-review.md) in the same review or final response. On desktop use `office_render`; for CLI evidence use `deck-cli.mjs screenshot` on the saved PPTX (it wraps OfficeCLI screenshots without editing the file). The delivery check reads the outcome for the final saved revision, not the screenshot count.
+Use the [structured G4 result](../ppt-design/references/visual-review.md) in the same review or final response: for `call_llm`, pass `pptReview: {path, pages}`; for direct `office_render` or `Read` inspection, append `<ppt_g4>{"path":"<exact final .pptx absolute path>","coveredPages":[1,2,...],"verdict":"pass","findings":[]}</ppt_g4>` (use `"verdict":"fail"` with slide-numbered `findings` if defects remain; the host consumes this tag and strips it before showing the reply to the user). On desktop use `office_render`; for CLI evidence use `deck-cli.mjs screenshot` on the saved PPTX (it wraps OfficeCLI screenshots without editing the file). The delivery check reads the outcome for the final saved revision, not the screenshot count.
 
 ## Readback without jq, Python, or shell-specific helpers
 

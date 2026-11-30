@@ -55,10 +55,16 @@ export const OFFICE_RENDER_DESCRIPTION = [
   'Word/PowerPoint: pass pages ("1,last", "2-4"). Excel: pass sheet and range. At most 6 images per call.',
   'Before delivering a generated or revised Office file, render at least its first and last page (or each changed page / key sheet area).',
   'Inspect the returned images yourself and fix what you see, then render the changed pages again. For a PowerPoint, this is the generate, render, inspect, fix loop, at most 3 rounds for the task. Never run OCR on these images. missingFonts lists fonts the document asks for that this computer does not have.',
+  'For PowerPoint direct visual review (without call_llm pptReview), include <ppt_g4>{"path":"<exact saved .pptx absolute path>","coveredPages":[1,2,...],"verdict":"pass","findings":[]}</ppt_g4> (or "verdict":"fail" with slide-numbered findings if issues remain) so the host G4 delivery gate records your inspection; the tag is stripped before showing the reply to the user.',
 ].join(' ');
 
+const UI_METADATA_KEYS = new Set(['_intent', '_displayName', 'intent', 'displayName']);
+
 export async function handleOfficeRender(ctx: SessionToolContext, rawArgs: unknown): Promise<ToolResult> {
-  const parsed = OfficeRenderSchema.safeParse(rawArgs);
+  const sanitizedArgs = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+    ? Object.fromEntries(Object.entries(rawArgs as Record<string, unknown>).filter(([key]) => !UI_METADATA_KEYS.has(key)))
+    : rawArgs;
+  const parsed = OfficeRenderSchema.safeParse(sanitizedArgs);
   if (!parsed.success) return errorResponse(`Invalid office_render input: ${parsed.error.issues.map(issue => issue.message).join('; ')}`);
   const args = parsed.data;
   if (!/\.(docx|xlsx|pptx)$/i.test(args.path)) return errorResponse('office_render only accepts .docx, .xlsx or .pptx files.');
@@ -95,6 +101,21 @@ export function officeRenderResult(outcome: OfficeRenderOutcome, supportsImages:
     return { content: [text(JSON.stringify(summary, null, 2) + `\n\n${notes.join('\n')}`)], structuredContent: summary, isError: true };
   }
   notes.push('Look at each attached image now. Check layout, overflow, clipped or overlapping text, empty pages, table borders and chart readability. Do not use OCR.');
+  if (outcome.kind === 'pptx') {
+    const renderedPages = outcome.images
+      .map(image => Number(image.label))
+      .filter(page => Number.isInteger(page) && page >= 1)
+      .sort((a, b) => a - b);
+    const samplePacket = JSON.stringify({
+      path: outcome.file,
+      coveredPages: renderedPages.length > 0 ? renderedPages : [1],
+      verdict: 'pass',
+      findings: [],
+    });
+    notes.push(
+      `PowerPoint G4 delivery gate: after inspecting every required slide (total ${outcome.pageCount} slides), record your direct visual-review outcome by appending <ppt_g4>${samplePacket}</ppt_g4> (list all inspected pages in coveredPages; use the exact final delivered .pptx path if copied; use "verdict":"fail" with slide-numbered findings if any defect remains). The host consumes and hides this tag from the user. Skip <ppt_g4> if you use call_llm with pptReview.`,
+    );
+  }
   const content: [TextContent, ...(TextContent | ImageContent)[]] = [text(JSON.stringify(summary, null, 2) + `\n\n${notes.join('\n')}`)];
   for (const image of outcome.images) {
     content.push(text(`${outcome.kind === 'xlsx' ? 'Sheet' : outcome.kind === 'pptx' ? 'Slide' : 'Page'} ${image.label}${image.truncated ? ' (cropped to the first part; pass a range for the rest)' : ''}`));

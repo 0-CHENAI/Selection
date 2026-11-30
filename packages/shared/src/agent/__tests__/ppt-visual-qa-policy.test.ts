@@ -224,6 +224,7 @@ describe('PPT visual QA cannot use OCR', () => {
     expect(sessionState).toContain('imageInput: unavailable');
     expect(sessionState).toContain('image_capability_mismatch');
     expect(sessionState).toContain('call_llm attachments');
+    expect(sessionState).toContain('<ppt_g4>');
 
     for (const path of [
       'apps/electron/resources/skills/ppt-design/SKILL.md',
@@ -238,6 +239,9 @@ describe('PPT visual QA cannot use OCR', () => {
       expect(body).toContain('imageInput');
       expect(body).toContain('image_capability_mismatch');
       expect(body.toLowerCase()).toContain('call_llm');
+      if (path !== 'apps/electron/resources/docs/llm-tool.md') {
+        expect(body).toContain('<ppt_g4>');
+      }
     }
     expect(readRepo('apps/electron/resources/docs/llm-tool.md')).not.toContain('images + OAuth');
   });
