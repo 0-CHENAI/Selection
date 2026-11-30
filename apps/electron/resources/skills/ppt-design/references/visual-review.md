@@ -12,6 +12,8 @@
 
 ## 按当前模型的读图能力看截图
 
+达到第三轮时停止修改。宿主发出 `<ppt_g4_delivery_check>` 后，对最终保存版本按提示补看缺页，再提交实际结果。这次只读核验可以分批进行。发现缺陷时填写页码和问题。脚本比较像素和哈希不能代替读图。
+
 先看 `<session_state>` 的 `imageInput`，再看 Read 或 `call_llm` 的实际返回。
 
 - `imageInput: enabled`，且读图调用把图片交回了模型：用这个结果做 G4。每一页用 Read 打开截图，或用 `call_llm` 把该 PNG/JPEG/WebP 放进 `attachments`。只写路径、不附图片，不算看过。

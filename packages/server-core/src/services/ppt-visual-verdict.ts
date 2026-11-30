@@ -465,6 +465,8 @@ export type DirectCoverageStatus = {
   verifiedPages: number[]
   /** Remaining pages in 1..pageCount lacking verified visual inspection. */
   missingPages: number[]
+  /** Current, hash-verified screenshots the model can open for missing pages. */
+  readableScreenshots: { page: number; path: string }[]
 }
 
 export class PptVisualTurn {
@@ -704,7 +706,7 @@ export class PptVisualTurn {
     boundLatest: PptVisualRender,
     priorClean: Report | undefined,
     options: { requireClean?: boolean; priorReport?: Report } = {},
-  ): { kind: 'direct'; image: PptVisualRender['pages'][number] } | { kind: 'carried' } | { kind: 'uninspected' } {
+  ): { kind: 'direct'; image: PptVisualRender['pages'][number] } | { kind: 'carried' } | { kind: 'uninspected'; image?: PptVisualRender['pages'][number] } {
     const key = String(pageNum)
     const directImg = boundLatest.pages.find(image =>
       image.page === pageNum
@@ -713,7 +715,7 @@ export class PptVisualTurn {
     const freshImg = directImg ?? boundLatest.pages.find(image => image.page === pageNum && matchesScreenshot(image, image.path))
     const freshSlideDigest = boundLatest.slideDigests?.[key]
     if (options.requireClean && this.isKnownFailedPage(pageNum, boundLatest.sha256, freshImg, freshSlideDigest, options.priorReport)) {
-      return { kind: 'uninspected' }
+      return { kind: 'uninspected', image: freshImg }
     }
     if (directImg) return { kind: 'direct', image: directImg }
     // Carry forward unchanged pages when the latest revision provides fresh
@@ -739,7 +741,7 @@ export class PptVisualTurn {
     )
     if (inspectedSameShot || priorSameShot) return { kind: 'direct', image: freshImg! }
     if (inspectedSameSlide || priorSameSlide) return { kind: 'carried' }
-    return { kind: 'uninspected' }
+    return { kind: 'uninspected', image: freshImg }
   }
 
   private resolvePriorReports(canonical: string, pageCount: number, options: DirectReviewOptions): { priorRaw?: Report; priorClean?: Report } {
@@ -777,17 +779,22 @@ export class PptVisualTurn {
           carriedPages: [],
           verifiedPages: [],
           missingPages: Array.from({ length: pageCount }, (_, i) => i + 1),
+          readableScreenshots: [],
         }
       }
       const { priorRaw, priorClean } = this.resolvePriorReports(canonical, pageCount, options)
       const directPages: number[] = []
       const carriedPages: number[] = []
       const missingPages: number[] = []
+      const readableScreenshots: DirectCoverageStatus['readableScreenshots'] = []
       for (let pageNum = 1; pageNum <= pageCount; pageNum++) {
         const state = this.evaluateDirectPage(pageNum, boundLatest, priorClean, { requireClean: true, priorReport: priorRaw })
         if (state.kind === 'direct') directPages.push(pageNum)
         else if (state.kind === 'carried') carriedPages.push(pageNum)
-        else missingPages.push(pageNum)
+        else {
+          missingPages.push(pageNum)
+          if (state.image) readableScreenshots.push({ page: pageNum, path: state.image.path })
+        }
       }
       const verifiedPages = [...new Set([...directPages, ...carriedPages])].sort((a, b) => a - b)
       return {
@@ -799,6 +806,7 @@ export class PptVisualTurn {
         carriedPages,
         verifiedPages,
         missingPages,
+        readableScreenshots,
       }
     } catch { return undefined }
   }

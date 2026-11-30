@@ -1323,6 +1323,7 @@
   "ppt.customTitle": "Custom templates",
   "ppt.customUpload": "Upload template",
   "ppt.delivery.blocked": "PowerPoint is not ready: G4 visual review is blocked.",
+  "ppt.delivery.checking": "Checking visual review of the saved PowerPoint.",
   "ppt.delivery.coverage": "Visual review is missing for slides {{pages}}.",
   "ppt.delivery.finding": "Slide {{page}}: {{issue}}",
   "ppt.delivery.missing": "The saved deck has no verified visual-review result.",

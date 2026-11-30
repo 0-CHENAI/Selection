@@ -14,6 +14,7 @@ import { ArtifactVersions, sameArtifactLocation } from '../reliability/artifact-
 import { ConversationArtifactVersions } from '../reliability/conversation-artifact-versions'
 import { ARTIFACT_WRITE_CLOCK_SKEW_MS } from '../reliability/artifact-candidate-inventory'
 import { recordVisualVerdict, visualSha256 } from '../services/ppt-visual-verdict'
+import { getOfficePageCaptureHost, setOfficePageCaptureHost } from '../services/office-page-render'
 
 const explanation = '蒙提霍尔问题\n\n1. 三扇门，主持人知道奖品位置。\n2. 主持人打开一扇有羊的门。\n\n| 策略 | 胜率 |\n| --- | --- |\n| 换门 | 2/3 |\n| 不换 | 1/3 |'
 const markdown = `${explanation}\n\n模拟结果：换门胜率约为 2/3。`
@@ -721,6 +722,92 @@ describe('explicit answer delivery lifecycle (#330)', () => {
     }
   })
 
+  for (const retry of ['inspect', 'inspect-with-summary', 'repeat-pass', 'empty', 'stale-verdict'] as const) it(`rechecks an unread final PPTX in the streaming legacy path (${retry})`, async () => {
+    managed.llmConnection = 'streaming'
+    managed.workMode = 'PRO'
+    const connection = spyOn(config, 'getLlmConnection').mockReturnValue({
+      slug: 'streaming', providerType: 'pi', authType: 'api_key', answerDelivery: 'streaming', presentationProtocol: 'legacy',
+    } as NonNullable<ReturnType<typeof config.getLlmConnection>>)
+    const path = join(root, 'final-revision.pptx')
+    const original = readFileSync(fixturePptx)
+    const saved = Buffer.concat([original, Buffer.from('\n')])
+    const coveredPages = [1, 2, 3, 4, 5]
+    const body = `已生成汇报。[汇报](<${path}>)`
+    const packet = `<ppt_g4>${JSON.stringify({ path, coveredPages, verdict: 'pass', findings: [] })}</ppt_g4>`
+    const inspectsImages = retry === 'inspect' || retry === 'inspect-with-summary'
+    const pages = coveredPages.map(page => {
+      const image = join(root, `final-slide-${page}.png`)
+      const bytes = Buffer.from(`final page ${page}`)
+      writeFileSync(image, bytes)
+      return { page, path: image, sha256: visualSha256(bytes) }
+    })
+    try {
+      install(async function* (index) {
+        expect(control).toBeUndefined()
+        const visual = (manager as any).pptVisualTurns.get(managed)
+        const render = { path, pages, sha256: visualSha256(saved) }
+        if (index === 1) {
+          writeFileSync(path, original)
+          const oldPages = pages.map(({ page }) => {
+            const image = join(root, `prior-slide-${page}.png`)
+            const bytes = Buffer.from(retry === 'stale-verdict' && page < 5 ? `final page ${page}` : `previous page ${page}`)
+            writeFileSync(image, bytes)
+            return { page, path: image, sha256: visualSha256(bytes) }
+          })
+          const oldRender = { path, pages: oldPages, sha256: visualSha256(original) }
+          visual.addRender(oldRender, true)
+          if (retry === 'stale-verdict') {
+            visual.recordVerdict(getSessionPath(root, managed.id), oldRender, {
+              verdict: 'fail', coveredPages, findings: [{ page: 5, issue: '标题重叠' }],
+            }, false)
+          }
+          writeFileSync(path, saved)
+          yield { type: 'tool_start', toolName: 'Bash', toolUseId: 'render', input: { command: 'bun deck-cli.mjs screenshot final-revision.pptx --pages 5' } }
+          yield { type: 'tool_result', toolName: 'Bash', toolUseId: 'render', result: JSON.stringify({ pptVisualRender: render }), isError: false }
+          if (retry === 'repeat-pass') writeFileSync(pages[4]!.path, 'overwritten image')
+          yield { type: 'text_delta', text: body, turnId: 'draft' }
+          yield { type: 'text_complete', text: body + '\n' + packet, turnId: 'draft', presentationProtocol: 'legacy' }
+        } else {
+          expect(index).toBe(2)
+          expect(prompts[1]).toContain(retry === 'stale-verdict' ? 'slides [5]' : 'slides [1, 2, 3, 4, 5]')
+          expect(prompts[1]).toContain('read-only')
+          expect(prompts[1]).toContain('Use Read')
+          expect(prompts[1]).not.toContain('office_render')
+          if (retry === 'repeat-pass') {
+            expect(prompts[1]).toContain('--pages 5 --only-pages 5')
+            expect(prompts[1]).not.toContain(JSON.stringify(pages[4]!.path))
+          } else {
+            expect(prompts[1]).toContain(JSON.stringify(pages[4]!.path))
+            expect(prompts[1]).not.toContain('deck-cli.mjs screenshot')
+          }
+          if (inspectsImages) {
+            for (const image of pages) {
+              const toolUseId = `read-${image.page}`
+              yield { type: 'tool_start', toolName: 'Read', toolUseId, input: { file_path: image.path } }
+              yield { type: 'tool_result', toolName: 'Read', toolUseId, isError: false, result: 'image',
+                content: [{ type: 'image', mimeType: 'image/png', data: readFileSync(image.path).toString('base64') }] }
+            }
+          }
+          if (retry !== 'empty' && retry !== 'stale-verdict') {
+            yield { type: 'text_complete', text: retry === 'inspect-with-summary' ? '补验通过。\n' + packet : packet, turnId: 'retry', presentationProtocol: 'legacy' }
+          }
+        }
+        yield { type: 'complete' }
+      })
+      await manager.sendMessage(managed.id, '编制汇报并交付')
+      expect(prompts).toHaveLength(2)
+      const finals = events.filter(event => event.type === 'text_complete' && !event.isIntermediate)
+      expect(finals).toHaveLength(1)
+      expect(finals[0].text).not.toContain('<ppt_g4>')
+      expect(finals[0].artifactVersions ?? []).toHaveLength(inspectsImages ? 1 : 0)
+      if (inspectsImages) expect(finals[0].text).toBe(body)
+      else {
+        expect(finals[0].text).toContain('G4')
+        expect(finals[0].text).toContain(retry === 'stale-verdict' ? 'slides 5.' : '1, 2, 3, 4, 5')
+      }
+    } finally { connection.mockRestore() }
+  })
+
   it('does not snapshot a blocked edit of a previously delivered PowerPoint', async () => {
     const dir = getSessionPath(root, managed.id)
     const path = join(dir, 'revised.pptx')
@@ -917,14 +1004,19 @@ describe('explicit answer delivery lifecycle (#330)', () => {
         return
       }
       expect(prompts[1]).toContain('<ppt_g4_delivery_check>')
-      expect(prompts[1]).toContain('4, 5')
+      expect(prompts[1]).toContain('Use office_render on the saved file for slides [4, 5]')
+      expect(prompts[1]).not.toContain('deck-cli.mjs screenshot')
       visual.addRender({ path, sha256: visualSha256(pptx), pages: allPages.slice(3) }, true)
       const packet = JSON.stringify({ path, coveredPages: [1, 2, 3, 4, 5], verdict: 'pass', findings: [] })
       yield { type: 'text_complete', text: `已补看第 4-5 页并完成交付：[Deck](<${path}>)\n<ppt_g4>${packet}</ppt_g4>`, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'part-2', sdkMessageId: 'part-sdk-2' }
       yield { type: 'complete' }
     })
 
-    await manager.sendMessage(managed.id, 'Build a PowerPoint.')
+    const previousHost = getOfficePageCaptureHost()
+    try {
+      setOfficePageCaptureHost({ renderer: 'desktop', async capture() { throw new Error('Unexpected capture') } })
+      await manager.sendMessage(managed.id, 'Build a PowerPoint.')
+    } finally { setOfficePageCaptureHost(previousHost) }
     expect(prompts).toHaveLength(2)
     const final = managed.messages.findLast(m => m.answerCommitted)!
     expect(final.content).toContain('已补看第 4-5 页')

@@ -1323,6 +1323,7 @@
   "ppt.customTitle": "Custom templates",
   "ppt.customUpload": "Upload template",
   "ppt.delivery.blocked": "El PowerPoint no está listo: la revisión visual G4 está bloqueada.",
+  "ppt.delivery.checking": "Comprobando la revisión visual de la presentación guardada.",
   "ppt.delivery.coverage": "Falta la revisión visual de las diapositivas {{pages}}.",
   "ppt.delivery.finding": "Diapositiva {{page}}: {{issue}}",
   "ppt.delivery.missing": "La presentación guardada no tiene un resultado de revisión visual verificado.",

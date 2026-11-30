@@ -1323,6 +1323,7 @@
   "ppt.customTitle": "Custom templates",
   "ppt.customUpload": "Upload template",
   "ppt.delivery.blocked": "PowerPoint は納品できません。G4 の目視確認が完了していません。",
+  "ppt.delivery.checking": "保存済みのプレゼンテーションの目視確認を進めています。",
   "ppt.delivery.coverage": "スライド {{pages}} の目視確認が未完了です。",
   "ppt.delivery.finding": "スライド {{page}}：{{issue}}",
   "ppt.delivery.missing": "保存された資料に確認済みの目視レビュー結果がありません。",

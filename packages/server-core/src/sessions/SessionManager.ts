@@ -981,6 +981,11 @@ interface RunningBackgroundTask {
   blocker?: string
 }
 
+interface StreamingPptRecovery {
+  attempted: boolean
+  pending?: { note: string; draft: string; targets: string[] }
+}
+
 interface ManagedSession extends WorkModeMetadata {
   ppt?: PptRequest
   office?: import('@craft-agent/shared/protocol').OfficeDocumentState | null
@@ -5535,7 +5540,9 @@ export class SessionManager implements ISessionManager {
                 outcome.images.map(image => ({ label: image.label, path: image.path })),
                 outcome.sourceSha256,
               )
-              if (recorded.atLimit) outcome.notes = [...(outcome.notes ?? []), `这份文件的原生读图已有 ${recorded.rounds} 轮，上限是 3 轮。不要再开新的一轮，也不要改用 OCR。`]
+              if (recorded.atLimit) outcome.notes = [...(outcome.notes ?? []), outcome.kind === 'pptx'
+                ? '已达到三轮修订上限。停止修改文件，完成当前保存版本所需页的读图，按实际结果提交 G4。宿主要求补验时只读最终文件。'
+                : `这份文件的原生读图已有 ${recorded.rounds} 轮，上限是 3 轮。不要再开新的一轮，也不要改用 OCR。`]
             } catch { /* A missing record must not hide the page images. */ }
             if (outcome.kind === 'pptx' && outcome.sourceSha256) {
               const pages = outcome.images.filter(image => !image.truncated && /^\d+$/.test(image.label))
@@ -8464,7 +8471,13 @@ export class SessionManager implements ISessionManager {
       pptVisualTurn.setPendingDeliveryTargets(pendingPptBlocks.map(item => item.path))
       this.pptVisualTurns.set(managed, pptVisualTurn)
       this.pptG4StreamFilters.delete(managed)
-      const chatIterator = this.runAnswerDelivery(managed, agent, this.runProgressExecution(managed, agent, chatMessage, preparedImages.attachments, chatOptions), chatOptions)
+      const initial = this.runProgressExecution(managed, agent, chatMessage, preparedImages.attachments, chatOptions)
+      const streamingPpt: StreamingPptRecovery | undefined = !managed.answerDelivery && !managed.parentSessionId
+        && !managed.taskSlug && !managed.taskNodeId && (!managed.systemPromptPreset || managed.systemPromptPreset === 'default')
+        ? { attempted: false } : undefined
+      const chatIterator = streamingPpt
+        ? this.runStreamingPptRecovery(managed, agent, initial, chatOptions, streamingPpt)
+        : this.runAnswerDelivery(managed, agent, initial, chatOptions)
       this.announceRegenerateReplacement(managed)
       sessionLog.info('Got chat iterator, starting iteration...')
       managed.usedExternalToolsThisTurn = false
@@ -8495,7 +8508,7 @@ export class SessionManager implements ISessionManager {
           if (managed.processingGeneration !== myGeneration) break
           if (managed.stopRequested) continue
         }
-        await this.processEvent(managed, event)
+        await this.processEvent(managed, event, streamingPpt)
         if (event.type === 'tool_result' && managed.executionCheckpoint) {
           this.completeTaskContextAccess(managed, event.toolUseId, event.isError === true)
           settleCheckpointTool(managed.executionCheckpoint, event.toolUseId, event.executionOutcome)
@@ -10369,26 +10382,36 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
           `  Do NOT re-render the slides. Reply with your complete user-facing summary (or just the tag if nothing changed) and append: <ppt_g4>${sample}</ppt_g4> (or use "verdict":"fail" with slide-numbered "findings" if any visual defect remains).`,
         ].join('\n')
       }
-      if (coverage?.boundRevision && coverage.missingPages.length > 0 && allPages) {
-        const sample = JSON.stringify({ path, coveredPages: allPages, verdict: 'pass', findings: [] })
-        return [
-          `- ${path}: Direct visual inspection is verified for slides [${coverage.verifiedPages.join(', ')}], but slides [${coverage.missingPages.join(', ')}] still need office_render inspection on this exact saved file.`,
-          `  Call office_render on the remaining slides, fix any visual defects, and then include <ppt_g4>${sample}</ppt_g4> (or "verdict":"fail" with "findings") in your final reply.`,
-        ].join('\n')
-      }
       const detail = rejectedReasons.length ? ` (rejected: ${rejectedReasons.join(', ')})` : ''
-      const reason = result.reason === 'stale'
+      const reason = coverage?.missingPages.length
+        ? `slides [${coverage.missingPages.join(', ')}] still need visual inspection on this exact saved file`
+        : result.reason === 'stale'
         ? 'saved file changed after the last visual render'
         : result.reason === 'coverage'
           ? `missing coverage for slides ${(result.pages ?? []).join(', ')}`
           : 'missing verified visual review on this exact saved file'
-      return `- ${path}: ${reason}${detail}. Run office_render on the exact saved .pptx path above, inspect the slides, and include <ppt_g4>{"path":${JSON.stringify(path)},"coveredPages":[...],"verdict":"pass"|"fail","findings":[...]}</ppt_g4> in your final reply.`
+      const steps = [`- ${path}: ${reason}${detail}.`]
+      const screenshots = coverage?.readableScreenshots ?? []
+      if (screenshots.length) {
+        steps.push(`  Use Read on each of these existing screenshots and inspect its returned image: ${JSON.stringify(screenshots)}.`)
+      }
+      const readablePages = new Set(screenshots.map(image => image.page))
+      const toRender = coverage?.missingPages.filter(page => !readablePages.has(page))
+      if (!toRender || toRender.length) {
+        const scope = toRender ? `slides [${toRender.join(', ')}]` : 'all required slides'
+        steps.push(getOfficePageCaptureHost()
+          ? `  Use office_render on the saved file for ${scope}, up to 6 pages per call, and inspect the returned images.`
+          : `  For ${scope}, use deck-cli.mjs screenshot <saved.pptx> --out <session-scratch-dir> --pages ${coverage?.pageCount ?? '<slide-count>'}${toRender ? ' --only-pages ' + toRender.join(',') : ''}, then use Read on each requested PNG and inspect its returned image.`)
+      }
+      steps.push(`  Append <ppt_g4>{"path":${JSON.stringify(path)},"coveredPages":${allPages ? JSON.stringify(allPages) : '[...]'},"verdict":"pass","findings":[]}</ppt_g4> after inspection, or use "verdict":"fail" with slide-numbered findings for any remaining defects.`)
+      return steps.join('\n')
     })
     return [
       '<ppt_g4_delivery_check>',
       'Pre-delivery check (not a final failure; your draft has NOT been shown to the user yet).',
       'The host G4 visual-review gate needs a valid structured <ppt_g4> verdict matching the exact saved .pptx file(s) before publishing:',
       ...lines,
+      'This is a read-only check of the saved version, including after the third repair pass. Leave the deck unchanged. Inspect actual slide images; screenshots on disk, pixel statistics and hashes alone do not establish inspection. Report any remaining defects.',
       'Note: <ppt_g4>...</ppt_g4> is consumed by the host and hidden from the user. Do not claim a file with unresolved defects is ready.',
       '</ppt_g4_delivery_check>',
     ].join('\n')
@@ -10430,7 +10453,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
         } catch { /* Inaccessible links are not deliverables. */ }
       }
     }
-    const blocks: Array<{ path: string; result: PptVisualBlock }> = []
+    const blocks: Array<{ path: string; result: PptVisualBlock; coverage?: DirectCoverageStatus }> = []
     for (const path of candidates) {
       let result = pptVisualBlock(dir, path)
       if ((result?.reason === 'missing' || result?.reason === 'stale') && visual?.propagatePassingVerdict(dir, path)) {
@@ -10450,20 +10473,19 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
         }
       }
       if (result) {
-        blocks.push({ path, result })
+        const explainMissing = (result.reason === 'missing' || result.reason === 'stale')
+          && (directReviewRejection || options.extraTargets?.includes(path))
+        const coverage = (options.allowInTurnRetry || explainMissing)
+          ? visual?.directCoverageForFile(path, { sessionDir: dir, baseDirs, allowLocalScope: allowLocalForPath }) : undefined
+        if (explainMissing && coverage?.boundRevision && coverage.missingPages.length) {
+          result = { reason: 'coverage', pages: coverage.missingPages }
+        }
+        blocks.push({ path, result, coverage })
       }
     }
     if (blocks.length > 0 && options.allowInTurnRetry) {
-      const inspectedBlocks = blocks.map(item => ({
-        ...item,
-        coverage: visual?.directCoverageForFile(item.path, {
-          sessionDir: dir,
-          baseDirs,
-          allowLocalScope: allowLocalForPath,
-        }),
-      }))
-      const hasFailedVerdict = inspectedBlocks.some(item => item.result.reason === 'failed')
-      const allRecoverable = !hasFailedVerdict && inspectedBlocks.every(item =>
+      const hasFailedVerdict = blocks.some(item => item.result.reason === 'failed')
+      const allRecoverable = !hasFailedVerdict && blocks.every(item =>
         ((item.result.reason === 'missing' || item.result.reason === 'coverage' || item.result.reason === 'stale')
           && Boolean(item.coverage?.boundRevision && !item.coverage.hasDelegatedReview && item.coverage.directPages.length > 0))
         || (parsed.sawPacket && parsed.rejectedReasons.length > 0),
@@ -10473,7 +10495,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
           content,
           blocked: blocks.map(block => block.path),
           resolved: [],
-          retryNote: this.formatInTurnPptG4RecoveryNote(inspectedBlocks, parsed.rejectedReasons),
+          retryNote: this.formatInTurnPptG4RecoveryNote(blocks, parsed.rejectedReasons),
           retryTargets: blocks.map(block => block.path),
         }
       }
@@ -10727,6 +10749,44 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     // the coordinator in a final-answer retry loop without releasing the gate.
     return run?.orchestratorSessionId === managed.id
       && !['completed', 'failed', 'stopped', 'paused', 'interrupted', 'waiting-approval', 'waiting-budget'].includes(run.status)
+  }
+
+  private async *runStreamingPptRecovery(
+    managed: ManagedSession, agent: AgentInstance, initial: AsyncGenerator<AgentEvent>,
+    options: ChatOptions, recovery: StreamingPptRecovery,
+  ): AsyncGenerator<AgentEvent> {
+    const generation = managed.processingGeneration
+    const active = () => managed.processingGeneration === generation && managed.isProcessing
+      && !managed.stopRequested && !managed.authRetryInProgress
+    let complete: Extract<AgentEvent, { type: 'complete' }> | undefined
+    let failed = false
+    for await (const event of initial) {
+      if (event.type === 'complete' && recovery.pending) {
+        complete = event
+        continue
+      }
+      if (event.type === 'typed_error' || event.type === 'error') failed = true
+      yield event
+    }
+    if (!complete) return
+    if (failed || !active() || !recovery.pending) {
+      yield complete
+      return
+    }
+
+    await this.processEvent(managed, complete)
+    if (!active()) return
+    recovery.attempted = true
+    const continuation = this.runProgressExecution(managed, agent, recovery.pending.note, undefined,
+      { ...options, previousResponseInterrupted: false, continueUserTask: true })
+    for await (const event of continuation) {
+      if (event.type === 'typed_error' || event.type === 'error') failed = true
+      if (event.type === 'complete' && active() && !failed && recovery.pending) {
+        // The retry ended without final prose. Recheck its original targets before publishing.
+        yield { type: 'text_complete', text: recovery.pending.draft || recovery.pending.targets.join('\n'), isIntermediate: false }
+      }
+      yield event
+    }
   }
 
   private async *runAnswerDelivery(
@@ -14955,7 +15015,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     }
   }
 
-  private async processEvent(managed: ManagedSession, event: AgentEvent): Promise<void> {
+  private async processEvent(managed: ManagedSession, event: AgentEvent, streamingPpt?: StreamingPptRecovery): Promise<void> {
     if (managed.deleting) return
     const sessionId = managed.id
     const workspaceId = managed.workspace.id
@@ -15015,7 +15075,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
           && aggregation.orchestrationId === managed.orchestrationId
           && aggregation.phase === 'waiting-workers'
         const thinking = isThinkingText(event)
-        const isIntermediate = thinking || !!managed.answerDelivery || event.isIntermediate || isManagedSwarmDispatch
+        let isIntermediate = thinking || !!managed.answerDelivery || event.isIntermediate || isManagedSwarmDispatch
         // natural-v1: text from a message that called tools is a progress note
         // and is shown. The final tool-free message is the answer candidate; it
         // stays a private draft (the renderer keeps its live stream) until the
@@ -15086,9 +15146,26 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
           if (owner) {
             try {
               const changedArtifacts = managed.artifactCandidateInventory?.changed()
-              const ppt = await this.pptDeliveryAnswer(managed, content, changedArtifacts)
-              assistantMessage.content = ppt.content
-              assistantMessage.artifactVersions = await this.captureChangedArtifacts(managed, owner.id, undefined, ppt.content, ppt.blocked, changedArtifacts, ppt.resolved)
+              const ppt = await this.pptDeliveryAnswer(managed, content, changedArtifacts, {
+                allowInTurnRetry: !!streamingPpt && !streamingPpt.attempted && !event.parentToolUseId
+                  && managed.agent?.currentModelSupportsImages?.() !== false,
+                priorDraftContent: streamingPpt?.pending?.draft,
+                extraTargets: streamingPpt?.pending?.targets,
+              })
+              if (streamingPpt && ppt.retryNote) {
+                streamingPpt.pending = { note: ppt.retryNote, draft: ppt.content.trim(), targets: ppt.blocked }
+                isIntermediate = true
+                assistantMessage.isIntermediate = true
+                assistantMessage.phase = 'intermediate'
+                assistantMessage.content = i18n.isInitialized ? String(i18n.t('ppt.delivery.checking')) : 'Checking visual review of the saved PowerPoint.'
+              } else {
+                const original = streamingPpt?.pending
+                const restoreDraft = original && hasRenderableAssistantText(original.draft)
+                  && !ppt.blocked.length && original.targets.every(target => ppt.resolved.includes(target))
+                if (streamingPpt) streamingPpt.pending = undefined
+                assistantMessage.content = restoreDraft ? original.draft : ppt.content
+                assistantMessage.artifactVersions = await this.captureChangedArtifacts(managed, owner.id, undefined, assistantMessage.content, ppt.blocked, changedArtifacts, ppt.resolved)
+              }
             } catch (error) {
               sessionLog.warn('Artifact version recording failed for streamed answer', { sessionId, messageId: assistantMessage.id, error })
             }
@@ -15140,7 +15217,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
           }
         }
 
-        if (!hideDraft) this.sendEvent({ type: 'text_complete', sessionId, text: assistantMessage.content, isIntermediate, phase: thinking ? 'intermediate' : event.phase, streamKind: thinking ? 'thinking' : undefined, presentationProtocol: event.presentationProtocol, answerProtocol: assistantMessage.answerProtocol, answerRunId: assistantMessage.answerRunId, answerRoutingVersion: assistantMessage.answerRoutingVersion, artifactVersions: assistantMessage.artifactVersions, turnId: event.turnId, parentToolUseId: event.parentToolUseId, timestamp: assistantMessage.timestamp, messageId: assistantMessage.id }, workspaceId)
+        if (!hideDraft) this.sendEvent({ type: 'text_complete', sessionId, text: assistantMessage.content, isIntermediate, phase: assistantMessage.phase, streamKind: thinking ? 'thinking' : undefined, presentationProtocol: event.presentationProtocol, answerProtocol: assistantMessage.answerProtocol, answerRunId: assistantMessage.answerRunId, answerRoutingVersion: assistantMessage.answerRoutingVersion, artifactVersions: assistantMessage.artifactVersions, turnId: event.turnId, parentToolUseId: event.parentToolUseId, timestamp: assistantMessage.timestamp, messageId: assistantMessage.id }, workspaceId)
 
         // Persist session after complete message to prevent data loss on quit
         this.persistSession(managed)

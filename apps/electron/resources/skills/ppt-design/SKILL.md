@@ -129,6 +129,8 @@ DSH 参考页和多数 16:9 成稿的画布是 **960×540 pt**，也就是 13.33
 
 G4 **整项任务最多 3 次：首次 + 至多 2 次修复复查**。更换渲染器、审查者、会话或 pitch/Morph 都不重置次数。任何检查之后的修改，都必须还有剩余的一次视觉检查盖住。第三次仍有缺陷，或没有可用截图：写明页码、问题和阻塞，不能声称可交付。
 
+宿主发出 `<ppt_g4_delivery_check>` 时，保持最终文件原样，按提示补看缺页并提交实际结果。达到修订上限后仍可完成这次只读核验。
+
 G4 跟随当前模型的读图能力，而不是固定改走 OCR。`imageInput: enabled` 时用 Read 或 `call_llm` 的 `attachments` 看受影响范围内每一页；`imageInput: unavailable` 或返回 `image_capability_mismatch` 时停下来说明 G4 未通过。两种结果都不要用 Swift/Vision（`VNRecognizeTextRequest`）、tesseract，或名为 `Swift: OCR` / `OCR New Pages` 的步骤代替看图。
 
 G4 结果按 [视觉验收记录](references/visual-review.md) 提交给交付检查：在同一次 `call_llm` 加 `pptReview`，或自己直接看 `office_render` / Read 图片后随答复附上 `<ppt_g4>{"path":"<最终 PPTX 绝对路径>","coveredPages":[1,2,...],"verdict":"pass","findings":[]}</ppt_g4>`（有未解决问题时用 `"verdict":"fail"` 并填写 `findings`；该标签由宿主消费，不显示给用户）。截图成功不等于通过。

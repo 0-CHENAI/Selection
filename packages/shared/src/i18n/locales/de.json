@@ -1323,6 +1323,7 @@
   "ppt.customTitle": "Custom templates",
   "ppt.customUpload": "Upload template",
   "ppt.delivery.blocked": "Die PowerPoint-Datei ist nicht freigegeben: Die G4-Sichtprüfung ist blockiert.",
+  "ppt.delivery.checking": "Die Sichtprüfung der gespeicherten Präsentation wird überprüft.",
   "ppt.delivery.coverage": "Die Sichtprüfung für Folien {{pages}} fehlt.",
   "ppt.delivery.finding": "Folie {{page}}: {{issue}}",
   "ppt.delivery.missing": "Für die gespeicherte Präsentation liegt kein bestätigtes Ergebnis der Sichtprüfung vor.",
