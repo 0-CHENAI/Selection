@@ -15,7 +15,7 @@
 4. 运行 `deck-cli.mjs check "<dataFolderPath>/deck.json" --wait-for-export`。`needs_revision` 是正常反馈：按文件、页码和元素 ID 一次改完再查，不要重复检查没改过的页。提醒（含连续同版式）不阻止导出；有 error 时文件不能标成就绪。不要为了通过而把字号降到风格下限以下。
 5. 路径从预检输出的 `pptx` 字段取得；若宿主未导出本次版本，不要用旧成品。需要截图时运行 `deck-cli.mjs screenshot "<pptx>" --out <dataFolderPath>/slides --pages <页数>`。
 6. 用 `officecli validate "<absolute-file.pptx>"` 校验这个 path，并用 `officecli view "<absolute-file.pptx>" text` 或 `officecli view "<absolute-file.pptx>" outline` 读回标题、数字、单位、备注和页序。
-7. 新稿用 `office_render` 看全部页；局部修订只看受影响页。整项任务最多 3 轮。先看 `<session_state>` 的 `imageInput`。`enabled` 时看 `office_render` 附上的图片，或用 Read / `call_llm` attachments。`unavailable` 或返回 `image_capability_mismatch` 时，写明 G4 未通过，不要改用 OCR 或名为 `OCR New Pages` 的步骤。预检通过不等于画面成立。
+7. 新稿用 `office_render` 看全部页；局部修订只看受影响页。整项任务最多 3 轮。先看 `<session_state>` 的 `imageInput`。`enabled` 时看 `office_render` 附上的图片，或用 Read / `call_llm` attachments。自己直接看 `office_render` 或 Read 截图后，在答复末尾附上结构化 G4 结果 `<ppt_g4>{"path":"<最终 PPTX 绝对路径>","coveredPages":[1,2,...],"verdict":"pass","findings":[]}</ppt_g4>`（有缺陷用 `"verdict":"fail"` 并填写 `findings`；宿主自动读取并隐藏，不会显示给用户；已用 `call_llm` `pptReview` 时无需重复写）。`unavailable` 或返回 `image_capability_mismatch` 时，写明 G4 未通过，不要改用 OCR 或名为 `OCR New Pages` 的步骤。预检通过不等于画面成立。
 
 Do not OCR or run a Swift/Vision/tesseract script in place of image input. For slide visual QA, report image_capability_mismatch and leave G4 blocked.
 8. 已有稿按 SKILL 的三分标签路由：文字/数据/保母版定点改为 `office_edit`，停止本流程并用 OfficeCLI；版式/叙事/重排为 `deck_revision`，复用现有工程和主题；明确整套换风格才是 `restyle`。

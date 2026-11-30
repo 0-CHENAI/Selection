@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { strFromU8 } from 'fflate'
 import { z } from 'zod'
 import { readOoxmlPackage } from './office-template/ooxml-package'
@@ -62,7 +63,13 @@ function safeNormalizedPath(path: string): string {
 }
 
 function resolveCandidatePath(rawPath: string, baseDirs: readonly string[] = []): string | undefined {
-  const trimmed = rawPath.trim()
+  let trimmed = rawPath.trim()
+  if (trimmed.startsWith('<') && trimmed.endsWith('>') && trimmed.length > 2) {
+    trimmed = trimmed.slice(1, -1).trim()
+  }
+  if (/^file:\/\//i.test(trimmed)) {
+    try { trimmed = fileURLToPath(trimmed) } catch { /* Fall back to raw path resolution. */ }
+  }
   if (!trimmed) return undefined
   const candidates = isAbsolute(trimmed)
     ? [trimmed]
@@ -445,6 +452,21 @@ export type DirectReviewDiagnostic =
   | ({ ok: true } & DirectReviewOutcome)
   | { ok: false; reason: string }
 
+export type DirectCoverageStatus = {
+  canonicalPath: string
+  pageCount: number
+  boundRevision: boolean
+  hasDelegatedReview: boolean
+  /** Pages with direct visual inspection on the exact current file bytes (office_render / Read). */
+  directPages: number[]
+  /** Unchanged pages cleanly verified earlier in this turn or a prior clean pass. */
+  carriedPages: number[]
+  /** Union of directPages + carriedPages, sorted ascending. */
+  verifiedPages: number[]
+  /** Remaining pages in 1..pageCount lacking verified visual inspection. */
+  missingPages: number[]
+}
+
 export class PptVisualTurn {
   private renders: PptVisualRender[] = []
   private inspected = new Map<string, string>()
@@ -452,6 +474,7 @@ export class PptVisualTurn {
   private inspectedSlideDigests = new Map<number, Set<string>>()
   private failedScreenshotDigests = new Map<number, Set<string>>()
   private failedSlideDigests = new Map<number, Set<string>>()
+  private failedPagesBySha = new Map<string, Set<number>>()
   private pending = new Map<string, { render: PptVisualRender; attachments: string[] }>()
   private delegated = new Set<string>()
   private fullyReviewed = new Set<string>()
@@ -480,7 +503,10 @@ export class PptVisualTurn {
   }
 
   private noteFailedPages(render: PptVisualRender, verdict: Verdict): void {
+    let shaPages = this.failedPagesBySha.get(render.sha256)
+    if (!shaPages) { shaPages = new Set(); this.failedPagesBySha.set(render.sha256, shaPages) }
     for (const finding of verdict.findings) {
+      shaPages.add(finding.page)
       const img = render.pages.find(item => item.page === finding.page)
       if (img) {
         let set = this.failedScreenshotDigests.get(finding.page)
@@ -508,6 +534,12 @@ export class PptVisualTurn {
     const fresh = poolRevisionForSha(this.renders, path, render.sha256)
     const capture = fresh ?? render
     if (verdict.findings.length > 0) this.noteFailedPages(capture, verdict)
+    const failedPages = new Set(verdict.findings.map(finding => finding.page))
+    for (const pageNum of verdict.coveredPages) {
+      if (failedPages.has(pageNum)) continue
+      const img = capture.pages.find(item => item.page === pageNum)
+      this.noteInspectedPage(pageNum, img?.sha256, capture.slideDigests?.[String(pageNum)])
+    }
     if (recordVisualVerdict(sessionDir, render, verdict, local, capture, carriedPages)) {
       this.fullyReviewed.add(path)
       if (verdict.verdict === 'pass' && verdict.findings.length === 0) {
@@ -645,6 +677,132 @@ export class PptVisualTurn {
     if (reviewRender([render], render.path, render.pages.map(image => image.page), attachments)) return { render, verdict }
   }
 
+  private isKnownFailedPage(
+    pageNum: number,
+    boundSha256: string,
+    img?: PptVisualRender['pages'][number],
+    slideDigest?: string,
+    priorReport?: Report,
+  ): boolean {
+    if (this.failedPagesBySha.get(boundSha256)?.has(pageNum)) return true
+    if (img && this.failedScreenshotDigests.get(pageNum)?.has(img.sha256)) return true
+    if (slideDigest && this.failedSlideDigests.get(pageNum)?.has(slideDigest)) return true
+    if (priorReport?.findings.some(finding => finding.page === pageNum)) {
+      const key = String(pageNum)
+      const priorShot = priorReport.screenshotDigests?.[key]
+      const priorSlide = priorReport.slideDigests?.[key]
+      const shotUnchanged = Boolean(img && priorShot && priorShot === img.sha256)
+      const slideUnchanged = Boolean(slideDigest && priorSlide && priorSlide === slideDigest)
+      const cannotProveChanged = (!priorShot || !img) && (!priorSlide || !slideDigest)
+      if (shotUnchanged || slideUnchanged || cannotProveChanged) return true
+    }
+    return false
+  }
+
+  private evaluateDirectPage(
+    pageNum: number,
+    boundLatest: PptVisualRender,
+    priorClean: Report | undefined,
+    options: { requireClean?: boolean; priorReport?: Report } = {},
+  ): { kind: 'direct'; image: PptVisualRender['pages'][number] } | { kind: 'carried' } | { kind: 'uninspected' } {
+    const key = String(pageNum)
+    const directImg = boundLatest.pages.find(image =>
+      image.page === pageNum
+      && this.inspected.get(safeNormalizedPath(image.path)) === image.sha256
+      && matchesScreenshot(image, image.path))
+    const freshImg = directImg ?? boundLatest.pages.find(image => image.page === pageNum && matchesScreenshot(image, image.path))
+    const freshSlideDigest = boundLatest.slideDigests?.[key]
+    if (options.requireClean && this.isKnownFailedPage(pageNum, boundLatest.sha256, freshImg, freshSlideDigest, options.priorReport)) {
+      return { kind: 'uninspected' }
+    }
+    if (directImg) return { kind: 'direct', image: directImg }
+    // Carry forward unchanged pages when the latest revision provides fresh
+    // verified proof (either a fresh identical PNG on disk or an identical
+    // rendered slide DOM digest from office_render) matching an already
+    // inspected clean page from earlier in this turn or a prior clean pass.
+    const inspectedSameShot = Boolean(
+      freshImg
+      && this.inspectedScreenshotDigests.get(pageNum)?.has(freshImg.sha256)
+      && !this.failedScreenshotDigests.get(pageNum)?.has(freshImg.sha256),
+    )
+    const inspectedSameSlide = Boolean(
+      freshSlideDigest
+      && this.inspectedSlideDigests.get(pageNum)?.has(freshSlideDigest)
+      && !this.failedSlideDigests.get(pageNum)?.has(freshSlideDigest),
+    )
+    const priorHasCleanPage = Boolean(priorClean && !priorClean.findings.some(finding => finding.page === pageNum))
+    const priorSameShot = Boolean(
+      priorHasCleanPage && freshImg && priorClean?.screenshotDigests?.[key] === freshImg.sha256,
+    )
+    const priorSameSlide = Boolean(
+      priorHasCleanPage && freshSlideDigest && priorClean?.slideDigests?.[key] === freshSlideDigest,
+    )
+    if (inspectedSameShot || priorSameShot) return { kind: 'direct', image: freshImg! }
+    if (inspectedSameSlide || priorSameSlide) return { kind: 'carried' }
+    return { kind: 'uninspected' }
+  }
+
+  private resolvePriorReports(canonical: string, pageCount: number, options: DirectReviewOptions): { priorRaw?: Report; priorClean?: Report } {
+    const priorRaw = options.sessionDir ? previousReport(reportFileForCanonical(options.sessionDir, canonical)) : undefined
+    const allowLocal = typeof options.allowLocalScope === 'function'
+      ? options.allowLocalScope(canonical)
+      : Boolean(options.allowLocalScope)
+    const priorClean = (allowLocal || this.fullyReviewed.has(canonical))
+      && priorRaw && priorRaw.coveredPages.length === pageCount && priorRaw.pageCount === pageCount
+      ? priorRaw
+      : undefined
+    return { priorRaw, priorClean }
+  }
+
+  /**
+   * Inspect how much verified direct visual coverage this turn already holds
+   * for the exact bytes currently saved at `path`, without mutating any verdicts.
+   */
+  directCoverageForFile(path: string, options: DirectReviewOptions = {}): DirectCoverageStatus | undefined {
+    const canonical = resolveCandidatePath(path, options.baseDirs)
+    if (!canonical) return undefined
+    try {
+      const bytes = readFileSync(canonical)
+      const actualSha = visualSha256(bytes)
+      const pageCount = presentationPageCount(bytes)
+      if (!pageCount) return undefined
+      const boundLatest = poolRevisionForSha(this.renders, canonical, actualSha)
+      if (!boundLatest) {
+        return {
+          canonicalPath: canonical,
+          pageCount,
+          boundRevision: false,
+          hasDelegatedReview: false,
+          directPages: [],
+          carriedPages: [],
+          verifiedPages: [],
+          missingPages: Array.from({ length: pageCount }, (_, i) => i + 1),
+        }
+      }
+      const { priorRaw, priorClean } = this.resolvePriorReports(canonical, pageCount, options)
+      const directPages: number[] = []
+      const carriedPages: number[] = []
+      const missingPages: number[] = []
+      for (let pageNum = 1; pageNum <= pageCount; pageNum++) {
+        const state = this.evaluateDirectPage(pageNum, boundLatest, priorClean, { requireClean: true, priorReport: priorRaw })
+        if (state.kind === 'direct') directPages.push(pageNum)
+        else if (state.kind === 'carried') carriedPages.push(pageNum)
+        else missingPages.push(pageNum)
+      }
+      const verifiedPages = [...new Set([...directPages, ...carriedPages])].sort((a, b) => a - b)
+      return {
+        canonicalPath: canonical,
+        pageCount,
+        boundRevision: true,
+        hasDelegatedReview: this.delegated.has(boundLatest.sha256),
+        directPages,
+        carriedPages,
+        verifiedPages,
+        missingPages,
+      }
+    } catch { return undefined }
+  }
+
   inspectDirectReview(text: string, options: DirectReviewOptions = {}): DirectReviewDiagnostic {
     const packet = parseJsonBlock(text) as { path?: string } | undefined
     const verdict = readVisualVerdict(text)
@@ -662,64 +820,47 @@ export class PptVisualTurn {
         return { ok: false, reason: hasOlder ? 'stale_render' : 'no_matching_render' }
       }
       if (this.delegated.has(boundLatest.sha256)) return { ok: false, reason: 'delegated_review_exists' }
-      const allowLocal = typeof options.allowLocalScope === 'function'
-        ? options.allowLocalScope(canonical)
-        : Boolean(options.allowLocalScope)
-      const prior = options.sessionDir && (allowLocal || this.fullyReviewed.has(canonical))
-        ? previousReport(reportFileForCanonical(options.sessionDir, canonical))
-        : undefined
-      const priorClean = prior && prior.coveredPages.length === pageCount && prior.pageCount === pageCount ? prior : undefined
+      const { priorRaw, priorClean } = this.resolvePriorReports(canonical, pageCount, options)
+      const isCleanPass = verdict.verdict === 'pass' && verdict.findings.length === 0
       const directPages: PptVisualRender['pages'][number][] = []
       const carriedPages: number[] = []
       const uninspected: number[] = []
       for (const pageNum of verdict.coveredPages) {
-        const key = String(pageNum)
-        const directImg = boundLatest.pages.find(image =>
-          image.page === pageNum
-          && this.inspected.get(safeNormalizedPath(image.path)) === image.sha256
-          && matchesScreenshot(image, image.path))
-        if (directImg) {
-          directPages.push(directImg)
-          continue
-        }
-        // Carry forward unchanged pages when the latest revision provides fresh
-        // verified proof (either a fresh identical PNG on disk or an identical
-        // rendered slide DOM digest from office_render) matching an already
-        // inspected clean page from earlier in this turn or a prior clean pass.
-        const freshImg = boundLatest.pages.find(image => image.page === pageNum && matchesScreenshot(image, image.path))
-        const freshSlideDigest = boundLatest.slideDigests?.[key]
-        const inspectedSameShot = Boolean(
-          freshImg
-          && this.inspectedScreenshotDigests.get(pageNum)?.has(freshImg.sha256)
-          && !this.failedScreenshotDigests.get(pageNum)?.has(freshImg.sha256),
-        )
-        const inspectedSameSlide = Boolean(
-          freshSlideDigest
-          && this.inspectedSlideDigests.get(pageNum)?.has(freshSlideDigest)
-          && !this.failedSlideDigests.get(pageNum)?.has(freshSlideDigest),
-        )
-        const priorHasCleanPage = Boolean(priorClean && !priorClean.findings.some(finding => finding.page === pageNum))
-        const priorSameShot = Boolean(
-          priorHasCleanPage && freshImg && priorClean?.screenshotDigests?.[key] === freshImg.sha256,
-        )
-        const priorSameSlide = Boolean(
-          priorHasCleanPage && freshSlideDigest && priorClean?.slideDigests?.[key] === freshSlideDigest,
-        )
-        if (inspectedSameShot || priorSameShot) {
-          directPages.push(freshImg!)
-          continue
-        }
-        if (inspectedSameSlide || priorSameSlide) {
-          carriedPages.push(pageNum)
-          continue
-        }
-        uninspected.push(pageNum)
+        const state = this.evaluateDirectPage(pageNum, boundLatest, priorClean, {
+          requireClean: isCleanPass,
+          priorReport: priorRaw,
+        })
+        if (state.kind === 'direct') directPages.push(state.image)
+        else if (state.kind === 'carried') carriedPages.push(pageNum)
+        else uninspected.push(pageNum)
       }
       if (uninspected.length > 0) return { ok: false, reason: `uninspected_pages:${uninspected.join(',')}` }
+      const effectiveCovered = new Set(verdict.coveredPages)
+      // When a passing direct review lists only the re-inspected changed pages
+      // (e.g. pages [8, 11, 12] after fixing defects from an earlier full pass),
+      // automatically carry forward remaining slides that have fresh verified
+      // clean proof (excluding any page with known unresolved defects).
+      if (isCleanPass) {
+        for (let pageNum = 1; pageNum <= pageCount; pageNum++) {
+          if (effectiveCovered.has(pageNum)) continue
+          const state = this.evaluateDirectPage(pageNum, boundLatest, priorClean, {
+            requireClean: true,
+            priorReport: priorRaw,
+          })
+          if (state.kind === 'direct') {
+            directPages.push(state.image)
+            effectiveCovered.add(pageNum)
+          } else if (state.kind === 'carried') {
+            carriedPages.push(pageNum)
+            effectiveCovered.add(pageNum)
+          }
+        }
+      }
+      const coveredPages = [...effectiveCovered].sort((a, b) => a - b)
       return {
         ok: true,
         render: { ...boundLatest, pages: directPages },
-        verdict,
+        verdict: { ...verdict, coveredPages },
         ...(carriedPages.length ? { carriedPages } : {}),
       }
     } catch { return { ok: false, reason: 'read_error' } }
@@ -729,4 +870,73 @@ export class PptVisualTurn {
     const outcome = this.inspectDirectReview(text, options)
     return outcome.ok ? { render: outcome.render, verdict: outcome.verdict, carriedPages: outcome.carriedPages } : undefined
   }
+}
+
+const PPT_G4_OPEN_TAG = '<ppt_g4>'
+const PPT_G4_CLOSE_TAG = '</ppt_g4>'
+
+/**
+ * Incrementally strips `<ppt_g4>...</ppt_g4>` blocks from streamed `text_delta`
+ * chunks before forwarding to the renderer, so hidden G4 JSON packets never
+ * flash in the live stream or leave orphaned streaming bubbles on tag-only turns.
+ */
+export class PptG4StreamFilter {
+  private insideTag = false
+  private pending = ''
+  private emittedVisible = false
+
+  push(chunk: string): string {
+    if (!chunk) return ''
+    let out = ''
+    let data = this.pending + chunk
+    this.pending = ''
+
+    while (data.length > 0) {
+      if (this.insideTag) {
+        const closeIdx = data.indexOf(PPT_G4_CLOSE_TAG)
+        if (closeIdx !== -1) {
+          data = data.slice(closeIdx + PPT_G4_CLOSE_TAG.length)
+          this.insideTag = false
+          continue
+        }
+        // Keep only the longest suffix that could start `</ppt_g4>`.
+        this.pending = trailingPrefix(data, PPT_G4_CLOSE_TAG)
+        break
+      }
+
+      const openIdx = data.indexOf(PPT_G4_OPEN_TAG)
+      if (openIdx !== -1) {
+        if (openIdx > 0) {
+          out += data.slice(0, openIdx)
+          this.emittedVisible = true
+        }
+        data = data.slice(openIdx + PPT_G4_OPEN_TAG.length)
+        this.insideTag = true
+        continue
+      }
+
+      const partial = trailingPrefix(data, PPT_G4_OPEN_TAG)
+      const safeLen = data.length - partial.length
+      if (safeLen > 0) {
+        out += data.slice(0, safeLen)
+        this.emittedVisible = true
+      }
+      this.pending = partial
+      break
+    }
+
+    return out
+  }
+
+  hasEmittedVisible(): boolean {
+    return this.emittedVisible
+  }
+}
+
+function trailingPrefix(text: string, needle: string): string {
+  const maxCheck = Math.min(text.length, needle.length - 1)
+  for (let len = maxCheck; len > 0; len--) {
+    if (text.endsWith(needle.slice(0, len))) return text.slice(text.length - len)
+  }
+  return ''
 }

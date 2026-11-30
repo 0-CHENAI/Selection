@@ -44,6 +44,52 @@ describe('office_render', () => {
     expect((await handleOfficeRender(ctx({ officeRender }), { path: '/work/a.docx', zoom: 3 })).isError).toBe(true);
   });
 
+  it('strips stray UI metadata keys (intent / _intent / displayName / _displayName) before strict validation', async () => {
+    let received: unknown;
+    const result = await handleOfficeRender(ctx({
+      supportsImages: true,
+      officeRender: async request => { received = request; return outcome; },
+    }), { path: '/work/report.docx', pages: '1', intent: 'Check page 1', _intent: 'Check', displayName: 'Render', _displayName: 'Render' });
+    expect(result.isError).toBe(false);
+    expect(received).toEqual({ path: '/work/report.docx', pages: '1' });
+  });
+
+  it('includes explicit <ppt_g4> verdict instructions only for PPTX renders when the model can see images', async () => {
+    const pptOutcome: OfficeRenderOutcome = {
+      file: '/work/deck.pptx',
+      kind: 'pptx',
+      renderer: 'officecli-html-electron-capturePage',
+      pageCount: 12,
+      images: [
+        { label: '8', path: '/s/office-render/deck-8.png', width: 2097, height: 1179, data: 'AAA=' },
+        { label: '11', path: '/s/office-render/deck-11.png', width: 2097, height: 1179, data: 'BBB=' },
+      ],
+      missingFonts: [],
+    };
+    const pptResult = await handleOfficeRender(ctx({
+      supportsImages: true,
+      officeRender: async () => pptOutcome,
+    }), { path: '/work/deck.pptx', pages: '8,11' });
+    expect(pptResult.isError).toBe(false);
+    expect(pptResult.content[0].text).toContain('<ppt_g4>');
+    expect(pptResult.content[0].text).toContain('/work/deck.pptx');
+    expect(pptResult.content[0].text).toContain('"coveredPages":[8,11]');
+    expect(pptResult.content[0].text).toContain('total 12 slides');
+
+    const docxResult = await handleOfficeRender(ctx({
+      supportsImages: true,
+      officeRender: async () => outcome,
+    }), { path: '/work/report.docx', pages: '1,last' });
+    expect(docxResult.content[0].text).not.toContain('<ppt_g4>');
+
+    const textOnlyPpt = await handleOfficeRender(ctx({
+      supportsImages: false,
+      officeRender: async () => pptOutcome,
+    }), { path: '/work/deck.pptx', pages: '8,11' });
+    expect(textOnlyPpt.isError).toBe(true);
+    expect(textOnlyPpt.content[0].text).not.toContain('<ppt_g4>');
+  });
+
   it('returns one text envelope followed by labelled native image blocks', async () => {
     let received: unknown;
     const result = await handleOfficeRender(ctx({

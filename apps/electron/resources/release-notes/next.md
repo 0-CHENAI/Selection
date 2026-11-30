@@ -8,7 +8,7 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 - **模型读图按目录能力发送** — 发送图片时使用 Pi 目录里该模型是否接受 `image`，而不是只靠名字猜测。Kimi K3.1 Pro（Kimi Code / Moonshot）会带上原图像素；目录标明纯文本的模型不再把图悄悄丢掉后让模型瞎编，而是提示当前模型不能看图，并保留会话附件。自定义网关别名即使与内置目录同名也不会被目录能力覆盖；未知模型仍会尝试发送，显式关闭的模型仍会拒绝发送。
 
-- **PPT 交付核对视觉验收结果** — 仅最终保存版本的视觉验收通过后才标记就绪；结果缺失、文件又被修改或还有版式问题时，直接说明卡在哪一步及受影响页，不自动加开一轮检查。
+- **PPT 交付核对视觉验收结果** — 仅最终保存版本的视觉验收通过后才标记就绪；从未看图、截图失效、不可读图或仍有未解决版式问题时，直接说明卡在哪一步及受影响页，不自动加开检查。若本轮已通过 `office_render` / Read 对当前保存版本完成直看，但仅因漏写或写错结构化 `<ppt_g4>` 标签（或仅缺部分页）被拦截，宿主会触发有界 1 次同轮恢复以补齐验收，并保留完整答复与成果卡片。
 
 - **PPT 预检直接返回成品路径** — 保存后可在同一次预检中拿到本次导出的文件，不用反复查找；生成文件不再声明不存在的幻灯片母版。Office 校验与验收要求不变。
 
@@ -165,6 +165,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 - **Unified work-chain header** — Thinking and numbered steps share one title row and enter or leave on the same height curve as the processing indicator. The collapsed title no longer appends an error count, and the chevron stays in document flow so the rounded chrome does not clip it. Fixes #405.
 
 ## Bug Fixes
+
+- **PPT 视觉验收同轮恢复与 `_displayName` 工具误调自愈** — 在 `office_render` 提示、`<session_state>` 与 PPT 技能入口中显式透出 `<ppt_g4>` 验收标签格式，实时流式阶段过滤该隐藏标签避免外泄，并在中间消息或有界 1 次同轮恢复中自动消费与承接未改清洁页（已知缺陷页严格排除）；`office_render` 同步兼容 `intent` 等 UI 元数据字段。同时修复部分模型/网关反复误将 `_displayName` 当成工具名调用的问题，按 `(端点, 模型)` 运行时自愈并补全 SSE 延迟函数名分片处理。（#852）
 
 - **旧版 Word 和长篇资料读取更稳定** — 直接读取 Word 97–2003 文档的正文，续读复用同一文件版本的提取结果。长篇 DOCX 可按段落定位原文，正文索引只解压所需内容。Windows 命令显示已用时间和执行时限，旧版 Word 提取超时后结束子进程并返回明确错误。（`ede3f8b97`）
 

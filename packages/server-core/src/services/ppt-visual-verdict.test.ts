@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
 import {
+  PptG4StreamFilter,
   PptVisualTurn,
   carryUnchangedVisualVerdict,
   hasCleanSlideDigestBaseline,
@@ -377,5 +378,217 @@ describe('G4 outcome bound to the final PowerPoint', () => {
     ])
     recordVisualVerdict(root, render, readVisualVerdict(JSON.stringify(pass))!)
     expect(readPendingPptVisualBlocks(root)).toEqual([])
+  })
+
+  it('auto-carries unchanged cleanly-inspected pages when a passing <ppt_g4> only lists re-inspected changed pages', () => {
+    const d1 = visualSha256(strToU8('slide-1-unchanged'))
+    const d2v1 = visualSha256(strToU8('slide-2-v1'))
+    const d2v2 = visualSha256(strToU8('slide-2-v2'))
+    const final1 = join(root, 'final.pptx')
+    const final2 = join(root, 'final2.pptx')
+    const desktop = join(root, 'desktop-final.pptx')
+    const bytes1 = visualTestPptx('<slide>v1</slide>')
+    const bytes2 = visualTestPptx('<slide>v2</slide>')
+    writeFileSync(final1, bytes1)
+    writeFileSync(final2, bytes2)
+    writeFileSync(desktop, bytes2)
+    const rev2Img2 = join(root, 'final2-slide-2.png')
+    const rev2Img2Bytes = strToU8('final2 screenshot 2')
+    writeFileSync(rev2Img2, rev2Img2Bytes)
+
+    const visual = new PptVisualTurn()
+    // Round 1: full inspection on final.pptx (pages 1 & 2)
+    visual.addRender({
+      path: final1,
+      sha256: visualSha256(bytes1),
+      pages: render.pages,
+      slideDigests: { '1': d1, '2': d2v1 },
+    }, true)
+    // Round 2: only re-render changed page 2 on final2.pptx (page 1 digest unchanged)
+    visual.addRender({
+      path: final2,
+      sha256: visualSha256(bytes2),
+      pages: [{ page: 2, path: rev2Img2, sha256: visualSha256(rev2Img2Bytes) }],
+      slideDigests: { '1': d1, '2': d2v2 },
+    }, true)
+
+    // directCoverageForFile sees full verified coverage on the Desktop copy (byte-identical to final2.pptx)
+    const coverage = visual.directCoverageForFile(desktop, { sessionDir: root })
+    expect(coverage).toMatchObject({
+      boundRevision: true,
+      hasDelegatedReview: false,
+      directPages: [2],
+      carriedPages: [1],
+      verifiedPages: [1, 2],
+      missingPages: [],
+    })
+
+    // Model emits <ppt_g4> listing only the re-inspected page [2] (plus angle-bracket path) -> auto-carries clean unchanged page 1
+    const outcome = visual.inspectDirectReview(JSON.stringify({
+      path: `<${desktop}>`,
+      coveredPages: [2],
+      verdict: 'pass',
+      findings: [],
+    }), { sessionDir: root })
+    expect(outcome.ok).toBe(true)
+    if (!outcome.ok) throw new Error(outcome.reason)
+    expect(outcome.verdict.coveredPages).toEqual([1, 2])
+    expect(outcome.carriedPages).toEqual([1])
+    visual.recordVerdict(root, outcome.render, outcome.verdict, false, outcome.carriedPages)
+    expect(pptVisualBlock(root, desktop)).toBeUndefined()
+  })
+
+  it('never auto-carries an omitted page whose slide digest changed without re-inspection', () => {
+    const d1v1 = visualSha256(strToU8('slide-1-v1'))
+    const d1v2 = visualSha256(strToU8('slide-1-modified'))
+    const d2v1 = visualSha256(strToU8('slide-2-v1'))
+    const d2v2 = visualSha256(strToU8('slide-2-v2'))
+    const bytes2 = visualTestPptx('<slide>v2</slide>')
+    const final2 = join(root, 'final2-drift.pptx')
+    writeFileSync(final2, bytes2)
+    const rev2Img2 = join(root, 'final2-drift-2.png')
+    const rev2Img2Bytes = strToU8('final2 drift screenshot 2')
+    writeFileSync(rev2Img2, rev2Img2Bytes)
+
+    const visual = new PptVisualTurn()
+    visual.addRender({ ...render, slideDigests: { '1': d1v1, '2': d2v1 } }, true)
+    visual.addRender({
+      path: final2,
+      sha256: visualSha256(bytes2),
+      pages: [{ page: 2, path: rev2Img2, sha256: visualSha256(rev2Img2Bytes) }],
+      slideDigests: { '1': d1v2, '2': d2v2 },
+    }, true)
+
+    const coverage = visual.directCoverageForFile(final2, { sessionDir: root })
+    expect(coverage?.missingPages).toEqual([1])
+
+    const outcome = visual.inspectDirectReview(JSON.stringify({
+      path: final2,
+      coveredPages: [2],
+      verdict: 'pass',
+      findings: [],
+    }), { sessionDir: root })
+    expect(outcome.ok).toBe(true)
+    if (!outcome.ok) throw new Error(outcome.reason)
+    expect(outcome.verdict.coveredPages).toEqual([2])
+    visual.recordVerdict(root, outcome.render, outcome.verdict, false, outcome.carriedPages)
+    expect(pptVisualBlock(root, final2)).toEqual({ reason: 'coverage', pages: [1] })
+  })
+
+  it('never auto-carries or passes a known-failed slide on a byte-identical copy', () => {
+    const working = join(root, 'working-failed.pptx')
+    const desktop = join(root, 'desktop-copied-failed.pptx')
+    const bytes = readFileSync(path)
+    writeFileSync(working, bytes)
+
+    const visual = new PptVisualTurn()
+    const workingRender: PptVisualRender = {
+      path: working,
+      sha256: visualSha256(bytes),
+      pages: render.pages,
+      slideDigests: { '1': visualSha256(strToU8('s1')), '2': visualSha256(strToU8('s2-defect')) },
+    }
+    visual.addRender(workingRender, true)
+    // Record a failed direct review for slide 2 on the working deck
+    const failedOutcome = visual.inspectDirectReview(JSON.stringify({
+      path: working,
+      coveredPages: [1, 2],
+      verdict: 'fail',
+      findings: [{ page: 2, issue: 'Text overlaps chart.' }],
+    }), { sessionDir: root })
+    expect(failedOutcome.ok).toBe(true)
+    if (!failedOutcome.ok) throw new Error(failedOutcome.reason)
+    visual.recordVerdict(root, failedOutcome.render, failedOutcome.verdict, false, failedOutcome.carriedPages)
+
+    // Copy unchanged bytes to Desktop and delete the working file
+    writeFileSync(desktop, bytes)
+    rmSync(working)
+
+    // directCoverageForFile must mark slide 2 as missing (not clean)
+    expect(visual.directCoverageForFile(desktop, { sessionDir: root })?.missingPages).toEqual([2])
+
+    // A scoped passing packet listing only slide 1 must NOT auto-carry defective slide 2
+    const scopedPass = visual.inspectDirectReview(JSON.stringify({
+      path: desktop,
+      coveredPages: [1],
+      verdict: 'pass',
+      findings: [],
+    }), { sessionDir: root })
+    expect(scopedPass.ok).toBe(true)
+    if (!scopedPass.ok) throw new Error(scopedPass.reason)
+    expect(scopedPass.verdict.coveredPages).toEqual([1])
+    visual.recordVerdict(root, scopedPass.render, scopedPass.verdict, false, scopedPass.carriedPages)
+    expect(pptVisualBlock(root, desktop)).toEqual({ reason: 'coverage', pages: [2] })
+
+    // Even an explicit passing packet claiming [1, 2] on the unchanged defective bytes must be rejected
+    expect(visual.inspectDirectReview(JSON.stringify({
+      path: desktop,
+      coveredPages: [1, 2],
+      verdict: 'pass',
+      findings: [],
+    }), { sessionDir: root })).toEqual({ ok: false, reason: 'uninspected_pages:2' })
+  })
+
+  it('never auto-carries a failed slide on a newer revision even if its screenshot path and hash were reused', () => {
+    const visual = new PptVisualTurn()
+    visual.addRender(render, true)
+    // Full direct review reports a defect on slide 1
+    const failed = visual.inspectDirectReview(JSON.stringify({
+      path,
+      coveredPages: [1, 2],
+      verdict: 'fail',
+      findings: [{ page: 1, issue: 'Title clipped.' }],
+    }), { sessionDir: root })
+    expect(failed.ok).toBe(true)
+    if (!failed.ok) throw new Error(failed.reason)
+    visual.recordVerdict(root, failed.render, failed.verdict, false, failed.carriedPages)
+
+    // Edit only slide 2; new revision reuses slide 1's unchanged screenshot path & hash
+    writeFileSync(path, visualTestPptx('<slide>slide-2-edited</slide>'))
+    const rev2Img2 = join(root, 'slide-2-edited.png')
+    const rev2Bytes2 = strToU8('edited screenshot 2')
+    writeFileSync(rev2Img2, rev2Bytes2)
+    visual.addRender({
+      path,
+      sha256: visualSha256(readFileSync(path)),
+      pages: [render.pages[0]!, { page: 2, path: rev2Img2, sha256: visualSha256(rev2Bytes2) }],
+    }, true)
+
+    // Passing packet listing only slide 2 must NOT auto-carry defective slide 1
+    const passSlide2 = visual.inspectDirectReview(JSON.stringify({
+      path,
+      coveredPages: [2],
+      verdict: 'pass',
+      findings: [],
+    }), { sessionDir: root })
+    expect(passSlide2.ok).toBe(true)
+    if (!passSlide2.ok) throw new Error(passSlide2.reason)
+    expect(passSlide2.verdict.coveredPages).toEqual([2])
+    visual.recordVerdict(root, passSlide2.render, passSlide2.verdict, false, passSlide2.carriedPages)
+    expect(pptVisualBlock(root, path)).toEqual({ reason: 'coverage', pages: [1] })
+  })
+
+  it('filters <ppt_g4> blocks incrementally across arbitrary stream chunk boundaries without merging normal whitespace frames', () => {
+    const streamOneByOne = (input: string) => {
+      const filter = new PptG4StreamFilter()
+      let out = ''
+      for (const ch of input) out += filter.push(ch)
+      return { out, emitted: filter.hasEmittedVisible() }
+    }
+
+    // Pure tag-only message emits nothing at all
+    expect(streamOneByOne('<ppt_g4>{"path":"/a.pptx","coveredPages":[1],"verdict":"pass","findings":[]}</ppt_g4>')).toEqual({
+      out: '',
+      emitted: false,
+    })
+    // Leading whitespace chunks stay 1:1 with server frames (never merged into the next delta)
+    const frameFilter = new PptG4StreamFilter()
+    expect(frameFilter.push('\n\n')).toBe('\n\n')
+    expect(frameFilter.push('The demo record')).toBe('The demo record')
+    // Normal angle-bracket links and HTML survive intact while <ppt_g4> is stripped
+    expect(streamOneByOne('完成：[汇报.pptx](<C:/a.pptx>) 与 <p>ok</p>\n<ppt_g4>{"a":"</ppt_g4"}</ppt_g4> 结束')).toEqual({
+      out: '完成：[汇报.pptx](<C:/a.pptx>) 与 <p>ok</p>\n 结束',
+      emitted: true,
+    })
   })
 })

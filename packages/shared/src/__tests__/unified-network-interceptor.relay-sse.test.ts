@@ -281,4 +281,29 @@ describe('unified-network-interceptor relay SSE quirks (#613)', () => {
     expect(JSON.parse(reassembled[1]!.function.arguments)).toEqual({ path: '/b' });
     expect(JSON.parse(reassembled[2]!.function.arguments)).toEqual({ pattern: 'foo' });
   });
+
+  it('upgrades deferred function name on id-less delta and preserves finish_reason on same chunk', async () => {
+    const observedModels: string[] = [];
+    const observedToolNames: string[] = [];
+    const sse = [
+      'data: {"model":"deepseek-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_deferred","type":"function","function":{"name":"","arguments":""}}]}}]}\n\n',
+      'data: {"model":"deepseek-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"bash","arguments":"{\\"command\\":\\"echo ok\\",\\"_displayName\\":\\"Echo\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+      'data: [DONE]\n\n',
+    ];
+
+    const out = await runThroughProcessor(createOpenAiSseStrippingStream({
+      onResponseModel: m => observedModels.push(m),
+      onToolCallName: n => observedToolNames.push(n),
+    }), sse);
+    const reassembled = reassembleToolCalls(out);
+
+    expect(reassembled).toHaveLength(1);
+    expect(reassembled[0]?.id).toBe('call_deferred');
+    expect(reassembled[0]?.function.name).toBe('bash');
+    expect(JSON.parse(reassembled[0]!.function.arguments)).toEqual({ command: 'echo ok' });
+    expect(out).toContain('"finish_reason":"tool_calls"');
+    expect(observedModels).toContain('deepseek-flash');
+    expect(observedToolNames).toEqual(['bash']);
+    expect(toolMetadataStore.get('call_deferred', sessionDir)?.displayName).toBe('Echo');
+  });
 });
