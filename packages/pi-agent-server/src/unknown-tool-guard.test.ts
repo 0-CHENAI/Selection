@@ -30,3 +30,10 @@ it('leaves valid tool errors and newly registered tools alone', () => {
 it('also bounds a loop that keeps inventing different tool names', () => {
   expect(unknownToolRecovery({...base,messages:Array.from({length:6},(_,i)=>failure(`invented_${i}`))}).stop).toContain('已停止');
 });
+it('clarifies that injected UI metadata fields like _displayName are not callable tools', () => {
+  const displayNamePrompt = getCurrentSystemPrompt(unknownToolRecovery({ ...base, messages: [failure('_displayName')] }).context.messages);
+  expect(displayNamePrompt).toContain('UI metadata argument field, NOT a callable tool name');
+  expect(displayNamePrompt).toContain('Currently registered tools: read');
+  const intentPrompt = getCurrentSystemPrompt(unknownToolRecovery({ ...base, messages: [failure('_intent')] }).context.messages);
+  expect(intentPrompt).toContain('UI metadata argument field, NOT a callable tool name');
+});
