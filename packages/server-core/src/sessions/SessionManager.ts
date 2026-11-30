@@ -10382,20 +10382,29 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
           `  Do NOT re-render the slides. Reply with your complete user-facing summary (or just the tag if nothing changed) and append: <ppt_g4>${sample}</ppt_g4> (or use "verdict":"fail" with slide-numbered "findings" if any visual defect remains).`,
         ].join('\n')
       }
-      if (coverage?.boundRevision && coverage.missingPages.length > 0 && allPages) {
-        const sample = JSON.stringify({ path, coveredPages: allPages, verdict: 'pass', findings: [] })
-        return [
-          `- ${path}: Direct visual inspection is verified for slides [${coverage.verifiedPages.join(', ')}], but slides [${coverage.missingPages.join(', ')}] still need office_render inspection on this exact saved file.`,
-          `  Call office_render in batches of up to 6 on the remaining slides, inspect the images and then include <ppt_g4>${sample}</ppt_g4> (or "verdict":"fail" with "findings") in your final reply.`,
-        ].join('\n')
-      }
       const detail = rejectedReasons.length ? ` (rejected: ${rejectedReasons.join(', ')})` : ''
-      const reason = result.reason === 'stale'
+      const reason = coverage?.missingPages.length
+        ? `slides [${coverage.missingPages.join(', ')}] still need visual inspection on this exact saved file`
+        : result.reason === 'stale'
         ? 'saved file changed after the last visual render'
         : result.reason === 'coverage'
           ? `missing coverage for slides ${(result.pages ?? []).join(', ')}`
           : 'missing verified visual review on this exact saved file'
-      return `- ${path}: ${reason}${detail}. Run office_render on the exact saved .pptx path above, inspect the slides, and include <ppt_g4>{"path":${JSON.stringify(path)},"coveredPages":[...],"verdict":"pass"|"fail","findings":[...]}</ppt_g4> in your final reply.`
+      const steps = [`- ${path}: ${reason}${detail}.`]
+      const screenshots = coverage?.readableScreenshots ?? []
+      if (screenshots.length) {
+        steps.push(`  Use Read on each of these existing screenshots and inspect its returned image: ${JSON.stringify(screenshots)}.`)
+      }
+      const readablePages = new Set(screenshots.map(image => image.page))
+      const toRender = coverage?.missingPages.filter(page => !readablePages.has(page))
+      if (!toRender || toRender.length) {
+        const scope = toRender ? `slides [${toRender.join(', ')}]` : 'all required slides'
+        steps.push(getOfficePageCaptureHost()
+          ? `  Use office_render on the saved file for ${scope}, up to 6 pages per call, and inspect the returned images.`
+          : `  For ${scope}, use deck-cli.mjs screenshot <saved.pptx> --out <session-scratch-dir> --pages ${coverage?.pageCount ?? '<slide-count>'}${toRender ? ' --only-pages ' + toRender.join(',') : ''}, then use Read on each requested PNG and inspect its returned image.`)
+      }
+      steps.push(`  Append <ppt_g4>{"path":${JSON.stringify(path)},"coveredPages":${allPages ? JSON.stringify(allPages) : '[...]'},"verdict":"pass","findings":[]}</ppt_g4> after inspection, or use "verdict":"fail" with slide-numbered findings for any remaining defects.`)
+      return steps.join('\n')
     })
     return [
       '<ppt_g4_delivery_check>',
@@ -10464,7 +10473,8 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
         }
       }
       if (result) {
-        const explainMissing = result.reason === 'missing' && (directReviewRejection || options.extraTargets?.includes(path))
+        const explainMissing = (result.reason === 'missing' || result.reason === 'stale')
+          && (directReviewRejection || options.extraTargets?.includes(path))
         const coverage = (options.allowInTurnRetry || explainMissing)
           ? visual?.directCoverageForFile(path, { sessionDir: dir, baseDirs, allowLocalScope: allowLocalForPath }) : undefined
         if (explainMissing && coverage?.boundRevision && coverage.missingPages.length) {
@@ -15149,9 +15159,12 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
                 assistantMessage.phase = 'intermediate'
                 assistantMessage.content = i18n.isInitialized ? String(i18n.t('ppt.delivery.checking')) : 'Checking visual review of the saved PowerPoint.'
               } else {
+                const original = streamingPpt?.pending
+                const restoreDraft = original && hasRenderableAssistantText(original.draft)
+                  && !ppt.blocked.length && original.targets.every(target => ppt.resolved.includes(target))
                 if (streamingPpt) streamingPpt.pending = undefined
-                assistantMessage.content = ppt.content
-                assistantMessage.artifactVersions = await this.captureChangedArtifacts(managed, owner.id, undefined, ppt.content, ppt.blocked, changedArtifacts, ppt.resolved)
+                assistantMessage.content = restoreDraft ? original.draft : ppt.content
+                assistantMessage.artifactVersions = await this.captureChangedArtifacts(managed, owner.id, undefined, assistantMessage.content, ppt.blocked, changedArtifacts, ppt.resolved)
               }
             } catch (error) {
               sessionLog.warn('Artifact version recording failed for streamed answer', { sessionId, messageId: assistantMessage.id, error })
