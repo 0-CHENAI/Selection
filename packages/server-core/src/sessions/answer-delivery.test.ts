@@ -1013,21 +1013,32 @@ describe('explicit answer delivery lifecycle (#330)', () => {
       const visual = (manager as any).pptVisualTurns.get(managed)
       visual.addRender({ path, sha256: visualSha256(pptx), pages }, true)
       const packet = JSON.stringify({ path, coveredPages, verdict: 'pass', findings: [] })
-      const tagOnly = `  \n<ppt_g4>${packet}</ppt_g4>\n`
-      // Stream the tag-only intermediate message in split chunks via text_delta
-      for (const chunk of [tagOnly.slice(0, 6), tagOnly.slice(6, 20), tagOnly.slice(20)]) {
+      const tagOnly = `<ppt_g4>${packet}</ppt_g4>`
+      // Stream a pure tag-only intermediate message in split chunks via text_delta
+      for (const chunk of [tagOnly.slice(0, 4), tagOnly.slice(4, 18), tagOnly.slice(18)]) {
         yield { type: 'text_delta', text: chunk, phase: 'intermediate', presentationProtocol: 'native', turnId: 'tag-only-turn' }
       }
       ;(manager as any).flushDelta(managed.id, managed.workspace.id)
       yield { type: 'text_complete', text: tagOnly, isIntermediate: true, phase: 'intermediate', presentationProtocol: 'native', turnId: 'tag-only-turn' }
+      // Also stream a whitespace-prefixed tag-only intermediate message: leading whitespace closes cleanly with empty text_complete and zero tag leak
+      const wsTagOnly = `  \n<ppt_g4>${packet}</ppt_g4>`
+      for (const chunk of ['  \n', '<ppt_', `g4>${packet}</ppt_g4>`]) {
+        yield { type: 'text_delta', text: chunk, phase: 'intermediate', presentationProtocol: 'native', turnId: 'ws-tag-turn' }
+      }
+      ;(manager as any).flushDelta(managed.id, managed.workspace.id)
+      yield { type: 'text_complete', text: wsTagOnly, isIntermediate: true, phase: 'intermediate', presentationProtocol: 'native', turnId: 'ws-tag-turn' }
       yield { type: 'text_complete', text: `已交付：[演示稿.pptx](<${path}>)`, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: 'tag-final', sdkMessageId: 'tag-final-sdk' }
       yield { type: 'complete' }
     })
 
     await manager.sendMessage(managed.id, 'Build a PowerPoint.')
     expect(prompts).toHaveLength(1)
-    // No text_delta or text_complete event was emitted for the tag-only intermediate turn
+    // Pure tag-only intermediate turn emits zero events to the renderer
     expect(events.filter(e => e.turnId === 'tag-only-turn')).toEqual([])
+    // Whitespace-prefixed tag-only turn finalizes with empty text_complete and zero <ppt_g4> leak
+    expect(events.filter(e => e.turnId === 'ws-tag-turn' && e.type === 'text_complete')).toEqual([
+      expect.objectContaining({ type: 'text_complete', text: '', isIntermediate: true, turnId: 'ws-tag-turn' }),
+    ])
     expect(events.some(e => (e.type === 'text_delta' && String(e.delta ?? '').includes('ppt_g4'))
       || (e.type === 'text_complete' && String(e.text ?? '').includes('ppt_g4')))).toBe(false)
     const final = managed.messages.findLast(m => m.answerCommitted)!

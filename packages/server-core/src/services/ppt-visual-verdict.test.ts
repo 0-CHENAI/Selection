@@ -568,7 +568,7 @@ describe('G4 outcome bound to the final PowerPoint', () => {
     expect(pptVisualBlock(root, path)).toEqual({ reason: 'coverage', pages: [1] })
   })
 
-  it('filters <ppt_g4> blocks incrementally across arbitrary stream chunk boundaries without hiding normal angle brackets', () => {
+  it('filters <ppt_g4> blocks incrementally across arbitrary stream chunk boundaries without merging normal whitespace frames', () => {
     const streamOneByOne = (input: string) => {
       const filter = new PptG4StreamFilter()
       let out = ''
@@ -576,11 +576,15 @@ describe('G4 outcome bound to the final PowerPoint', () => {
       return { out, emitted: filter.hasEmittedVisible() }
     }
 
-    // Tag-only message with surrounding whitespace emits nothing at all
-    expect(streamOneByOne('  \n<ppt_g4>{"path":"/a.pptx","coveredPages":[1],"verdict":"pass","findings":[]}</ppt_g4>\n ')).toEqual({
+    // Pure tag-only message emits nothing at all
+    expect(streamOneByOne('<ppt_g4>{"path":"/a.pptx","coveredPages":[1],"verdict":"pass","findings":[]}</ppt_g4>')).toEqual({
       out: '',
       emitted: false,
     })
+    // Leading whitespace chunks stay 1:1 with server frames (never merged into the next delta)
+    const frameFilter = new PptG4StreamFilter()
+    expect(frameFilter.push('\n\n')).toBe('\n\n')
+    expect(frameFilter.push('The demo record')).toBe('The demo record')
     // Normal angle-bracket links and HTML survive intact while <ppt_g4> is stripped
     expect(streamOneByOne('完成：[汇报.pptx](<C:/a.pptx>) 与 <p>ok</p>\n<ppt_g4>{"a":"</ppt_g4"}</ppt_g4> 结束')).toEqual({
       out: '完成：[汇报.pptx](<C:/a.pptx>) 与 <p>ok</p>\n 结束',

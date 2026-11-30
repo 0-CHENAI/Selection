@@ -883,7 +883,6 @@ const PPT_G4_CLOSE_TAG = '</ppt_g4>'
 export class PptG4StreamFilter {
   private insideTag = false
   private pending = ''
-  private leadingWs = ''
   private emittedVisible = false
 
   push(chunk: string): string {
@@ -907,7 +906,10 @@ export class PptG4StreamFilter {
 
       const openIdx = data.indexOf(PPT_G4_OPEN_TAG)
       if (openIdx !== -1) {
-        if (openIdx > 0) out += this.emitVisible(data.slice(0, openIdx))
+        if (openIdx > 0) {
+          out += data.slice(0, openIdx)
+          this.emittedVisible = true
+        }
         data = data.slice(openIdx + PPT_G4_OPEN_TAG.length)
         this.insideTag = true
         continue
@@ -915,7 +917,10 @@ export class PptG4StreamFilter {
 
       const partial = trailingPrefix(data, PPT_G4_OPEN_TAG)
       const safeLen = data.length - partial.length
-      if (safeLen > 0) out += this.emitVisible(data.slice(0, safeLen))
+      if (safeLen > 0) {
+        out += data.slice(0, safeLen)
+        this.emittedVisible = true
+      }
       this.pending = partial
       break
     }
@@ -925,18 +930,6 @@ export class PptG4StreamFilter {
 
   hasEmittedVisible(): boolean {
     return this.emittedVisible
-  }
-
-  private emitVisible(text: string): string {
-    if (this.emittedVisible) return text
-    if (!/\S/.test(text)) {
-      this.leadingWs += text
-      return ''
-    }
-    this.emittedVisible = true
-    const combined = this.leadingWs + text
-    this.leadingWs = ''
-    return combined
   }
 }
 
