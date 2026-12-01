@@ -818,6 +818,12 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
   ])
 
   const pendingCreatedSessionRef = React.useRef<Session | null>(null)
+  const [firstQuestionSessionId, setFirstQuestionSessionId] = React.useState<string | null>(null)
+  const anchorFirstQuestion = !!session && session.id === firstQuestionSessionId && messageLoadState.messagesReady
+    && session.messages.some(message => message.role === 'user' && !message.hidden && !message.isQueued)
+  React.useEffect(() => {
+    if (anchorFirstQuestion) setFirstQuestionSessionId(null)
+  }, [anchorFirstQuestion])
   const handleSendMessage = React.useCallback(async (message: string, attachments?: FileAttachment[], skillSlugs?: string[], annotationFollowUps?: SendMessageOptions['annotationFollowUps']) => {
     const office: OfficeRequest | undefined = (officeSection === 'word' || officeSection === 'excel') && (isDraft || (session?.messages.length ?? 0) === 0)
       ? resolveOfficeDraftRequest(officeSection, draftStore.get(officeComposerAtomFamily(optionsSessionId)))
@@ -838,6 +844,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
           abort.signal.throwIfAborted()
           accepted = await onSendMessage(created.id, message, attachments, outgoingSkills, undefined, annotationFollowUps, ppt, office) === true
           if (!accepted) return
+          setFirstQuestionSessionId(created.id)
           onInputChange(optionsSessionId, '')
           onAttachmentsChange(optionsSessionId, [])
           setDraftComposer(previous => prepareNextDraft(previous, created.projectId))
@@ -1021,6 +1028,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
             <ChatDisplay
               ref={chatDisplayRef}
               session={displaySession ?? draftSession}
+              anchorFirstQuestion={anchorFirstQuestion}
               pptMode={isPptSession}
               pptComposerKey={optionsSessionId}
               officeSection={officeSection}
