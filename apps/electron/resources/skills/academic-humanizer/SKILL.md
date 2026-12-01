@@ -1,6 +1,6 @@
 ---
 name: Academic Humanizer
-description: "Edit English academic prose: papers, theses, rebuttals, and NSF, NIH, or other grant proposals. Keep numbers, results, and citations, and match claims to evidence. Do not use for blogs, marketing, docs, replies, or pull-request text (humanizer), Chinese prose (natural-writing), ordinary questions, code, verbatim quotes, verbatim translation, or formatting. Academic Word layout stays with the officecli academic-paper guide."
+description: "Edit English academic prose: papers, theses, rebuttals, and NSF, NIH, or other grant proposals. Keep numbers, results, and citations, and match claims to evidence. Do not use for blogs, marketing, docs, replies, or pull-request text (humanizer), Chinese prose (natural-writing), ordinary questions, code, verbatim quotes, verbatim translation, or formatting. Academic Word layout stays with the office skill."
 ---
 
 # Academic Humanizer

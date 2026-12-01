@@ -32,7 +32,6 @@ import {
   loadSkillBySlug,
   resolveBundledSkillMdPath,
 } from "./storage.ts";
-import { BUNDLED_OFFICECLI_SKILL_SLUGS } from "../utils/officecli.ts";
 
 export interface SkillInstallArgs extends SkillSourceArgs {
   replace?: boolean;
@@ -192,10 +191,7 @@ export async function runSkillInstall(
       fingerprint: fingerprint(files),
     };
     stage = "validation";
-    if (
-      resolveBundledSkillMdPath(slug) ||
-      (BUNDLED_OFFICECLI_SKILL_SLUGS as readonly string[]).includes(slug)
-    )
+    if (resolveBundledSkillMdPath(slug))
       fail("protected_skill", `Cannot install over bundled skill: ${slug}`);
     const format = ctx.validate(
       files.find((f) => f.path === "SKILL.md")!.data.toString("utf8"),

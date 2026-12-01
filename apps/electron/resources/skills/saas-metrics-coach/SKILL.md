@@ -25,13 +25,13 @@ Work with partial data. Be explicit about what is missing and what assumptions a
 
 ## Step 2 — Calculate Metrics
 
-Call the session tool `office_business` with command `metrics`. It runs inside the app, so it works in the installed build without Python or a repository checkout. If the tool is unavailable, compute with the formulas in `references/formulas.md` and say the numbers were computed by hand.
+Compute all available SaaS metrics using the formulas in `references/formulas.md` (use bundled Python via Bash for multi-period or spreadsheet datasets to ensure exact arithmetic).
 
 Always attempt to compute: ARR, MRR growth %, monthly churn rate, CAC, LTV, LTV:CAC ratio, CAC payback period, NRR.
 
-**Additional Analysis Tools:**
-- `office_business` command `quick-ratio` when expansion/churn MRR data is available
-- `office_business` command `unit-economics` for forward-looking projections
+**Additional Analysis:**
+- **Quick Ratio**: `(New MRR + Expansion MRR) / (Churned MRR + Contraction MRR)` when expansion/churn MRR data is available
+- **Unit Economics Projections**: 12-month forward projections based on growth, churn, and CAC assumptions
 
 ## Step 3 — Benchmark Each Metric
 
@@ -108,25 +108,14 @@ Expected output: Flags negative MoM growth (-6.4%), critical churn (11.25%), and
 - `references/formulas.md` — All metric formulas with worked examples
 - `references/benchmarks.md` — Industry benchmark ranges by stage and segment
 - `assets/input-template.md` — Blank input form to share with users
-- `office_business`（会话工具）— metrics、quick-ratio、unit-economics 三个计算器，应用内运行
 
-## Tools
+## Core Analysis Models
 
-All three calculators are commands of the session tool `office_business`. Numbers go in as JSON fields; output defaults to JSON (`format: "text"` for a readable table).
+### 1. Core SaaS Metrics
+Calculate ARR, MRR growth %, ARPA, monthly churn, CAC, LTV, LTV:CAC ratio, CAC payback period, and NRR from raw business numbers (`mrr`, `customers`, `churned`, `expansion`, `spend`, `gross_margin`).
 
-### 1. Metrics Calculator
-Core SaaS metrics from raw business numbers.
-
-```json
-{"command": "metrics", "mrr": 50000, "customers": 100, "churned": 5}
-```
-
-### 2. Quick Ratio Calculator
-Growth efficiency metric: (New MRR + Expansion) / (Churned + Contraction)
-
-```json
-{"command": "quick-ratio", "new_mrr": 10000, "expansion": 2000, "churned": 3000, "contraction": 500}
-```
+### 2. Quick Ratio
+Growth efficiency metric: `(New MRR + Expansion) / (Churned + Contraction)`
 
 **Benchmarks:**
 - < 1.0 = CRITICAL (losing faster than gaining)
@@ -135,27 +124,13 @@ Growth efficiency metric: (New MRR + Expansion) / (Churned + Contraction)
 - \> 4 = EXCELLENT (strong growth)
 
 ### 3. Unit Economics Simulator
-Project metrics forward 12 months based on growth/churn assumptions.
-
-```json
-{"command": "unit-economics", "mrr": 50000, "growth": 10, "churn": 3, "cac": 2000}
-```
+Project metrics forward 12 months based on growth/churn/CAC assumptions (`mrr`, `growth`, `churn`, `cac`).
 
 **Use for:**
 - "What if we grow at X% per month?"
 - Runway projections
 - Scenario planning (best/base/worst case)
 
+## Document Delivery
 
-## Selection 交付
-
-当前用户材料提供事实，所选案例提供结构和版式。指标、Quick Ratio 和单位经济调用会话工具 `office_business`（command 为 metrics、quick-ratio 或 unit-economics）。不要调用 Python，不要使用 `load_workspace_dependencies`，不要打包 LibreOffice。上面的 bun 命令只在本仓库开发对拍时使用。
-
-Excel 交付前按顺序执行，任何一步失败都回到修订，不能交付：
-
-1. `xlsx_recalculate`：先用 OfficeCLI 把 `computedValue` 写回 `cachedValue`。本机是 Windows 或 macOS 且装了 Excel 时，再跑 `CalculateFull` 复核。只有 OfficeCLI 没求出的格子才用 TypeScript 求值器补算。调用时 `visual_review` 必填：纯数据 / 公式任务填 `not-needed`；改了格式、图表或打印设置，先区域渲染并原生读图，再填 `reviewed`。
-2. 案例有 `checks.json` 时逐项核对。年度经营案例没有 `checks.json`，要声明关键单元格并双读公式与缓存值。
-3. 区域渲染关键表后，由模型原生读图。禁止 OCR。空白页立即停止。
-4. 不覆盖 `example.xlsx`。适配结果另存「样例扩展」。
-
-`financial-model` 继续负责财务模型结构，`data-dashboard` 继续负责仪表盘版式。本技能只负责 SaaS 口径：ARR、流失、LTV:CAC、Quick Ratio 和单位经济。
+本技能专注于 SaaS 业务指标口径（ARR、流失、LTV:CAC、Quick Ratio 与单位经济模型）。需要将分析结果交付为 Excel/Word/PPT 文档时，加载并使用 `office` 技能：使用内置 Python（`openpyxl` / `python-docx` / `python-pptx`）生成或就地更新工作簿与报告，写入公式后调用 `document_recalculate` 校验 0 错误格与关键汇总数，涉及图表或版式时调用 `document_render` 视觉自查。保留用户原件，不覆盖原始文件。

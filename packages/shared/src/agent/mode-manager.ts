@@ -2215,13 +2215,11 @@ export function formatSessionState(
     result += `\ndataFolderPath: ${options.dataFolderPath}`;
   }
 
-  // This turn's model. Slide visual QA follows the line instead of assuming vision or OCR.
+  // This turn's model image capability.
   if (options?.imageInput === true) {
     result += '\nimageInput: enabled';
-    result += '\nslideVisualQa: Use office_render (or Read each slide image / pass it in call_llm attachments). For direct office_render/Read review, include <ppt_g4>{"path":"<final .pptx>","coveredPages":[...],"verdict":"pass"|"fail","findings":[...]}</ppt_g4> for the G4 delivery gate. Do not OCR.';
   } else if (options?.imageInput === false) {
     result += '\nimageInput: unavailable';
-    result += '\nslideVisualQa: report image_capability_mismatch and leave G4 blocked. Do not OCR.';
   }
 
   result += '\n</session_state>';

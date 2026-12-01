@@ -18,7 +18,6 @@ import { join, resolve } from 'node:path';
 
 import type { AgentEvent } from '@craft-agent/core/types';
 import type { FileAttachment } from '../utils/files.ts';
-import { shouldLoadBundledOfficecliRouter } from '../utils/officecli.ts';
 import { expandPath } from '../utils/paths.ts';
 import { resolveSpawnSessionMode, resolveSpawnWaitTimeoutMs } from './spawn-session-tool.ts';
 import { buildTransferredSessionContext } from './conversation-summary.ts';
@@ -1067,28 +1066,8 @@ ${formattedMessages}
       }
       this.debug(`[extractSkillPaths] SKILL.md not found: ${skillMdPath}`);
     };
-    const resolveBundledSlug = (slug: string) => {
-      const skillMdPath = resolveBundledSkillMdPath(slug);
-      if (skillMdPath) {
-        skillPaths.set(slug, skillMdPath);
-        this.debug(`[extractSkillPaths] Resolved locked bundled skill ${slug} → ${skillMdPath}`);
-        return;
-      }
-      this.debug(`[extractSkillPaths] Locked bundled SKILL.md not found for ${slug}`);
-    };
-
     for (const slug of parsed.skills) {
       resolveSlug(slug);
-    }
-
-    // Named or attached Office files load the router only. The model then
-    // follows its concise format guide / PowerPoint workflow. Intent-only Office
-    // work ("做一份 PPT") discovers officecli from the skill catalog instead.
-    // An explicit user skill mention keeps Craft's normal project/workspace/global priority.
-    const explicitlySelectedOfficecli = parsed.skills.includes('officecli');
-    if (shouldLoadBundledOfficecliRouter(message, attachments) && !explicitlySelectedOfficecli) {
-      skillPaths.delete('officecli');
-      resolveBundledSlug('officecli');
     }
 
     // Resolve mentions to semantic markers (like file mentions) instead of stripping them.
@@ -1123,11 +1102,7 @@ ${formattedMessages}
     const pathList = [...skillPaths.entries()]
       .map(([slug, path]) => `- ${path} (skill: ${slug})`)
       .join('\n');
-    const bundledOfficecli = resolveBundledSkillMdPath('officecli');
-    const officeOnly = bundledOfficecli && skillPaths.get('officecli') === bundledOfficecli
-      ? '\nAfter reading the router, follow its concise Word/Excel guide or selected PowerPoint workflow. Use `officecli load_skill` only for specialized syntax when the router calls for it. Use the bundled CLI on PATH; do not install OfficeCLI or read user-level Office skills.'
-      : '';
-    return `Before proceeding with the user's request, you MUST read the following skill instruction files using the Read tool or \`cat\` via Bash:\n${pathList}${officeOnly}\n\nDo not take any other action until you have read these files.`;
+    return `Before proceeding with the user's request, you MUST read the following skill instruction files using the Read tool or \`cat\` via Bash:\n${pathList}\n\nDo not take any other action until you have read these files.`;
   }
 
   /**
@@ -1198,9 +1173,6 @@ ${formattedMessages}
 
     const suggested = matchSkillsByGlobs(catalogEntries, { message, attachments });
     const excludeSuggested = new Set(skillPaths.keys());
-    if (shouldLoadBundledOfficecliRouter(message, attachments)) {
-      excludeSuggested.add('officecli');
-    }
     const suggestion = formatSkillSuggestions(suggested, excludeSuggested);
 
     // Prepend branch seed context (for seeded branch sessions) and transferred-session summary.

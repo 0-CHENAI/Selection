@@ -25,32 +25,22 @@ license: MIT
 | 基数异常 | 唯一值数量异常（过高或过低） |
 | 跨列一致性 | 日期先后、数值大小等跨列逻辑校验 |
 
-## Quick Start
+## 审计方法与参数约定
 
-调用会话工具 `office_business`，command 为 `data-quality`。计算在应用内完成，安装包里也能用，不需要 Python 或仓库路径。
+使用内置 Python（`pandas` / `numpy` / `openpyxl`，可通过 `office` 技能的 `load_workspace_dependencies` 获取）直接读取工作区内的 CSV / TSV / JSON / XLSX，并按 12 个维度计算单项分、加权总分与修复建议。
 
-```json
-{"command": "data-quality", "path": "data.csv"}
-{"command": "data-quality", "path": "data.csv", "output": "report.json"}
-{"command": "data-quality", "path": "users.csv", "id_columns": "user_id,email"}
-{"command": "data-quality", "path": "经营数据.xlsx", "sheet": "月度经营数据"}
-{"command": "data-quality", "path": "经营数据.xlsx", "sheet": "明细", "range": "A3:H200"}
-```
+对包含公式的 `.xlsx` 工作表，先调用 `document_recalculate` 确保缓存计算值最新后再体检。表头默认取第一行至少两个非空单元格的行；标题行、合计行会干扰判断时，明确指定纯数据区域（如 `A3:H200`），以首行作为表头。
 
-XLSX 读的是一个工作表的单元格缓存值：有公式的表先用 `xlsx_recalculate` 重算再体检。表头默认取第一行至少两个非空单元格的行；标题行、合计行会干扰判断时，用 `range` 圈出纯数据区域，首行当表头。
-
-## 详细用法
-
-### 参数说明
+### 关键配置项
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
 | `path` | 是 | 工作区内的 CSV / TSV / JSON / XLSX |
 | `sheet` | 否 | XLSX 工作表名，省略时用第一个 |
 | `range` | 否 | XLSX 数据区域，如 `A3:H200`，首行当表头 |
-| `output` | 否 | 把 JSON 报告写到工作区内的 `.json`，省略时只返回正文 |
+| `output` | 否 | 可选输出 JSON 体检报告路径 |
 | `id_columns` | 否 | 应唯一的列名，逗号分隔；省略时自动识别 |
-| `sample` | 否 | 抽样行数（大文件时使用）。抽样序列与 pandas 不同，复核时用全量 |
+| `sample` | 否 | 超大文件探索时可抽样，正式复核用全量 |
 
 ## 输出结构（JSON）
 
@@ -91,13 +81,6 @@ XLSX 读的是一个工作表的单元格缓存值：有公式的表先用 `xlsx
 | D | 40-60 | 质量很差，大量问题需修复 |
 | F | 0-40 | 数据基本不可用，需重新采集或大规模清洗 |
 
-## 依赖
+## 文件交付
 
-Bun。不安装 pandas、numpy 或 Python。xlsx 先用 OfficeCLI 导出成 CSV 再体检；本 CLI 直接读取 CSV、TSV 和 JSON。
-
-
-## Selection 交付
-
-不要调用 Python。12 个维度和加权总分调用会话工具 `office_business`（command 为 data-quality，path 指向工作区内的 CSV）。上面的 bun 命令只在本仓库开发对拍时使用。任意 pandas 表达式、透视和自定义 DataFrame 代码不在本技能里。
-
-Excel 交付前：`xlsx_recalculate`（OfficeCLI `computedValue` 写回缓存；装了 Excel 的 Windows/macOS 再 `CalculateFull`；TypeScript 只补未求值格子）→ `checks.json` 逐项核对，没有 checks 就双读关键单元格 → 区域渲染后原生读图。禁止 OCR。空白页立即停止。不覆盖案例原件。调用时 `visual_review` 必填：纯数据 / 公式任务填 `not-needed`；改了格式、图表或打印设置，先区域渲染并原生读图，再填 `reviewed`。
+如需将体检报告或清洗后的数据输出为 Excel / Word / PPT，加载并使用 `office` 技能：通过内置 Python（`openpyxl` / `pandas` / `python-docx`）写出交付文件；涉及 Excel 公式时交付前调用 `document_recalculate` 校验 0 错误格与关键汇总数，涉及版式或图表时调用 `document_render` 视觉核查。保留用户原始文件，不覆盖原件。

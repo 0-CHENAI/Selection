@@ -114,14 +114,8 @@ import { getPermissionModeDiagnostics } from './mode-manager.ts';
 import type { McpClientPool } from '../mcp/mcp-pool.ts';
 
 // Path utilities
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { homedir } from 'os';
-import {
-  getOfficecliWrapperDir,
-  isOfficecliShellCommand,
-  resolveOfficecliBinary,
-  resolveOfficecliResourcesRoot,
-} from '../utils/officecli.ts';
 import { skillMutationFromToolEvent } from '../skills/storage.ts';
 
 // Session storage (plans folder path)
@@ -415,9 +409,6 @@ export class PiAgent extends BaseAgent {
   // Current user message (for context in summarization)
   private currentUserMessage: string = '';
 
-  private managedOfficecliShellAvailable = false;
-  private managedOfficecliBinaryPath?: string;
-
   // Pool reference for convenience (from this.config.mcpPool)
   private get mcpPool(): McpClientPool | undefined { return this.config.mcpPool; }
 
@@ -636,27 +627,7 @@ export class PiAgent extends BaseAgent {
 
     // Derive AWS env vars from the piAuth credential (single fetch, no race).
     const awsEnv = this.buildAwsEnv(piAuth, runtime);
-    const officecliResolution = {
-      cwd: runtime.officecliHost?.appRootPath ?? process.cwd(),
-      appRootPath: runtime.officecliHost?.appRootPath,
-      resourcesPath: runtime.officecliHost?.resourcesPath,
-      // Session/connection environment overrides must not replace Selection's
-      // reviewed OfficeCLI toolchain. These roots come from the app shell.
-      trustEnvironment: false,
-    };
-    const officecliWrapperDir = getOfficecliWrapperDir(officecliResolution);
-    const officecliBinary = resolveOfficecliBinary(officecliResolution);
-    if (this.config.isolatedOfficeDocumentPath && !officecliBinary) throw new Error('Office candidate execution requires the bundled OfficeCLI runtime');
-    const officecliResources = resolveOfficecliResourcesRoot(officecliResolution);
-    this.managedOfficecliShellAvailable = Boolean(officecliWrapperDir && officecliBinary && officecliResources);
-    this.managedOfficecliBinaryPath = this.managedOfficecliShellAvailable ? officecliBinary : undefined;
-    const officecliShellWrapper = this.managedOfficecliShellAvailable && officecliWrapperDir
-      ? join(officecliWrapperDir, process.platform === 'win32' ? 'officecli.cmd' : 'officecli')
-      : undefined;
     const inheritedPath = this.config.envOverrides?.PATH ?? process.env.PATH ?? '';
-    const managedToolPath = officecliWrapperDir
-      ? `${officecliWrapperDir}${inheritedPath ? `${delimiter}${inheritedPath}` : ''}`
-      : inheritedPath;
 
     // Cancellation during asynchronous credential loading must not spawn an orphan.
     if (epoch !== this.subprocessEpoch) throw new Error('Pi subprocess startup was cancelled');
@@ -669,15 +640,7 @@ export class PiAgent extends BaseAgent {
         ...getProxyEnvVars(),
         ...this.config.envOverrides,
         ...awsEnv,
-        // Resolve Selection's wrapper before any user-installed OfficeCLI.
-        ...(managedToolPath ? { PATH: managedToolPath } : {}),
-        // Expose the trusted wrapper, which adds the sole Word compatibility repair.
-        CRAFT_OFFICECLI: officecliShellWrapper ?? '',
-        // Never inherit a session/user resource override. Official guides and
-        // helper assets must come from the same trusted Selection package.
-        CRAFT_OFFICECLI_RESOURCES: officecliResources ?? '',
-        // Selection owns its pinned runtime; upstream must never replace it.
-        OFFICECLI_SKIP_UPDATE: '1',
+        ...(inheritedPath ? { PATH: inheritedPath } : {}),
         CRAFT_BUN: nodePath,
         // Pass session dir for cross-process toolMetadataStore
         ...(sessionDir ? { CRAFT_SESSION_DIR: sessionDir } : {}),
@@ -771,8 +734,7 @@ export class PiAgent extends BaseAgent {
       resumeSdkSessionId: this.config.session?.sdkSessionId,
       toolResultRecovery: this.config.toolResultRecovery,
       isolatedShellDirectory: this.config.isolatedShellDirectory,
-      isolatedOfficeDocument: this.config.isolatedOfficeDocumentPath
-        ? { path: this.config.isolatedOfficeDocumentPath, binary: officecliBinary! } : undefined,
+      isolatedOfficeDocument: undefined,
       denyExternalBrowsers: this.config.denyExternalBrowsers,
 
       proDocumentReading: this.config.session?.workMode === 'PRO',
@@ -1805,23 +1767,6 @@ export class PiAgent extends BaseAgent {
       approvedDeveloperFeedbackMessage?: string,
     ) => {
       let hostModified = false;
-      const shellCommand = toolName === 'Bash' && typeof candidateInput.command === 'string'
-        ? candidateInput.command
-        : null;
-      if (shellCommand && isOfficecliShellCommand(shellCommand) && !this.managedOfficecliShellAvailable) {
-        sendPermissionBlock('Selection\'s app-managed OfficeCLI runtime or official resources are unavailable. Repair or reinstall Selection before running OfficeCLI shell commands.');
-        return;
-      }
-      if (shellCommand && this.managedOfficecliBinaryPath) {
-        const commandForComparison = process.platform === 'win32' ? shellCommand.toLowerCase() : shellCommand;
-        const binaryForComparison = process.platform === 'win32'
-          ? this.managedOfficecliBinaryPath.toLowerCase()
-          : this.managedOfficecliBinaryPath;
-        if (commandForComparison.includes(binaryForComparison)) {
-          sendPermissionBlock('Direct invocation of Selection\'s platform OfficeCLI binary is blocked because it bypasses the Word Heading/TOC compatibility repair. Invoke `officecli` through the trusted PATH wrapper instead.');
-          return;
-        }
-      }
       if (approvedDeveloperFeedbackMessage !== undefined) {
         const finalMessage = typeof candidateInput.message === 'string'
           ? candidateInput.message.trim()
@@ -2543,7 +2488,6 @@ export class PiAgent extends BaseAgent {
 
     this.subprocess = null;
     this.readline?.close();
-    this.managedOfficecliShellAvailable = false;
     this.readline = null;
     this.subprocessReadyReject?.(new Error(`Pi subprocess exited unexpectedly (${signal ?? code})`));
     this.subprocessReadyReject = null;
@@ -3449,7 +3393,6 @@ export class PiAgent extends BaseAgent {
       this.readline.close();
       this.readline = null;
     }
-    this.managedOfficecliShellAvailable = false;
     this.subprocessReadyReject?.(new Error('Pi subprocess stopped for restart'));
     this.subprocessReadyReject = null;
     this.resetSubprocessErrorDedup();
@@ -3542,7 +3485,6 @@ export class PiAgent extends BaseAgent {
       }, 2000);
       timer.unref();
     }
-    this.managedOfficecliShellAvailable = false;
 
     this.subprocessReady = null;
     this.subprocessReadyResolve = null;

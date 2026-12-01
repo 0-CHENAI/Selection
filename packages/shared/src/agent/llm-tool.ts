@@ -24,10 +24,9 @@ type ToolResult = {
 import { readFile } from 'fs/promises';
 import { existsSync, statSync } from 'fs';
 import path from 'node:path';
-import { resolveModelImageSupportFromCatalog } from '../config/model-image-support.ts';
+import { NO_OCR_IMAGE_FALLBACK_NOTE, resolveModelImageSupportFromCatalog } from '../config/model-image-support.ts';
 import { getDefaultSummarizationModel, resolveKnownRegistryModelId } from '../config/models.ts';
 import { buildAttachedImagePrompt } from '../utils/image-attachment.ts';
-import { PPT_VISUAL_QA_NO_OCR_NOTE } from './ppt-visual-qa-policy.ts';
 import { withTimeout } from '../utils/with-timeout.ts';
 
 // ============================================================================
@@ -223,7 +222,7 @@ export function imageAttachmentUnsupportedMessage(index: number, modelId: string
   const reason = model
     ? `Attachment ${index + 1}: Image attachments are not supported by "${model}" because vision is not enabled for this model. Use a vision-capable model, or text files only.`
     : `Attachment ${index + 1}: Image attachments are not supported because vision is not enabled for the active model. Use a vision-capable model, or text files only.`;
-  return `${reason}\n${PPT_VISUAL_QA_NO_OCR_NOTE}`;
+  return `${reason}\n${NO_OCR_IMAGE_FALLBACK_NOTE}`;
 }
 
 /** Images ready for session.prompt. Empty or invalid input stays omitted. */
