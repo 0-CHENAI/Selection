@@ -15,7 +15,7 @@ test('places PDF links in viewport coordinates and ignores unsupported actions',
   const links = await readPdfLinks(page, viewport)
   expect(links).toHaveLength(2)
   expect(links[0]).toMatchObject({ left: 0.1, top: 0.75, width: 0.1, height: 0.2, url: 'https://example.com' })
-  expect(links[1].destination).toBe('chapter')
+  expect(links[1]?.destination).toBe('chapter')
 })
 
 test('resolves named and explicit destinations to existing viewer pages', async () => {
