@@ -22,8 +22,15 @@ describe('resolveFileOpenRoute', () => {
     })).toEqual({ kind: 'external' })
   })
 
+  it('routes Office documents to the in-app office preview overlay', async () => {
+    expect(await resolveFileOpenRoute('report.docx', async () => true)).toEqual({ kind: 'preview', type: 'office' })
+    expect(await resolveFileOpenRoute('deck.pptx', async () => true)).toEqual({ kind: 'preview', type: 'office' })
+    expect(await resolveFileOpenRoute('model.xlsx', async () => true)).toEqual({ kind: 'preview', type: 'office' })
+  })
+
   it('still routes non-previewable files externally', async () => {
-    expect(await resolveFileOpenRoute('report.docx', async () => true)).toEqual({ kind: 'external' })
+    expect(await resolveFileOpenRoute('archive.zip', async () => true)).toEqual({ kind: 'external' })
+    expect(await resolveFileOpenRoute('macro.xlsm', async () => true)).toEqual({ kind: 'external' })
   })
 })
 

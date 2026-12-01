@@ -7,7 +7,7 @@
  */
 
 /** Preview types that map to specific overlay components */
-export type FilePreviewType = 'image' | 'code' | 'markdown' | 'json' | 'text' | 'pdf' | 'html'
+export type FilePreviewType = 'image' | 'code' | 'markdown' | 'json' | 'text' | 'pdf' | 'html' | 'office'
 
 export interface FileClassification {
   /** The preview type, or null if no in-app preview is available */
@@ -68,14 +68,22 @@ const TEXT_EXTENSIONS = new Set([
 const PDF_EXTENSIONS = new Set(['pdf'])
 
 /**
+ * Office documents — rendered in PDFPreviewOverlay via LibreOfficeKit PDF conversion.
+ * Matches OFFICE_SUPPORTED_PREVIEW_EXTENSIONS (excluding .pdf handled above).
+ */
+const OFFICE_EXTENSIONS = new Set([
+  'pptx', 'ppt',
+  'docx', 'doc',
+  'xlsx', 'xls',
+])
+
+/**
  * External-only file extensions — recognized as file links but opened externally.
  * These are included in FILE_EXTENSIONS_PATTERN so linkify.ts detects them as file paths,
  * but classifyFile() returns canPreview: false so they route to the system opener.
  */
 const EXTERNAL_EXTENSIONS = new Set([
-  'xlsx', 'xls', 'xlsm',   // Spreadsheets
-  'docx', 'doc',             // Word documents
-  'pptx', 'ppt',             // Presentations
+  'xlsm',                           // Macro-enabled spreadsheets
   'zip', 'tar', 'gz', 'rar', '7z',  // Archives
   'dmg', 'pkg', 'exe', 'msi',       // Installers
   'mp3', 'wav', 'flac', 'aac',      // Audio
@@ -94,11 +102,17 @@ function getExtension(filePath: string): string {
   return basename.slice(dotIndex + 1).toLowerCase()
 }
 
+/** Return uppercase source format badge label for Office documents (e.g. 'PPTX', 'DOCX', 'XLSX'). */
+export function getOfficeFormatLabel(filePath: string): string | undefined {
+  const ext = getExtension(filePath)
+  return OFFICE_EXTENSIONS.has(ext) ? ext.toUpperCase() : undefined
+}
+
 /**
  * Classify a file path by extension to determine preview capability.
  *
  * Priority order when an extension matches multiple sets (e.g. svg):
- * image > html > markdown > json > code > text > pdf
+ * image > html > markdown > json > code > text > pdf > office
  */
 export function classifyFile(filePath: string): FileClassification {
   const ext = getExtension(filePath)
@@ -111,6 +125,7 @@ export function classifyFile(filePath: string): FileClassification {
   if (CODE_EXTENSIONS.has(ext))     return { type: 'code', canPreview: true }
   if (TEXT_EXTENSIONS.has(ext))     return { type: 'text', canPreview: true }
   if (PDF_EXTENSIONS.has(ext))      return { type: 'pdf', canPreview: true }
+  if (OFFICE_EXTENSIONS.has(ext))   return { type: 'office', canPreview: true }
 
   return { type: null, canPreview: false }
 }
@@ -128,5 +143,6 @@ export const FILE_EXTENSIONS_PATTERN = [
   ...JSON_EXTENSIONS,
   ...TEXT_EXTENSIONS,
   ...PDF_EXTENSIONS,
+  ...OFFICE_EXTENSIONS,
   ...EXTERNAL_EXTENSIONS,
 ].join('|')

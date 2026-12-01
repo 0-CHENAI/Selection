@@ -65,7 +65,7 @@ describe('composer PRO badge motion', () => {
     const lockup = read('../ProIdentityLockup.tsx')
     const glyph = read('../ProIdentityGlyph.tsx')
     const input = read('../input/FreeFormInput.tsx')
-    expect(input).toContain('{!pptMode && <SessionModeBadge mode={workMode} />}')
+    expect(input).toContain('<SessionModeBadge mode={workMode} />')
     expect(badge).toContain("mode === 'PRO'")
     expect(read('../pro-identity-motion.ts')).toContain("fromTo('.session-mode-badge', { autoAlpha: 0 }")
     expect(badge).toContain('addSessionModeBadgeReveal')

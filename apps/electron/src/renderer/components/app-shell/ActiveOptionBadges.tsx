@@ -23,7 +23,6 @@ import { MetadataBadge } from '@/components/ui/metadata-badge'
 import { openLabelLink } from '@/lib/open-label-link'
 import { SessionInfoPopover } from './SessionInfoPopover'
 import { SwarmToggle } from './input/SwarmToggle'
-import { OfficeCollaborationButton } from './input/OfficeCollaborationButton'
 
 // ============================================================================
 // Permission Mode Icon Component
@@ -413,12 +412,11 @@ export function ActiveOptionBadges({
 
       </div>
 
-      {/* Right side: document collaboration and session files. */}
+      {/* Right side: session files. */}
       <div ref={rightRef} className={cn(
         "ml-auto flex max-w-full items-center justify-end gap-2",
         center ? "shrink-0 flex-nowrap" : "w-max flex-wrap",
       )}>
-        <OfficeCollaborationButton sessionId={sessionId} />
         <FilesPopoverButton sessionId={sessionId} sessionFolderPath={sessionFolderPath} iconsOnly={iconsOnly} />
       </div>
       <ToolbarWidthProbes permissionMode={permissionMode} />

@@ -7,6 +7,7 @@
 
 import i18n from 'i18next'
 import type { ActivityItem } from '../components/chat/TurnCard'
+import { isOfficeDocumentTool, sanitizeOfficeToolOutput } from '../components/chat/office-tool-summary'
 import type { ToolType } from '../components/terminal/TerminalOutput'
 
 // ============================================================================
@@ -248,7 +249,9 @@ export function extractOverlayData(activity: ActivityItem): OverlayData | null {
   if (!activity) return null
 
   const input = activity.toolInput as Record<string, unknown> | undefined
-  const rawContent = activity.content || ''
+  const rawContent = isOfficeDocumentTool(activity.toolName)
+    ? sanitizeOfficeToolOutput(activity.toolName, activity.content || '')
+    : (activity.content || '')
   const toolName = activity.toolName?.toLowerCase() || ''
 
   // Reasoning is prose, even when a note happens to look like JSON.

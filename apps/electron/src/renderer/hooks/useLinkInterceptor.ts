@@ -34,6 +34,11 @@ interface PDFPreview {
   filePath: string
 }
 
+interface OfficePreview {
+  type: 'office'
+  filePath: string
+}
+
 interface CodePreview {
   type: 'code'
   filePath: string
@@ -66,6 +71,7 @@ interface TextPreview {
 export type FilePreviewState =
   | ImagePreview
   | PDFPreview
+  | OfficePreview
   | CodePreview
   | MarkdownPreview
   | JSONPreview
@@ -153,8 +159,8 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
     if (route.kind === 'html') return optionsRef.current.openHtmlFile(path)
 
     const type = route.type
-    // For image/pdf: set state immediately — the overlay handles its own async loading
-    if (type === 'image' || type === 'pdf') {
+    // For image/pdf/office: set state immediately — the overlay handles its own async loading/conversion
+    if (type === 'image' || type === 'pdf' || type === 'office') {
       setPreviewState({ type, filePath: path })
       return true
     }
