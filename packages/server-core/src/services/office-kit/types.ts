@@ -2,11 +2,9 @@
  * Frozen Wave 0 service types, constants, and error classes for `OfficeKitService`
  * (`packages/server-core/src/services/office-kit/`).
  *
- * Shared between Wave 1 Agent A2 (implementation), Agent B2 (PPT library/catalog
- * previews), and Wave 2 Agent A4 (SessionManager & OfficePreviewService wiring).
+ * Shared between Wave 1 Agent A2 (implementation), Agent B2 (lightweight PDF modal
+ * preview), and Wave 2 Agent A4 (SessionManager & RPC wiring).
  */
-
-import type { OfficeSheetPageRange } from '@craft-agent/shared/protocol'
 
 export type OfficeKitErrorCode =
   | 'unavailable'
@@ -149,7 +147,6 @@ export interface OfficeRenderPdfResult {
   pdf: Uint8Array
   pageCount: number
   missingFonts: string[]
-  sheets?: OfficeSheetPageRange[]
   sha256: string
   renderer: OfficeKitRenderer
   cached: boolean
