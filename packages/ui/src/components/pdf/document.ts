@@ -14,7 +14,7 @@ export const MAX_PDF_RASTER_PIXELS = 16_777_216
 export const PDF_CSS_UNITS = 96 / 72
 
 /** Minimal document interface required by the viewer. */
-export type PdfDocument = Pick<PDFDocumentProxy, 'numPages' | 'getPage'>
+export type PdfDocument = Pick<PDFDocumentProxy, 'numPages' | 'getPage' | 'getDestination' | 'getPageIndex'>
 
 /** One in-flight PDF load and its idempotent asynchronous cleanup. */
 export interface PdfSession {

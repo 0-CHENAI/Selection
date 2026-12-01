@@ -19,6 +19,8 @@ import { cn } from '../../lib/utils'
 import { renderPdfPage, type PdfDocument, type PdfPageSize } from './document'
 import { openPdf, PdfWorkerFailure } from './runtime'
 import { createPdfTextRenderer } from './text'
+import { usePlatform } from '../../context/PlatformContext'
+import { pdfDestinationPage, readPdfLinks, type PdfLink } from './links'
 import './PdfDocumentViewer.css'
 
 export const PDF_MIN_ZOOM = 0.5
@@ -322,6 +324,8 @@ function PdfPageView({
   onVisible,
   isZh,
 }: PdfPageViewProps) {
+  const { onOpenUrl } = usePlatform()
+  const [links, setLinks] = useState<PdfLink[]>([])
   const hostRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const textHostRef = useRef<HTMLDivElement>(null)
@@ -412,7 +416,13 @@ function PdfPageView({
                   const host = textHostRef.current
                   if (!host) return { promise: Promise.resolve(), cancel: () => {} }
                   newText = createPdfTextRenderer(host)(pdfPage, viewport)
-                  return newText
+                  const text = newText
+                  return {
+                    cancel: () => text.cancel(),
+                    promise: Promise.all([text.promise, readPdfLinks(pdfPage, viewport).then((items) => {
+                      if (!renderSignal.aborted) setLinks(items)
+                    }).catch(() => {})]).then(() => undefined),
+                  }
                 }
               : undefined,
           )
@@ -463,6 +473,7 @@ function PdfPageView({
     <div
       ref={hostRef}
       className="selection-pdf-page-slot"
+      style={{ minWidth: displayWidth }}
       data-pdf-page={pageNumber}
       data-testid={`pdf-page-${pageNumber}`}
     >
@@ -524,6 +535,34 @@ function PdfPageView({
               : undefined
           }
         />
+        {links.map((link, index) => (
+          <a
+            key={index}
+            className="selection-pdf-link"
+            aria-label={link.label || (isZh ? '跳到文档目标页' : 'Go to linked page')}
+            href={link.url || '#'}
+            target={link.url ? '_blank' : undefined}
+            rel={link.url ? 'noopener noreferrer' : undefined}
+            style={{
+              left: `${link.left * 100}%`, top: `${link.top * 100}%`,
+              width: `${link.width * 100}%`, height: `${link.height * 100}%`,
+            }}
+            onClick={(event) => {
+              if (link.url) {
+                if (onOpenUrl) {
+                  event.preventDefault()
+                  onOpenUrl(link.url)
+                }
+              } else if (link.destination) {
+                event.preventDefault()
+                const host = hostRef.current
+                void pdfDestinationPage(document, link.destination).then((page) => {
+                  if (page && host?.isConnected) host.parentElement?.querySelector(`[data-pdf-page="${page}"]`)?.scrollIntoView({ block: 'start' })
+                }).catch(() => {})
+              }
+            }}
+          />
+        ))}
       </div>
     </div>
   )

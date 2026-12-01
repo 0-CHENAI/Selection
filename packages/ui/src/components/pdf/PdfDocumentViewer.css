@@ -17,6 +17,7 @@
   align-items: center;
   gap: 12px;
   box-sizing: border-box;
+  width: max-content;
   min-width: 100%;
   min-height: 100%;
   padding: 16px 12px 28px;
@@ -42,6 +43,7 @@
 }
 
 .selection-pdf-surface {
+  flex: none;
   position: relative;
   overflow: hidden;
   border-radius: 3px;
@@ -117,4 +119,14 @@
   z-index: 0;
   cursor: default;
   user-select: none;
+}
+
+.selection-pdf-link {
+  position: absolute;
+  z-index: 3;
+}
+
+.selection-pdf-link:focus-visible {
+  outline: 2px solid Highlight;
+  outline-offset: -2px;
 }
