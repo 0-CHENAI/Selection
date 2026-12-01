@@ -103,7 +103,8 @@ describe('DocumentPreviewHeader', () => {
     )
 
     // Filename displayed without full Windows directory prefix inside text node
-    expect(html).toContain('>青年科技论坛-变电AI识图建模系统-项目竞赛.pptx<')
+    expect(html).toContain('>青年科技论坛-变电AI识图建模系统-项目竞赛<')
+    expect(html).toContain('>.pptx<')
     expect(html).not.toContain('>C:\\Users\\CHENAI0')
     // Full path preserved in hover tooltip
     expect(html).toContain(`title="${winPath}"`)

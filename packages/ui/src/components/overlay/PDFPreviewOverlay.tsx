@@ -12,6 +12,8 @@ import { useTranslation } from 'react-i18next'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
   AlertTriangle,
+  Check,
+  Ellipsis,
   ExternalLink,
   Maximize2,
   Minimize2,
@@ -21,6 +23,13 @@ import {
   X,
 } from 'lucide-react'
 import './DocumentPreviewHeader.css'
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  StyledDropdownMenuContent,
+  StyledDropdownMenuItem,
+  StyledDropdownMenuSeparator,
+} from '../ui/StyledDropdown'
 import { ItemNavigator } from './ItemNavigator'
 import { usePlatform } from '../../context/PlatformContext'
 import { cn } from '../../lib/utils'
@@ -292,6 +301,15 @@ export function DocumentPreviewHeader({
   const closeLabel = t('common.closeEsc', { defaultValue: isZh ? '关闭 (Esc)' : 'Close (Esc)' })
   const pageCountLabel = numPages > 0 ? (isZh ? `${numPages} 页` : `${numPages}p`) : null
 
+  // Keep the final word or extension visible while the start ellipsizes to fit the panel.
+  const suffix = fileName.match(/(?: [^ .]{1,12})?\.[^ .]{1,8}$/u)?.[0] ?? ''
+  const fileActions = [
+    { id: 'pdf-reload-button', label: reloadLabel, run: onReload, icon: RotateCw, busy: isBusy },
+    { id: 'pdf-open-external-button', label: openExternalLabel, run: onOpenExternal, icon: ExternalLink },
+  ].filter(action => action.run)
+  const hasNavigator = items && items.length > 1 && onSelectItem
+  const moreLabel = t('common.more', { defaultValue: isZh ? '更多操作' : 'More actions' })
+
   return (
     <header
       data-testid="document-preview-header"
@@ -316,13 +334,14 @@ export function DocumentPreviewHeader({
           <span
             data-testid="document-preview-filename"
             title={filePath}
-            className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground"
+            className="document-preview-filename flex w-full min-w-0 max-w-[30ch] text-[13px] font-medium text-foreground"
           >
-            {fileName}
+            <span className="truncate">{fileName.slice(0, fileName.length - suffix.length)}</span>
+            {suffix && <span className="max-w-[55%] shrink-0 truncate whitespace-pre">{suffix}</span>}
           </span>
         </div>
 
-        <div className="document-preview-reading flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+        <div className="document-preview-reading flex items-center gap-2">
           {pageCountLabel && (
             <span
               data-testid="document-preview-page-count"
@@ -332,8 +351,10 @@ export function DocumentPreviewHeader({
             </span>
           )}
 
-          {items && items.length > 1 && onSelectItem && (
-            <ItemNavigator items={items} activeIndex={activeIndex} onSelect={onSelectItem} size="sm" />
+          {hasNavigator && (
+            <div className="document-preview-inline-action">
+              <ItemNavigator items={items} activeIndex={activeIndex} onSelect={onSelectItem} size="sm" />
+            </div>
           )}
 
           {/* Compact Zoom Controls */}
@@ -381,33 +402,47 @@ export function DocumentPreviewHeader({
         <div className="document-preview-file-actions flex items-center justify-end gap-1">
           <FontNotice className="document-preview-font-notice" missingFonts={missingFonts} />
 
-          {/* Reload icon button */}
-          {onReload && (
+          {fileActions.map(({ id, label, run, icon: Icon, busy }) => (
             <button
+              key={id}
               type="button"
-              data-testid="pdf-reload-button"
-              onClick={onReload}
-              disabled={isBusy}
-              title={reloadLabel}
-              aria-label={reloadLabel}
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-foreground/75 hover:bg-foreground/[0.06] hover:text-foreground disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              data-testid={id}
+              onClick={run}
+              disabled={busy}
+              title={label}
+              aria-label={label}
+              className="document-preview-inline-action inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-foreground/75 hover:bg-foreground/[0.06] hover:text-foreground disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
-              <RotateCw className={cn('h-3.5 w-3.5', isBusy && 'animate-spin')} aria-hidden="true" />
+              <Icon className={cn('h-3.5 w-3.5', busy && 'animate-spin')} aria-hidden="true" />
             </button>
-          )}
-
-          {/* Open in native default app — pure icon + tooltip (never vertical wrapped text!) */}
-          {onOpenExternal && (
-            <button
-              type="button"
-              data-testid="pdf-open-external-button"
-              onClick={onOpenExternal}
-              title={openExternalLabel}
-              aria-label={openExternalLabel}
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-foreground/75 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
+          ))}
+          {(fileActions.length > 0 || hasNavigator) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  title={moreLabel}
+                  aria-label={moreLabel}
+                  className="document-preview-more h-7 w-7 items-center justify-center rounded-[6px] text-foreground/75 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <Ellipsis className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </DropdownMenuTrigger>
+              <StyledDropdownMenuContent align="end" style={{ zIndex: 'var(--z-floating-menu, 400)' }}>
+                {fileActions.map(({ id, label, run, icon: Icon, busy }) => (
+                  <StyledDropdownMenuItem key={id} onSelect={run} disabled={busy}>
+                    <Icon aria-hidden="true" />{label}
+                  </StyledDropdownMenuItem>
+                ))}
+                {hasNavigator && fileActions.length > 0 && <StyledDropdownMenuSeparator />}
+                {hasNavigator && items.map((item, index) => (
+                  <StyledDropdownMenuItem key={index} onSelect={() => onSelectItem(index)}>
+                    <span className="max-w-56 flex-1 truncate">{item.label || extractPreviewFileName(item.src)}</span>
+                    {index === activeIndex && <Check aria-hidden="true" />}
+                  </StyledDropdownMenuItem>
+                ))}
+              </StyledDropdownMenuContent>
+            </DropdownMenu>
           )}
         </div>
 

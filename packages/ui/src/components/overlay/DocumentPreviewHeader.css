@@ -4,19 +4,18 @@
 
 .document-preview-header-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    "title window"
-    "reading file";
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
   align-items: center;
-  gap: 4px 12px;
+  gap: 10px;
   padding: 6px 12px;
 }
 
-.document-preview-title { grid-area: title; }
-.document-preview-reading { grid-area: reading; }
-.document-preview-file-actions { grid-area: file; }
-.document-preview-window-actions { grid-area: window; }
+.document-preview-more { display: none; }
+
+.document-preview-window-actions {
+  border-inline-start: 1px solid var(--border);
+  padding-inline-start: 6px;
+}
 
 /* Anchor the font list inside the panel even when its trigger is near the middle. */
 .document-preview-header .document-preview-font-notice { position: static; }
@@ -25,15 +24,19 @@
   max-width: calc(100cqw - 16px);
 }
 
-@container document-toolbar (min-width: 760px) {
-  .document-preview-header-layout {
-    grid-template-columns: minmax(0, 1fr) auto auto auto;
-    grid-template-areas: "title reading file window";
-    gap: 12px;
-    padding: 8px 14px;
-  }
-  .document-preview-window-actions {
-    border-inline-start: 1px solid var(--border);
-    padding-inline-start: 8px;
+@container document-toolbar (max-width: 620px) {
+  .document-preview-header-layout { gap: 4px; padding-inline: 6px; }
+  .document-preview-inline-action { display: none; }
+  .document-preview-more { display: inline-flex; }
+  .document-preview-window-actions { border: 0; padding: 0; }
+}
+
+/* When only a few letters fit, the adjacent format badge already identifies the extension. */
+@container document-toolbar (max-width: 420px) {
+  .document-preview-filename {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 }
