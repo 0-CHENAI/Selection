@@ -65,7 +65,6 @@ describe('immersive mode layout', () => {
 
   it('pushes side and trailing panels with one spring, and skips it while dragging or reducing motion', () => {
     const stack = read('../PanelStackContainer.tsx')
-    const office = read('../OfficePreviewPanel.tsx')
     const sources = read('../../../../../../../packages/ui/src/components/chat/ResponseSourcesLayout.tsx')
     const motion = read('../../../../../../../packages/ui/src/lib/panel-motion.ts')
     expect(motion).toContain('export function panelPushTransition')
@@ -73,11 +72,6 @@ describe('immersive mode layout', () => {
     expect(stack).toContain('panelPushTransition(reduceMotion)')
     expect(stack).toContain('isResizing || isCompact')
     expect(stack).toContain('duration: 0')
-    expect(office).toContain('panelPushTransition(reduceMotion)')
-    expect(office).toContain('var(--office-panel-open, 0)')
-    expect(office).toContain('marginLeft: PANEL_GAP')
-    expect(office).toContain('right-0')
-    expect(office).not.toContain("'--office-panel-open': open ? 1 : 0, opacity")
     expect(sources).toContain('animate(openFraction')
     expect(sources).toContain('pixelWidth.set(sourceColumnWidth(panelWidth))')
     expect(sources).toContain('marginLeft: SOURCE_PANEL_GAP_PX')
@@ -129,7 +123,6 @@ describe('immersive mode layout', () => {
     expect(chat).not.toContain('immersiveLayoutActiveAtom')
     const app = read('../../../App.tsx')
     expect(app).not.toContain('immersiveLayout')
-    expect(app).toContain('hasTrailingPanel={officePreviewPresent}')
     expect(appShell).not.toContain('setIsSidebarVisible(v => !v)')
   })
 

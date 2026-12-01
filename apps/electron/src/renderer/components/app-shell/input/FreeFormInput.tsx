@@ -5,10 +5,6 @@ import { modelThinkingCapability, modelThinkingLevels, type ThinkingModelRef } f
 import { useThinkingCatalog } from '@/hooks/useThinkingCatalog'
 import * as React from 'react'
 import { useTranslation } from "react-i18next"
-import { useAtom, useAtomValue } from 'jotai'
-import { pptComposerAtomFamily, pptComposerOverrideAtomFamily } from '@/atoms/ppt'
-import { officeComposerAtomFamily } from '@/atoms/office'
-import { attachedOfficeCase } from '@/components/office/OfficeSelectedCase'
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
 import { toast } from 'sonner'
 import { findAttachmentSizeProblem, formatAttachmentSizeProblem } from '@/lib/attachment-size'
@@ -296,7 +292,6 @@ export interface FollowUpInputItem {
 
 export interface FreeFormInputProps {
   formRef?: React.Ref<HTMLFormElement>
-  pptMode?: boolean
   /** Placeholder text(s) for the textarea - can be array for rotation */
   placeholder?: string | string[]
   /** Whether input is disabled */
@@ -434,7 +429,6 @@ const NO_SLASH_FOLDERS: string[] = []
 
 export function FreeFormInput({
   placeholder,
-  pptMode = false,
   disabled = false,
   isProcessing = false,
   onSubmit,
@@ -492,10 +486,6 @@ export function FreeFormInput({
   const usePromptAppearance = appearance === 'prompt' && !compactMode
   const typingEnergy = React.useRef(0)
   const { t } = useTranslation()
-  const pptComposerKey = sourceSelectionKey ?? sessionId ?? ''
-  const [, setPptRequest] = useAtom(pptComposerAtomFamily(pptComposerKey))
-  const pptOverride = useAtomValue(pptComposerOverrideAtomFamily(pptComposerKey))
-  const officeCase = useAtomValue(officeComposerAtomFamily(pptComposerKey))
 
   // Default rotating placeholders for onboarding/empty state (i18n-aware)
   const defaultPlaceholders = React.useMemo(() => [
@@ -1239,7 +1229,6 @@ export function FreeFormInput({
 
   // Handle slash command selection (feature commands — modes use the badge UI / Shift+Tab)
   const handleSlashCommand = React.useCallback((commandId: SlashCommandId) => {
-    if (commandId === 'office-edit' && !isProcessing) onSubmit('/office-edit', undefined)
     if (commandId === 'compact' && !isProcessing) onSubmit('/compact', undefined)
   }, [isProcessing, onSubmit])
 
@@ -1631,7 +1620,6 @@ export function FreeFormInput({
     }
     setInput('')
     setAttachments([])
-    setPptRequest(undefined)
     // Clear draft immediately (cancel any pending debounced sync)
     draftSync.cancel()
     onInputChange?.('')
@@ -1651,7 +1639,7 @@ export function FreeFormInput({
     })
 
     return true
-  }, [input, attachments, followUpItems, disabled, disableSend, showVisionWarning, onInputChange, onAttachmentsChange, onSubmit, skills, sources, optimisticSourceSlugs, setOptimisticSourceSlugs, onSourcesChange, onWorkingDirectoryChange, homeDir, isProcessing, t, setPptRequest, draftSync])
+  }, [input, attachments, followUpItems, disabled, disableSend, showVisionWarning, onInputChange, onAttachmentsChange, onSubmit, skills, sources, optimisticSourceSlugs, setOptimisticSourceSlugs, onSourcesChange, onWorkingDirectoryChange, homeDir, isProcessing, t, draftSync])
 
   // Listen for craft:submit-input events (simulate pressing the Send button)
   React.useEffect(() => {
@@ -2038,9 +2026,6 @@ export function FreeFormInput({
 
         {/* Attachment Preview */}
         <AttachmentPreview
-          pptComposerKey={pptComposerKey}
-          hasPptTemplate={!!pptOverride?.templateId}
-          hasOfficeCase={!!attachedOfficeCase(officeCase)}
           attachments={attachments}
           onRemove={handleRemoveAttachment}
           disabled={disabled}
@@ -2392,7 +2377,7 @@ export function FreeFormInput({
           </div>
           )}
 
-          {!pptMode && <SessionModeBadge mode={workMode} />}
+          <SessionModeBadge mode={workMode} />
 
           {/* Spacer — doubles as a tap / hover target while the input is
               collapsed during processing in compact mode, so the user can

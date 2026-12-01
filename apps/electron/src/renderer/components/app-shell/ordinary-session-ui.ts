@@ -25,7 +25,7 @@ export function sanitizeSidebarProjectScope(
   return mode === 'include' ? { [projectId]: 'include' } : {}
 }
 
-const REMOVED_ROOT_LINKS = new Set(['nav:labels'])
+const REMOVED_ROOT_LINKS = new Set(['nav:labels', 'nav:office', 'nav:ppt'])
 
 /**
  * Produces the issue #180/#181 primary navigation without mutating the link
@@ -36,7 +36,6 @@ export function prepareOrdinarySessionSidebarLinks<T extends SidebarLinkLike>(li
   const byId = new Map(links.map(link => [link.id, link]))
   const ordinary = byId.get('nav:allSessions')
   const projects = byId.get('nav:projects')
-  const office = byId.get('nav:office') ?? byId.get('nav:ppt')
   const sources = byId.get('nav:sources')
   const separator = byId.get('separator:chats-sources')
 
@@ -52,23 +51,12 @@ export function prepareOrdinarySessionSidebarLinks<T extends SidebarLinkLike>(li
     })
   }
   if (projects) ordered.push(projects)
-  if (office) {
-    ordered.push({
-      ...office,
-      items: undefined,
-      expandable: false,
-      expanded: undefined,
-      onToggle: undefined,
-    })
-  }
   if (separator) ordered.push(separator)
   if (sources) ordered.push(sources)
 
   const promoted = new Set([
     'nav:allSessions',
     'nav:projects',
-    'nav:office',
-    'nav:ppt',
     'separator:chats-sources',
     'nav:sources',
   ])

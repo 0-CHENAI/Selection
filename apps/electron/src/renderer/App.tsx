@@ -1,7 +1,3 @@
-import { useOfficePreview } from './hooks/useOfficePreview'
-import { usePptOfficeAutoOpen } from './hooks/usePptOfficeAutoOpen'
-import { PptRevisionContext } from '@/components/ppt/ppt-revision'
-import { useOfficeFiles } from './hooks/useOfficeFiles'
 import * as draftStorage from './lib/local-storage'
 import { ArtifactVersionsDialog } from './components/app-shell/ArtifactVersionsDialog'
 import { missingCommittedAnswerRun, recoverCommittedAnswer } from './event-processor/answer-recovery'
@@ -14,8 +10,8 @@ import { useSetAtom, useStore, useAtomValue, useAtom } from 'jotai'
 import type { ClarificationResponseInput } from '@craft-agent/shared/agent/clarification'
 import type { Session, Workspace, SessionEvent, Message, FileAttachment, StoredAttachment, PermissionRequest, CredentialRequest, CredentialResponse, SetupNeeds, SessionStatus, NewChatActionParams, ContentBadge, LlmConnectionWithStatus, PermissionModeState } from '../shared/types'
 import type { SessionDraft, DraftAttachmentRef } from '@craft-agent/shared/config'
-import type { ManagedArtifact, OfficeRequest, PptRequest, PptRevision, SendMessageOptions } from '@craft-agent/shared/protocol'
-import { RPC_CHANNELS, directedOfficeElements, officeSelectionAttachmentConflict } from '@craft-agent/shared/protocol'
+import type { ManagedArtifact, SendMessageOptions } from '@craft-agent/shared/protocol'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import type { SessionOptions, SessionOptionUpdates } from './hooks/useSessionOptions'
 import { defaultSessionOptions, mergeSessionOptions } from './hooks/useSessionOptions'
 import { generateMessageId } from '../shared/types'
@@ -24,13 +20,13 @@ import { applyThinkingProbe, noteThinkingEffortError } from '@craft-agent/shared
 import { ensureModelsDevThinkingIndex } from '@craft-agent/shared/config/models-dev-thinking'
 import type { AgentEvent, Effect } from './event-processor'
 import { AppShell } from '@/components/app-shell/AppShell'
-import { OfficeLayoutFrame } from '@/components/app-shell/OfficePreviewPanel'
 import { AppShellProvider, type AppShellContextType } from '@/context/AppShellContext'
 import { OnboardingWizard, ReauthScreen } from '@/components/onboarding'
 import { WorkspacePicker } from '@/components/workspace'
 import { ResetConfirmationDialog } from '@/components/ResetConfirmationDialog'
 import { SplashScreen } from '@/components/SplashScreen'
-import { isHeicFilePath, TooltipProvider } from '@craft-agent/ui'
+import { getOfficeFormatLabel, isHeicFilePath, TooltipProvider } from '@craft-agent/ui'
+import { fetchOfficePdfPreview, type OfficePdfPreviewPayload } from './lib/office-pdf-preview'
 import { FocusProvider } from '@/context/FocusContext'
 import { ModalProvider } from '@/context/ModalContext'
 import { DismissibleLayerProvider } from '@/context/DismissibleLayerContext'
@@ -788,18 +784,6 @@ export default function App() {
 
   // Session selection state
   const [sessionSelection, setSession] = useSession()
-  const { open: openOfficePreview, close: closeOfficePreview, capture: captureOfficeSelection, context: officePreviewContext, panel: officePreviewPanel, picker: officeFilePicker, awaitDocument: awaitOfficeDocument, subscribeDismiss: subscribeOfficeDismiss, path: officePreviewPath, pending: officePreviewPending, isOpen: officePreviewOpen, isPresent: officePreviewPresent, isChoosing: officePreviewChoosing } = useOfficePreview(sessionSelection.selected, windowWorkspaceId)
-  const officeFiles = useOfficeFiles(sessionSelection.selected, windowWorkspaceId)
-  usePptOfficeAutoOpen(sessionSelection.selected, {
-    isOpen: officePreviewOpen, path: officePreviewPath, pending: officePreviewPending,
-    open: openOfficePreview, awaitDocument: awaitOfficeDocument, subscribeDismiss: subscribeOfficeDismiss,
-  }, officeFiles)
-  const toggleOfficeCollaboration = useCallback(() => {
-    if (officePreviewOpen || officePreviewChoosing) closeOfficePreview()
-    else if (sessionSelection.selected && officeFiles.length) {
-      void openOfficePreview(sessionSelection.selected, '', officeFiles, true)
-    }
-  }, [sessionSelection.selected, officeFiles, officePreviewOpen, officePreviewChoosing, openOfficePreview, closeOfficePreview])
 
   // Notification system - shows native OS notifications and badge count
   const handleNavigateToSession = useCallback((sessionId: string) => {
@@ -1381,37 +1365,14 @@ export default function App() {
     window.electronAPI.sessionCommand(sessionId, { type: 'rename', name })
   }, [updateSessionById])
 
-  const handleSendMessage = useCallback(async (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], externalBadges?: ContentBadge[], annotationFollowUps?: SendMessageOptions['annotationFollowUps'], ppt?: PptRequest, office?: OfficeRequest, pptRevision?: PptRevision) => {
+  const handleSendMessage = useCallback(async (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], externalBadges?: ContentBadge[], annotationFollowUps?: SendMessageOptions['annotationFollowUps']) => {
     let locallyCommitted = false
     let optimisticMessageId: string | undefined
     try {
-      const officeCommand = message.trim().match(/^\/office-edit(?:\s+([\s\S]+))?$/i)
-      const naturalOfficeOpen = /^(?:请)?打开(?:这个|这份)?(?:Excel|Word|PPT|PowerPoint|文档|表格|演示文稿)(?:让我|供我|以便我)?选(?:择)?(?:区域|元素|内容)[。！!]?$/i.test(message.replace(/\s+/g, ''))
-      if (officeCommand || naturalOfficeOpen) {
-        const session = store.get(sessionAtomFamily(sessionId))
-        const discovered = await window.electronAPI.getOfficeFiles(sessionId).catch(() => undefined)
-        const candidates = discovered ?? [...new Set((session?.messages ?? []).filter(item => !item.hidden).flatMap(item => [
-          ...(item.artifactVersions ?? []).map(ref => ref.path), ...(item.attachments ?? []).map(file => file.storedPath),
-        ]).filter(path => /\.(docx|xlsx|pptx)$/i.test(path)))]
-        await openOfficePreview(sessionId, '', candidates)
-        return true
-      }
-      const revision = pptRevision
-      const capturedSelection = revision ? undefined : await captureOfficeSelection(sessionId)
-      const officeSelection = directedOfficeElements(capturedSelection) > 0 ? capturedSelection : undefined
-      const officeContext = officeSelection ? undefined : officePreviewContext(sessionId)
       // Capture live generation so composer submits stay in the queue
       // instead of looking like a new transcript turn (#22, #23).
       const sessionSnapshot = store.get(sessionAtomFamily(sessionId))
       const sendingMidStream = sessionHasLiveGeneration(sessionSnapshot)
-      if (officeSelection && sendingMidStream) {
-        toast.error(t('chat.officePreview.revisionWait'))
-        return false
-      }
-      if (officeSelectionAttachmentConflict(officeSelection, attachments?.length ?? 0, annotationFollowUps?.length ?? 0)) {
-        toast.error(t('chat.officePreview.attachmentConflict'))
-        return false
-      }
       const optionSnapshot = sessionOptions.get(sessionId)
       const delegateSubmission = assessDelegateCommandSubmission(message, sendingMidStream, swarmAgentsEnabled)
       if (!delegateSubmission.allowed) return false
@@ -1449,10 +1410,6 @@ export default function App() {
         const failedCount = storeResults.filter(r => r.status === 'rejected').length
         if (failedCount > 0) {
           console.warn(`${failedCount} attachment(s) failed to store`)
-          if (ppt) {
-            toast.error(t('ppt.attachmentStoreFailed'))
-            return false
-          }
           // Add warning message to session so user knows some attachments weren't included
           const failedNames = attachments
             .filter((_, i) => storeResults[i].status === 'rejected')
@@ -1562,7 +1519,6 @@ export default function App() {
         badges: badges.length > 0 ? badges : undefined,
         isPending: true,  // Optimistic - will be confirmed by backend
         isQueued: sendingMidStream,
-        ...(ppt ? { turnContext: { ppt } } : office ? { turnContext: { office } } : {}),
       }
 
       // Optimistic UI update - add user message and set processing state
@@ -1578,14 +1534,9 @@ export default function App() {
       // Step 6: Send to Claude with processed attachments + stored attachments for persistence
       await window.electronAPI.sendMessage(sessionId, outgoingMessage, processedAttachments, storedAttachments, {
         skillSlugs,
-        officeSelection,
-        officeContext,
         badges: badges.length > 0 ? badges : undefined,
         optimisticMessageId: userMessage.id,
         annotationFollowUps,
-        ppt,
-        office,
-        ...(revision ? { pptRevision: revision } : {}),
         ...(delegateSubmission.kind === 'delegate' ? { userAuthorizedSpawn: true } : {}),
         queueContext: sendingMidStream ? {
           sourceSlugs: [...(sessionSnapshot?.enabledSourceSlugs ?? [])],
@@ -1596,9 +1547,6 @@ export default function App() {
           permissionMode: optionSnapshot?.permissionMode ?? 'ask',
         } : undefined,
       })
-      if (ppt) updateSessionById(sessionId, { ppt })
-      if (office) updateSessionById(sessionId, { office })
-      // Keep the preview and its selection visible while the revision runs.
       return true
     } catch (error) {
       console.error('Failed to send message:', error)
@@ -1616,14 +1564,7 @@ export default function App() {
       }))
       return false
     }
-  }, [sessionOptions, updateSessionById, skills, sources, store, swarmAgentsEnabled, windowWorkspaceSlug, openOfficePreview, captureOfficeSelection, officePreviewContext, t])
-
-  const sendPptRevision = useCallback(async (text: string, revision: PptRevision) => {
-    const sessionId = sessionSelection.selected
-    if (!sessionId) return false
-    const ppt = store.get(sessionAtomFamily(sessionId))?.ppt ?? {}
-    return await handleSendMessage(sessionId, text, undefined, ['ppt-design'], undefined, undefined, ppt, undefined, revision) === true
-  }, [sessionSelection.selected, store, handleSendMessage])
+  }, [sessionOptions, updateSessionById, skills, sources, store, swarmAgentsEnabled, windowWorkspaceSlug, t])
 
   /**
    * Unified handler for all session option changes.
@@ -2063,10 +2004,6 @@ export default function App() {
     workspaces,
     activeWorkspaceId: windowWorkspaceId,
     activeWorkspaceSlug: windowWorkspaceSlug,
-    officeCollaboration: sessionSelection.selected ? {
-      sessionId: sessionSelection.selected, available: officeFiles.length > 0,
-      active: officePreviewOpen, choosing: officePreviewChoosing, onToggle: toggleOfficeCollaboration,
-    } : undefined,
     llmConnections,
     workspaceDefaultLlmConnection,
     refreshLlmConnections,
@@ -2115,7 +2052,6 @@ export default function App() {
     workspaces,
     windowWorkspaceId,
     windowWorkspaceSlug,
-    sessionSelection.selected, officeFiles, officePreviewOpen, officePreviewChoosing, toggleOfficeCollaboration,
     llmConnections,
     workspaceDefaultLlmConnection,
     refreshLlmConnections,
@@ -2301,7 +2237,6 @@ export default function App() {
 
   // Ready state - main app with splash overlay during data loading
     return (
-    <PptRevisionContext.Provider value={sendPptRevision}>
     <PlatformProvider actions={platformActions}>
     <ShikiThemeProvider shikiTheme={shikiTheme}>
       <ActionRegistryProvider>
@@ -2343,7 +2278,7 @@ export default function App() {
                 onRetry={handleReconnectTransport}
               />
             )}
-            <OfficeLayoutFrame>
+            <div className="min-w-0 flex-1 min-h-0 flex">
               <div className="min-w-0 flex-1">
               {sessionLoadError ? (
                 <SessionLoadErrorScreen
@@ -2356,15 +2291,10 @@ export default function App() {
                   defaultLayout={[20, 32, 48]}
                   menuNewChatTrigger={menuNewChatTrigger}
                   isFocusedMode={isFocusedMode}
-                  hasTrailingPanel={officePreviewPresent}
                 />
               )}
               </div>
-              <div className="contents">
-                {officePreviewPanel}
-              </div>
-              {officeFilePicker}
-            </OfficeLayoutFrame>
+            </div>
             <ResetConfirmationDialog
               open={showResetDialog}
               onConfirm={executeReset}
@@ -2390,6 +2320,7 @@ export default function App() {
           {linkInterceptor.previewState && (
             <FilePreviewRenderer
               state={linkInterceptor.previewState}
+              sessionId={sessionSelection.selected ?? undefined}
               onClose={linkInterceptor.closePreview}
               loadDataUrl={linkInterceptor.readFileDataUrl}
               loadPdfData={linkInterceptor.readFileBinary}
@@ -2405,7 +2336,6 @@ export default function App() {
       </ActionRegistryProvider>
     </ShikiThemeProvider>
     </PlatformProvider>
-    </PptRevisionContext.Provider>
   )
 }
 
@@ -2432,8 +2362,91 @@ function WindowCloseHandler() {
  * File path badges with "Open" / "Reveal in {file manager}" menus are provided
  * automatically by PlatformContext — no per-overlay callback props needed.
  */
+/**
+ * Lightweight read-only Office -> PDF modal preview wrapper.
+ * Calls `artifacts:officePreview` with `{ type: 'render', sessionId, path, knownSha256 }`
+ * and hands the rendered PDF + missingFonts directly to `PDFPreviewOverlay`.
+ */
+function OfficeFilePreviewOverlay({
+  filePath,
+  sessionId,
+  onClose,
+  onOpenExternal,
+  theme,
+}: {
+  filePath: string
+  sessionId?: string
+  onClose: () => void
+  onOpenExternal?: (path: string) => Promise<void | boolean> | void
+  theme: 'light' | 'dark'
+}) {
+  const [payload, setPayload] = useState<OfficePdfPreviewPayload | null>(null)
+  const [isConverting, setIsConverting] = useState(true)
+  const [convertError, setConvertError] = useState<string | undefined>(undefined)
+  const [reloadNonce, setReloadNonce] = useState(0)
+  const payloadRef = useRef<OfficePdfPreviewPayload | null>(null)
+  payloadRef.current = payload
+
+  useEffect(() => {
+    let cancelled = false
+    const forceFresh = reloadNonce > 0
+    setIsConverting(true)
+    setConvertError(undefined)
+    if (forceFresh) {
+      setPayload(null)
+    }
+
+    fetchOfficePdfPreview(
+      (operation) => window.electronAPI.officePreview(operation),
+      {
+        filePath,
+        sessionId,
+        knownSha256: forceFresh ? undefined : payloadRef.current?.sha256,
+        previous: forceFresh ? null : payloadRef.current,
+      },
+    )
+      .then((next) => {
+        if (cancelled) return
+        setPayload(next)
+        setIsConverting(false)
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setConvertError(err instanceof Error ? err.message : String(err))
+        setIsConverting(false)
+      })
+
+    return () => { cancelled = true }
+  }, [filePath, sessionId, reloadNonce])
+
+  const handleReload = useCallback(() => {
+    setReloadNonce((n) => n + 1)
+  }, [])
+
+  const handleOpenExternal = useCallback(() => {
+    void onOpenExternal?.(filePath)
+  }, [onOpenExternal, filePath])
+
+  return (
+    <PDFPreviewOverlay
+      isOpen
+      onClose={onClose}
+      filePath={filePath}
+      pdfData={payload?.pdfData ?? null}
+      missingFonts={payload?.missingFonts}
+      sourceFormatLabel={getOfficeFormatLabel(filePath) ?? 'OFFICE'}
+      isConverting={isConverting}
+      convertError={convertError}
+      onReload={handleReload}
+      onOpenExternal={handleOpenExternal}
+      theme={theme}
+    />
+  )
+}
+
 function FilePreviewRenderer({
   state,
+  sessionId,
   onClose,
   loadDataUrl,
   loadPdfData,
@@ -2441,6 +2454,7 @@ function FilePreviewRenderer({
   isDark,
 }: {
   state: FilePreviewState
+  sessionId?: string
   onClose: () => void
   loadDataUrl: (path: string) => Promise<string>
   loadPdfData: (path: string) => Promise<Uint8Array>
@@ -2475,6 +2489,18 @@ function FilePreviewRenderer({
           onClose={onClose}
           filePath={state.filePath}
           loadPdfData={loadPdfData}
+          onOpenExternal={() => void onOpenExternal?.(state.filePath)}
+          theme={theme}
+        />
+      )
+
+    case 'office':
+      return (
+        <OfficeFilePreviewOverlay
+          filePath={state.filePath}
+          sessionId={sessionId}
+          onClose={onClose}
+          onOpenExternal={onOpenExternal}
           theme={theme}
         />
       )

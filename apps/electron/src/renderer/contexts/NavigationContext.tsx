@@ -648,9 +648,7 @@ export function NavigationProvider({
       const visibleSessions = sessionMetas.filter(s => {
         const inWorkspace = !workspaceId || s.workspaceId === workspaceId
         if (!inWorkspace) return false
-        if (filter.kind === 'ppt') return s.ppt !== undefined && isWorkModeRoot(s)
-        if (filter.kind === 'office') return s.office?.mode === filter.section
-        return s.ppt === undefined && s.office?.mode !== 'word' && s.office?.mode !== 'excel' && isWorkModeRoot(s)
+        return isWorkModeRoot(s)
       })
 
       return visibleSessions
@@ -729,7 +727,6 @@ export function NavigationProvider({
       // navigating to the board would immediately resolve into a chat route.
       if (
         isSessionsNavigation(nextState) &&
-        nextState.filter.kind !== 'ppt' &&
         nextState.viewMode !== 'board' &&
         !nextState.details &&
         !options?.skipAutoSelect
@@ -1370,15 +1367,6 @@ export function NavigationProvider({
   }, [navigationState, navigate])
 
   const navigateToSession = useCallback((sessionId: string) => {
-    const meta = store.get(sessionMetaMapAtom).get(sessionId)
-    if (meta?.ppt !== undefined) {
-      navigate(routes.view.ppt(sessionId))
-      return
-    }
-    if (meta?.office?.mode === 'word' || meta?.office?.mode === 'excel') {
-      navigate(routes.view.office(meta.office.mode, sessionId))
-      return
-    }
     if (!isSessionsNavigation(navigationState)) {
       navigate(routes.view.allSessions(sessionId))
       return
@@ -1387,11 +1375,7 @@ export function NavigationProvider({
     const filter = navigationState.filter
     switch (filter.kind) {
       case 'ppt':
-        navigate(routes.view.ppt(sessionId))
-        break
       case 'office':
-        navigate(routes.view.office(filter.section, sessionId))
-        break
       case 'allSessions':
       case 'flagged':
       case 'archived':

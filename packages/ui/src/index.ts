@@ -27,8 +27,12 @@ export {
   type ShikiThemeProviderProps,
 } from './context'
 
-// Chat components
+  // Chat components
 export {
+  isOfficeDocumentTool,
+  formatOfficeToolSummary,
+  sanitizeOfficeToolOutput,
+  stripLegacyPptG4Blocks,
   SessionViewer,
   TurnCard,
   ResponseActionRow,
@@ -248,6 +252,8 @@ export {
   DocumentFormattedMarkdownOverlay,
   ImagePreviewOverlay,
   PDFPreviewOverlay,
+  FontNotice,
+  normalizeMissingFonts,
   detectLanguage,
   detectLanguageFromPath,
   type CodePreviewOverlayProps,
@@ -261,6 +267,7 @@ export {
   type DocumentFormattedMarkdownOverlayProps,
   type ImagePreviewOverlayProps,
   type PDFPreviewOverlayProps,
+  type FontNoticeProps,
   ActivityCardsOverlay,
   type ActivityCardsOverlayProps,
 } from './components/overlay'
@@ -268,6 +275,7 @@ export {
 // File classification (for link interceptor)
 export {
   classifyFile,
+  getOfficeFormatLabel,
   type FilePreviewType,
   type FileClassification,
 } from './lib/file-classification'

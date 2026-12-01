@@ -28,9 +28,9 @@ export function executionChildrenByRoot(sessions: readonly SessionMeta[]): Map<s
 }
 
 
-/** PPT sessions own a separate list, so focusing one must not retarget the ordinary NORM/PRO filter. */
+/** Focusing a conversation adopts its work mode in the ordinary chat list. */
 export function shouldAdoptFocusedWorkMode(session: SessionMeta | undefined): boolean {
-  return !!session && session.ppt === undefined
+  return !!session
 }
 
 export function sessionWorkModeView(session: SessionMeta | undefined, byId: ReadonlyMap<string, SessionMeta>): WorkMode | undefined {
