@@ -12,8 +12,9 @@
  */
 
 import * as React from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { motion, useIsPresent, useReducedMotion } from 'motion/react'
 import {
   DocumentPreviewHeader,
   PdfDocumentViewer,
@@ -21,6 +22,7 @@ import {
   PDF_MAX_ZOOM,
   PDF_ZOOM_STEP,
   getOfficeFormatLabel,
+  panelPushTransition,
 } from '@craft-agent/ui'
 import { fetchOfficePdfPreview, type OfficePdfPreviewPayload } from '@/lib/office-pdf-preview'
 import { cn } from '@/lib/utils'
@@ -59,6 +61,8 @@ export interface DocumentPreviewDrawerProps {
   loadPdfData: (path: string) => Promise<Uint8Array>
   /** Open the original file in the system default application */
   onOpenExternal?: (path: string) => Promise<void | boolean> | void
+  /** Keep the split layout active until the exit animation finishes. */
+  onMountedChange: (mounted: boolean) => void
   /** Close the drawer */
   onClose: () => void
   theme: 'light' | 'dark'
@@ -71,8 +75,19 @@ export function DocumentPreviewDrawer({
   loadPdfData,
   onOpenExternal,
   onClose,
+  onMountedChange,
   theme,
 }: DocumentPreviewDrawerProps) {
+  const isPresent = useIsPresent()
+  const reduceMotion = useReducedMotion()
+  const drawerRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (drawerRef.current) drawerRef.current.inert = !isPresent
+  }, [isPresent])
+  useLayoutEffect(() => {
+    onMountedChange(true)
+    return () => onMountedChange(false)
+  }, [onMountedChange])
   const { t, i18n } = useTranslation()
   const isZh = (i18n.language || '').toLowerCase().startsWith('zh')
 
@@ -165,6 +180,7 @@ export function DocumentPreviewDrawer({
 
   // Escape closes the drawer (bubble phase so FontNotice's capture-phase Escape runs first)
   useEffect(() => {
+    if (!isPresent) return
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
       event.preventDefault()
@@ -173,7 +189,7 @@ export function DocumentPreviewDrawer({
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onClose])
+  }, [isPresent, onClose])
 
   const layout = computeDocumentDrawerLayout(viewportWidth, preferredWidth, isMaximized)
 
@@ -251,9 +267,16 @@ export function DocumentPreviewDrawer({
   })
 
   const isOverlay = layout.mode === 'overlay'
+  // A negative trailing margin releases chat space while the document keeps its render width.
+  const hidden = { marginRight: isOverlay ? 0 : -layout.width, x: isOverlay ? layout.width : 0, opacity: 0 }
 
   return (
-    <div
+    <motion.div
+      initial={hidden}
+      animate={{ marginRight: 0, x: 0, opacity: 1 }}
+      exit={hidden}
+      transition={panelPushTransition(reduceMotion)}
+      ref={drawerRef}
       className={cn(
         'flex min-w-0 min-h-0',
         isOverlay ? 'absolute inset-0 z-modal' : 'relative shrink-0',
@@ -322,6 +345,6 @@ export function DocumentPreviewDrawer({
           theme={theme}
         />
       </aside>
-    </div>
+    </motion.div>
   )
 }

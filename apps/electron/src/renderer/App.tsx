@@ -4,6 +4,7 @@ import { missingCommittedAnswerRun, recoverCommittedAnswer } from './event-proce
 import { refreshSessionSnapshot, type SessionRefreshResult } from './lib/session-refresh'
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { AnimatePresence } from 'motion/react'
 import { useTheme } from '@/hooks/useTheme'
 import type { ThemeOverrides } from '@config/theme'
 import { useSetAtom, useStore, useAtomValue, useAtom } from 'jotai'
@@ -329,6 +330,7 @@ export default function App() {
 
   // App state: loading -> check auth -> onboarding or ready
   const workspaceFrameRef = useRef<HTMLDivElement>(null)
+  const [documentDrawerMounted, setDocumentDrawerMounted] = useState(false)
   const [appState, setAppState] = useState<AppState>('loading')
   const [setupNeeds, setSetupNeeds] = useState<SetupNeeds | null>(null)
 
@@ -2283,7 +2285,7 @@ export default function App() {
                 onRetry={handleReconnectTransport}
               />
             )}
-            <div ref={workspaceFrameRef} className="relative min-w-0 flex-1 min-h-0 flex">
+            <div ref={workspaceFrameRef} className="relative min-w-0 flex-1 min-h-0 flex overflow-x-clip">
               <div className="min-w-0 flex-1">
               {sessionLoadError ? (
                 <SessionLoadErrorScreen
@@ -2294,7 +2296,7 @@ export default function App() {
                 <AppShell
                   contextValue={appShellContextValue}
                   workspaceFrameRef={workspaceFrameRef}
-                  hasTrailingPanel={Boolean(documentPreview)}
+                  hasTrailingPanel={Boolean(documentPreview) || documentDrawerMounted}
                   defaultLayout={[20, 32, 48]}
                   menuNewChatTrigger={menuNewChatTrigger}
                   isFocusedMode={isFocusedMode}
@@ -2302,9 +2304,11 @@ export default function App() {
               )}
               </div>
               {/* Right-side expandable document preview drawer for Office & PDF files (DeepSeek Harness pattern) */}
-              {documentPreview && (
+              <AnimatePresence key={previewOwner?.scope}>
+                {documentPreview && (
                   <DocumentPreviewDrawer
-                    key={previewOwner?.scope}
+                    key="document-preview"
+                    onMountedChange={setDocumentDrawerMounted}
                     previewType={documentPreview.type}
                     filePath={documentPreview.filePath}
                     sessionId={previewOwner?.sessionId}
@@ -2314,6 +2318,7 @@ export default function App() {
                     theme={isDark ? 'dark' : 'light'}
                   />
                 )}
+              </AnimatePresence>
             </div>
             <ResetConfirmationDialog
               open={showResetDialog}
