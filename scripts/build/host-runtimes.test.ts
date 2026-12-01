@@ -16,16 +16,26 @@ import {
   DUGITE_NATIVE_VERSION,
   GIT_FOR_WINDOWS_VERSION,
   HOST_RUNTIME_TREE_FORMAT,
+  OFFICE_PACKAGES_MANIFEST_FILE,
+  PYTHON_MINOR_VERSION,
   PYTHON_STANDALONE_TAG,
   PYTHON_STANDALONE_VERSION,
+  buildOfficePythonInstallArgs,
+  computeLockfileSha256,
   copyRuntimeTree,
   getGitArtifact,
+  getOfficePythonLockfilePath,
   getPythonArtifact,
+  getPythonRuntimeSpec,
+  getPythonSitePackagesDir,
   hasHostRuntimeArtifacts,
+  parseOfficePythonLockfile,
+  pruneOfficePythonSitePackages,
   replaceTree,
   resolveBundleConfig,
   shouldPreserveRuntimeSymlinks,
   stampMatches,
+  writeOfficePackagesManifest,
 } from './host-runtimes.ts'
 
 const repoRoot = join(import.meta.dir, '../..')
@@ -140,13 +150,24 @@ describe('bundled host runtime artifacts', () => {
     expect(serverIndex).toContain('ensureUserPythonVenv')
   })
 
-  it('quotes uv wrappers so UV_PYTHON paths with spaces stay intact', () => {
+  it('uses CRAFT_OFFICE_PYTHON -s offline fast path and keeps quoted uv fallback', () => {
     const binDir = join(repoRoot, 'apps/electron/resources/bin')
-    for (const name of ['markitdown', 'pdf-tool', 'img-tool', 'doc-diff', 'ical-tool']) {
+    const wrappers: Array<[string, string]> = [
+      ['markitdown', 'markitdown_cli.py'],
+      ['pdf-tool', 'pdf_tool.py'],
+      ['img-tool', 'img_tool.py'],
+      ['doc-diff', 'doc_diff.py'],
+      ['ical-tool', 'ical_tool.py'],
+    ]
+    for (const [name, script] of wrappers) {
       const sh = readFileSync(join(binDir, name), 'utf8')
+      expect(sh).toContain('if [ -n "${CRAFT_OFFICE_PYTHON:-}" ] && [ -x "$CRAFT_OFFICE_PYTHON" ]')
+      expect(sh).toContain(`exec "$CRAFT_OFFICE_PYTHON" -s "$CRAFT_SCRIPTS/${script}" "$@"`)
       expect(sh).toContain('PYTHON="${UV_PYTHON:-3.12}"')
       expect(sh).toContain('exec "$CRAFT_UV" run --python "$PYTHON"')
       const cmd = readFileSync(join(binDir, `${name}.cmd`), 'utf8')
+      expect(cmd).toContain('if defined CRAFT_OFFICE_PYTHON')
+      expect(cmd).toContain(`"%CRAFT_OFFICE_PYTHON%" -s "%CRAFT_SCRIPTS%\\${script}" %*`)
       expect(cmd).toContain('if defined UV_PYTHON')
       expect(cmd).toContain('"%CRAFT_UV%" run --python "%UV_PYTHON%"')
     }
@@ -172,8 +193,22 @@ describe('bundled host runtime artifacts', () => {
   })
 })
 
+const canCreateSymlinks = (() => {
+  if (process.platform !== 'win32') return true
+  const probe = mkdtempSync(join(tmpdir(), 'symlink-probe-'))
+  try {
+    writeFileSync(join(probe, 'target'), 'ok')
+    symlinkSync('target', join(probe, 'link'))
+    return true
+  } catch {
+    return false
+  } finally {
+    rmSync(probe, { recursive: true, force: true })
+  }
+})()
+
 describe('copyRuntimeTree', () => {
-  it('preserves POSIX in-tree file symlinks and skips unsafe or dangling links', () => {
+  it.skipIf(!canCreateSymlinks)('preserves POSIX in-tree file symlinks and skips unsafe or dangling links', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'git-runtime-preserve-'))
     try {
       const source = join(tmp, 'extract')
@@ -207,7 +242,7 @@ describe('copyRuntimeTree', () => {
     }
   })
 
-  it('keeps Windows flattening of in-tree file links while still skipping Unix vfs links', () => {
+  it.skipIf(!canCreateSymlinks)('keeps Windows flattening of in-tree file links while still skipping Unix vfs links', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'git-runtime-flatten-'))
     try {
       const source = join(tmp, 'extract')
@@ -232,7 +267,7 @@ describe('copyRuntimeTree', () => {
     expect(shouldPreserveRuntimeSymlinks('darwin')).toBe(true)
     expect(shouldPreserveRuntimeSymlinks('linux')).toBe(true)
     expect(shouldPreserveRuntimeSymlinks('win32')).toBe(false)
-    expect(HOST_RUNTIME_TREE_FORMAT).toBe(2)
+    expect(HOST_RUNTIME_TREE_FORMAT).toBe(3)
 
     const tmp = mkdtempSync(join(tmpdir(), 'runtime-stamp-'))
     try {
@@ -258,7 +293,7 @@ describe('copyRuntimeTree', () => {
     }
   })
 
-  it('skips Git-for-Windows MSYS Unix symlinks that break cpSync dereference on Windows', () => {
+  it.skipIf(!canCreateSymlinks)('skips Git-for-Windows MSYS Unix symlinks that break cpSync dereference on Windows', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'git-runtime-copy-'))
     try {
       const source = join(tmp, 'extract')
@@ -306,7 +341,7 @@ describe('copyRuntimeTree', () => {
     }
   })
 
-  it('does not follow cyclic directory symlinks and still copies real files', () => {
+  it.skipIf(!canCreateSymlinks)('does not follow cyclic directory symlinks and still copies real files', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'git-runtime-cycle-'))
     try {
       const source = join(tmp, 'extract')
@@ -317,6 +352,165 @@ describe('copyRuntimeTree', () => {
       copyRuntimeTree(source, dest)
       expect(readFileSync(join(dest, 'bin', 'python3'), 'utf8')).toBe('python')
       expect(existsSync(join(dest, 'bin', 'loop'))).toBe(false)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('office-python offline preinstallation', () => {
+  const REQUIRED_OFFICE_PACKAGES = [
+    'python-pptx',
+    'python-docx',
+    'openpyxl',
+    'XlsxWriter',
+    'lxml',
+    'Pillow',
+    'pypdf',
+    'defusedxml',
+    'numpy',
+    'pandas',
+    'matplotlib',
+    'pypdfium2',
+    'img2pdf',
+    'click',
+    'markitdown',
+    'diff-match-patch',
+    'icalendar',
+    'python-dateutil',
+  ]
+
+  const DESKTOP_TARGETS = [
+    { platform: 'win32' as const, arch: 'x64' as const, triple: 'x86_64-pc-windows-msvc' },
+    { platform: 'darwin' as const, arch: 'arm64' as const, triple: 'aarch64-apple-darwin' },
+    { platform: 'darwin' as const, arch: 'x64' as const, triple: 'x86_64-apple-darwin' },
+    { platform: 'linux' as const, arch: 'x64' as const, triple: 'x86_64-unknown-linux-gnu' },
+  ]
+
+  it('ships valid SHA-256 hash-locked requirements for all 4 desktop platforms', () => {
+    for (const { platform, arch } of DESKTOP_TARGETS) {
+      const lockPath = getOfficePythonLockfilePath(platform, arch)
+      expect(existsSync(lockPath)).toBe(true)
+      const content = readFileSync(lockPath, 'utf8')
+      expect(content).toContain('--hash=sha256:')
+
+      const spec = getPythonRuntimeSpec(platform, arch)
+      expect(spec.lockfileSha256).toHaveLength(64)
+      expect(spec.lockfileHash8).toBe(spec.lockfileSha256.slice(0, 8))
+      expect(spec.version).toBe(`${PYTHON_STANDALONE_VERSION}+${PYTHON_STANDALONE_TAG}+office-${spec.lockfileHash8}`)
+      // Must satisfy host-runtime-cache.ts manifest version regex.
+      expect(spec.version).toMatch(/^[a-z0-9][a-z0-9.+_-]{0,79}$/i)
+
+      for (const pkg of REQUIRED_OFFICE_PACKAGES) {
+        expect(spec.packages[pkg]).toBeTruthy()
+      }
+    }
+  })
+
+  it('computes identical lockfile SHA-256 across CRLF and LF line endings', () => {
+    const lf = 'python-pptx==1.0.2 \\\n    --hash=sha256:abc\n'
+    const crlf = 'python-pptx==1.0.2 \\\r\n    --hash=sha256:abc\r\n'
+    expect(computeLockfileSha256(crlf)).toBe(computeLockfileSha256(lf))
+  })
+
+  it('parses lockfile entries with canonical casing and ignores comments/hashes', () => {
+    const parsed = parseOfficePythonLockfile([
+      '# generated by uv',
+      'pillow==12.3.0 \\',
+      '    --hash=sha256:111111',
+      '    # via matplotlib',
+      'xlsxwriter==3.3.5 \\',
+      '    --hash=sha256:222222',
+      'python-pptx==1.0.2 \\',
+      '    --hash=sha256:333333',
+    ].join('\n'))
+    expect(parsed).toEqual({
+      Pillow: '12.3.0',
+      'python-pptx': '1.0.2',
+      XlsxWriter: '3.3.5',
+    })
+  })
+
+  it('maps site-packages layout and assembles cross-platform uv pip install args', () => {
+    expect(getPythonSitePackagesDir('/vendor/python', 'win32')).toBe(join('/vendor/python', 'Lib', 'site-packages'))
+    expect(getPythonSitePackagesDir('/vendor/python', 'darwin')).toBe(join('/vendor/python', 'lib', `python${PYTHON_MINOR_VERSION}`, 'site-packages'))
+    expect(getPythonSitePackagesDir('/vendor/python', 'linux')).toBe(join('/vendor/python', 'lib', `python${PYTHON_MINOR_VERSION}`, 'site-packages'))
+
+    for (const { platform, arch, triple } of DESKTOP_TARGETS) {
+      const sitePackagesDir = getPythonSitePackagesDir('/vendor/python', platform)
+      const lockfilePath = getOfficePythonLockfilePath(platform, arch)
+      const args = buildOfficePythonInstallArgs({ sitePackagesDir, platform, arch, lockfilePath })
+      expect(args).toEqual([
+        'pip',
+        'install',
+        '--target',
+        sitePackagesDir,
+        '--python-platform',
+        triple,
+        '--python-version',
+        PYTHON_MINOR_VERSION,
+        '--only-binary',
+        ':all:',
+        '--require-hashes',
+        '--no-compile',
+        '--requirement',
+        lockfilePath,
+      ])
+    }
+  })
+
+  it('prunes __pycache__, .pyc/.pyo, tests/, and matplotlib sample_data without touching runtime modules', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'office-python-prune-'))
+    try {
+      const site = join(tmp, 'site-packages')
+      mkdirSync(join(site, 'pptx', '__pycache__'), { recursive: true })
+      mkdirSync(join(site, 'numpy', 'tests', 'data'), { recursive: true })
+      mkdirSync(join(site, 'matplotlib', 'mpl-data', 'sample_data'), { recursive: true })
+      mkdirSync(join(site, 'matplotlib', 'mpl-data', 'fonts'), { recursive: true })
+      writeFileSync(join(site, 'pptx', '__init__.py'), 'VERSION = "1.0.2"\n')
+      writeFileSync(join(site, 'pptx', '__pycache__', '__init__.cpython-312.pyc'), 'bytecode')
+      writeFileSync(join(site, 'pptx', 'stale.pyc'), 'bytecode')
+      writeFileSync(join(site, 'pptx', 'stale.pyo'), 'bytecode')
+      writeFileSync(join(site, 'numpy', '__init__.py'), '# numpy')
+      writeFileSync(join(site, 'numpy', 'tests', 'test_core.py'), '# test')
+      writeFileSync(join(site, 'matplotlib', 'mpl-data', 'sample_data', 'big.csv'), '1,2,3')
+      writeFileSync(join(site, 'matplotlib', 'mpl-data', 'fonts', 'DejaVuSans.ttf'), 'font')
+
+      const result = pruneOfficePythonSitePackages(site)
+      expect(result.removedDirs).toBe(3)
+      expect(result.removedFiles).toBe(2)
+
+      expect(existsSync(join(site, 'pptx', '__init__.py'))).toBe(true)
+      expect(existsSync(join(site, 'numpy', '__init__.py'))).toBe(true)
+      expect(existsSync(join(site, 'matplotlib', 'mpl-data', 'fonts', 'DejaVuSans.ttf'))).toBe(true)
+      expect(existsSync(join(site, 'pptx', '__pycache__'))).toBe(false)
+      expect(existsSync(join(site, 'pptx', 'stale.pyc'))).toBe(false)
+      expect(existsSync(join(site, 'pptx', 'stale.pyo'))).toBe(false)
+      expect(existsSync(join(site, 'numpy', 'tests'))).toBe(false)
+      expect(existsSync(join(site, 'matplotlib', 'mpl-data', 'sample_data'))).toBe(false)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('writes .selection-office-packages.json manifest into vendor/python', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'office-python-manifest-'))
+    try {
+      const spec = getPythonRuntimeSpec('win32', 'x64')
+      writeOfficePackagesManifest(tmp, {
+        pythonVersion: PYTHON_STANDALONE_VERSION,
+        pythonTag: PYTHON_STANDALONE_TAG,
+        platform: 'win32-x64',
+        lockfileSha256: spec.lockfileSha256,
+        lockfileHash8: spec.lockfileHash8,
+        packages: spec.packages,
+      })
+      const manifestPath = join(tmp, OFFICE_PACKAGES_MANIFEST_FILE)
+      expect(existsSync(manifestPath)).toBe(true)
+      const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'))
+      expect(parsed.pythonVersion).toBe(PYTHON_STANDALONE_VERSION)
+      expect(parsed.lockfileHash8).toBe(spec.lockfileHash8)
+      expect(parsed.packages['python-pptx']).toBe(spec.packages['python-pptx'])
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }

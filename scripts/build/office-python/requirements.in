@@ -1,0 +1,33 @@
+# Selection bundled offline Python 3.12 Office & document-tooling dependencies.
+# Regenerate all 4 platform hash-locked requirements files with:
+#   bun scripts/build/office-python/regenerate-locks.ts
+#
+# All packages MUST resolve to prebuilt binary wheels (--only-binary :all:) on
+# win32-x64, darwin-arm64, darwin-x64, and linux-x64 for CPython 3.12.
+
+# --- Tier 1: Office 三件套 (PPT / Word / Excel) + XML / Image / PDF ---
+python-pptx>=1.0.2,<2
+python-docx>=1.2.0,<2
+openpyxl>=3.1.5,<4
+XlsxWriter>=3.2.0,<4
+lxml>=5.3.1,<6
+Pillow>=11.3.0,<13
+pypdf>=6.7.0,<7
+defusedxml>=0.7.1,<1
+
+# --- Tier 2: Data analysis & publication-grade charts ---
+numpy>=2.0.0,<3
+pandas>=2.2.0,<4
+matplotlib>=3.9.0,<4
+
+# --- Tier 3: Bundled CLI script dependencies (PEP 723 offline parity) ---
+# pdf_tool.py
+pypdfium2>=5.5.0,<6
+img2pdf>=0.5.0,<1
+click>=8.3.0,<9
+# doc_diff.py & markitdown_cli.py
+markitdown[pdf,pptx,docx,xlsx]>=0.1.5,<0.2
+diff-match-patch>=20241021
+# ical_tool.py
+icalendar>=7.0.0,<8
+python-dateutil>=2.9.0,<3
