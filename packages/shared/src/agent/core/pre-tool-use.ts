@@ -23,6 +23,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { expandPath } from '../../utils/paths.ts';
+import { resolveBundledOfficecliSkillRead } from '../../utils/officecli.ts';
 import {
   detectConfigFileType,
   detectAppConfigFileType,
@@ -40,6 +41,7 @@ import { FEATURE_FLAGS } from '../../feature-flags.ts';
 import { i18n } from '../../i18n/index.ts';
 import en from '../../i18n/locales/en.json';
 import { extractSimpleCommandsStrict } from '../bash-validator.ts';
+import { pptVisualQaViolation } from '../ppt-visual-qa-policy.ts';
 import { complexToolCapability, complexCapabilityError, type WorkModeSession } from '../../sessions/work-mode.ts';
 import { isGitHubShellWrite, SESSION_TOOL_NAMES } from '@craft-agent/session-tools-core';
 import { AGENTS_PLUGIN_NAME } from '../../skills/types.ts';
@@ -196,6 +198,16 @@ export function expandToolPaths(
     updatedInput = { ...(updatedInput || input), path: expandedPath };
   }
 
+  const withExpansions = updatedInput || input;
+  for (const key of ['file_path', 'path'] as const) {
+    const value = withExpansions[key];
+    if (typeof value !== 'string') continue;
+    const rewritten = resolveBundledOfficecliSkillRead(value);
+    if (!rewritten || rewritten === value) continue;
+    onDebug?.(`OfficeCLI skill path: ${value} → ${rewritten}`);
+    updatedInput = { ...(updatedInput || input), [key]: rewritten };
+  }
+
   return {
     modified: updatedInput !== null,
     input: updatedInput || input,
@@ -214,7 +226,7 @@ export function expandToolPaths(
  *   1. Workspace: {workspaceRoot}/skills/{slug}/ → plugin name from plugin.json
  *   2. Project:   {workingDir}/.agents/skills/{slug}/ → plugin name = ".agents"
  *   3. Global:    ~/.agents/skills/{slug}/ → plugin name = ".agents"
- *   4. Bundled:   app resources/skills/{slug}/ → plugin name = ".agents"
+ *   4. Bundled:   app resources/skills/{slug}/ or officecli/<version>/skills/{slug}/ → plugin name = ".agents"
  *
  * This function resolves the bare slug to the correct plugin prefix by checking
  * which directory actually contains the skill. It also handles re-qualifying
@@ -287,7 +299,7 @@ function resolveSkillPlugin(
     return `${workspaceSlug}:${bareSlug}`;
   }
 
-  // 3. Bundled: app resources/skills/{slug}/SKILL.md
+  // 3. Bundled: app resources/skills/{slug}/SKILL.md or officecli official skills
   if (resolveBundledSkillMdPath(bareSlug)) {
     return `${AGENTS_PLUGIN_NAME}:${bareSlug}`;
   }
@@ -746,6 +758,14 @@ export function runPreToolUseChecks(ctx: PreToolUseInput): PreToolUseCheckResult
     );
     if (githubWrite || isGitHubShellWrite(commands, ctx.workingDirectory ?? ctx.workspaceRootPath ?? process.cwd())) return { type: 'block', reason: (i18n.isInitialized && i18n.t('errors.githubAppWriteRequired')) || en['errors.githubAppWriteRequired'] };
   }
+
+  const visualQaBlock = pptVisualQaViolation(
+    ctx.toolName,
+    ctx.input,
+    ctx.backendMetadata,
+    ctx.supportsImages,
+  );
+  if (visualQaBlock) return { type: 'block', reason: visualQaBlock };
 
   const capability = complexToolCapability(ctx.toolName);
   if (capability) {

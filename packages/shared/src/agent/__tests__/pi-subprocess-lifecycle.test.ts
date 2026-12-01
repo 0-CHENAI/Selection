@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PiAgent } from '../pi-agent.ts';
 import * as configStorage from '../../config/storage.ts';
+import { resolveOfficecliBinary } from '../../utils/officecli.ts';
 
 function fixture(code: string) {
   // Node reports physical cwd; macOS tmpdir() commonly uses the /var symlink.
@@ -73,7 +74,7 @@ describe('Pi subprocess lifecycle fault injection', () => {
     } finally { await f.cleanup(); browserSetting.mockRestore(); }
   });
 
-  it('passes confined shell directory and CRAFT_OFFICE_PYTHON without OfficeCLI overrides', async () => {
+  it.skipIf(!resolveOfficecliBinary({ trustEnvironment: false }))('passes the Office candidate and trusted runtime into its confined subprocess', async () => {
     const f = fixture(`
       require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
         const message = JSON.parse(line);
@@ -83,15 +84,18 @@ describe('Pi subprocess lifecycle fault injection', () => {
       });
     `);
     f.internal.config.isolatedShellDirectory = f.root;
+    f.internal.config.isolatedOfficeDocumentPath = join(f.root, 'candidate.docx');
     f.internal.config.denyExternalBrowsers = true;
+    f.internal.config.envOverrides = { CRAFT_OFFICECLI: '/untrusted/officecli' };
     const sent: any[] = [];
     const send = f.internal.send.bind(f.internal);
     f.internal.send = (command: unknown) => { sent.push(command); send(command); };
     try {
       await f.internal.ensureSubprocess(2000);
       const init = sent.find(command => command.type === 'init');
-      expect(init.isolatedOfficeDocument).toBeUndefined();
+      expect(init.isolatedOfficeDocument).toEqual({ path: join(f.root, 'candidate.docx'), binary: resolveOfficecliBinary({ trustEnvironment: false }) });
       expect(init.isolatedShellDirectory).toBe(f.root);
+      expect(init.plansFolderPath).toBe(join(f.root, '.qa', 'plans'));
       expect(init.denyExternalBrowsers).toBe(true);
     } finally { await f.cleanup(); }
   });

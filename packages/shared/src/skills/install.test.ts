@@ -359,7 +359,7 @@ test("portable collisions, outside resources and protected names are rejected", 
   expect(
     (
       await runSkillInstall(
-        { source: f.source, slug: "office" },
+        { source: f.source, slug: "officecli-docx" },
         f.ctx,
         true,
       )

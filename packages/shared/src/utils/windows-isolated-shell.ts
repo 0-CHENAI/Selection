@@ -1,8 +1,8 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import type { BashOperations } from '@earendil-works/pi-coding-agent'
 import { withIsolatedPythonHome } from './isolated-python-env'
 
@@ -447,7 +447,7 @@ public static class SelectionWindowsSandbox {
       if (flushCommand.Length > 0) {
         var flushCode = RunProcess(primary, job, flushCommand, cwd);
         if (flushCode != 0) {
-          Console.Error.WriteLine("Candidate flush failed; command output is shown above.");
+          Console.Error.WriteLine("Office candidate flush failed; OfficeCLI output is shown above.");
           return (int)flushCode;
         }
       }
@@ -494,6 +494,22 @@ function rejectHardLinks(directory: string): void {
     if (entry.isDirectory()) rejectHardLinks(path)
     else if (entry.isFile() && statSync(path).nlink > 1) throw new Error(`Windows isolated Shell cannot safely grant a hard-linked file: ${path}`)
   }
+}
+
+function stageOfficecliWrapper(scratch: string): string {
+  const names = ['officecli-wrapper.ts', 'officecli-heading-repair.ts'] as const
+  const managedWrapper = process.env.CRAFT_OFFICECLI
+  const candidates = [
+    ...(managedWrapper ? [join(dirname(managedWrapper), '..', 'scripts')] : []),
+    join(process.cwd(), 'apps', 'electron', 'resources', 'scripts'),
+    join(process.cwd(), 'resources', 'scripts'),
+  ]
+  const sourceDirectory = candidates.find(candidate => names.every(name => existsSync(join(candidate, name))))
+  if (!sourceDirectory) return ''
+  const destination = join(scratch, 'officecli-wrapper')
+  mkdirSync(destination)
+  for (const name of names) copyFileSync(join(sourceDirectory, name), join(destination, name))
+  return join(destination, names[0])
 }
 
 function powerShellArguments(script: string): string[] {
@@ -593,6 +609,7 @@ export function createWindowsIsolatedShell(directory: string, options: { denyExt
   let assembly = ''
   let rootCapability = ''
   let tempCapability = ''
+  let officecliWrapper = ''
   let recoveryDirectory = ''
   let journal = ''
   let ready = ''
@@ -620,7 +637,9 @@ export function createWindowsIsolatedShell(directory: string, options: { denyExt
     XDG_CONFIG_HOME: join(home, '.config'),
     DOTNET_CLI_HOME: home,
     DOTNET_EnableDiagnostics: '0',
+    OFFICECLI_NO_AUTO_RESIDENT: '1',
     SELECTION_WINDOWS_SANDBOX: '1',
+    SELECTION_OFFICECLI_WRAPPER: officecliWrapper,
     PYTHONDONTWRITEBYTECODE: '1',
     COMSPEC: join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe'),
   })
@@ -697,6 +716,7 @@ export function createWindowsIsolatedShell(directory: string, options: { denyExt
     mkdirSync(join(home, 'AppData', 'Roaming'), { recursive: true })
     mkdirSync(join(home, 'AppData', 'Local'), { recursive: true })
     mkdirSync(scratch)
+    officecliWrapper = stageOfficecliWrapper(scratch)
     assembly = join(launcher, 'sandbox.dll')
     const identity = randomUUID()
     rootCapability = capability(`root:${root.toLowerCase()}:${identity}`)

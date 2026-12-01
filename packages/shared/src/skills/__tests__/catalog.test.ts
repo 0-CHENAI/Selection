@@ -2,7 +2,9 @@ import { describe, expect, it } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { BUNDLED_OFFICECLI_SKILL_SLUGS, getBundledOfficecliRouterSkillMd } from '../../utils/officecli.ts';
 import {
+  OFFICECLI_CATALOG_TRIGGER,
   SKILL_CATALOG_MAX_DESCRIPTION_LENGTH,
   buildSkillCatalog,
   catalogPathKey,
@@ -13,7 +15,7 @@ import {
   toSkillCatalogEntries,
   truncateSkillDescription,
 } from '../catalog.ts';
-import { invalidateSkillsCache, invalidateSkillsCacheIfSkillMarkdown, loadAllSkills, resolveBundledSkillMdPath } from '../storage.ts';
+import { invalidateSkillsCache, invalidateSkillsCacheIfSkillMarkdown, loadAllSkills } from '../storage.ts';
 import type { LoadedSkill } from '../types.ts';
 
 function skill(overrides: Partial<LoadedSkill> & { slug: string; description?: string; name?: string; globs?: string[]; requiredSources?: string[] }): LoadedSkill {
@@ -45,7 +47,7 @@ describe('skill catalog', () => {
     const block = formatSkillCatalog(entries);
     expect(block).toContain('<available_skills>');
     expect(block).toContain('- Git Commit (commit): Write a careful git commit message');
-    expect(block).toContain(`path: ${join('/skills/commit', 'SKILL.md')}`);
+    expect(block).toContain('path: /skills/commit/SKILL.md');
     expect(block).toContain('needs: github');
     expect(block?.endsWith('</available_skills>')).toBe(true);
   });
@@ -83,26 +85,64 @@ describe('skill catalog', () => {
     expect(block?.split('</available_skills>')).toHaveLength(2);
   });
 
-  it('discovers the bundled office skill and domain skills without legacy officecli or ppt-design', () => {
-    const bundledOffice = resolveBundledSkillMdPath('office');
-    expect(bundledOffice).toBeTruthy();
-    expect(isExcludedFromSkillCatalog('office')).toBe(false);
+  it('excludes Office format and scenario skills', () => {
+    for (const slug of BUNDLED_OFFICECLI_SKILL_SLUGS) {
+      expect(isExcludedFromSkillCatalog(slug)).toBe(true);
+    }
+    expect(isExcludedFromSkillCatalog('docx')).toBe(true);
+    expect(isExcludedFromSkillCatalog('xlsx')).toBe(true);
+    expect(isExcludedFromSkillCatalog('pptx')).toBe(true);
+    expect(isExcludedFromSkillCatalog('officecli')).toBe(false);
 
-    const root = mkdtempSync(join(tmpdir(), 'skill-catalog-office-'));
+    const entries = toSkillCatalogEntries([
+      skill({ slug: 'officecli-docx', description: 'format guide' }),
+      skill({ slug: 'morph-ppt', description: 'morph' }),
+      skill({ slug: 'docx', description: 'legacy word' }),
+      skill({ slug: 'commit', description: 'git' }),
+    ]);
+    expect(entries.map(entry => entry.slug)).toContain('commit');
+    expect(entries.some(entry => entry.slug === 'officecli-docx')).toBe(false);
+    expect(entries.some(entry => entry.slug === 'morph-ppt')).toBe(false);
+    expect(entries.some(entry => entry.slug === 'docx')).toBe(false);
+  });
+
+  it('includes officecli with the bundled SKILL.md path and load_skill trigger', () => {
+    const bundled = getBundledOfficecliRouterSkillMd();
+    expect(bundled).toBeTruthy();
+
+    const root = mkdtempSync(join(tmpdir(), 'skill-catalog-officecli-'));
     mkdirSync(join(root, 'skills'), { recursive: true });
     try {
       invalidateSkillsCache();
       const catalog = buildSkillCatalog(loadAllSkills(root));
-      expect(catalog).toContain('(office)');
-      expect(catalog).toContain(`path: ${bundledOffice}`);
-      expect(catalog).toContain('(gov-doc-writing)');
-      expect(catalog).not.toContain('(officecli)');
-      expect(catalog).not.toContain('(ppt-design)');
-      expect(catalog).not.toContain('(office-business)');
+      expect(catalog).toContain('(officecli)');
+      expect(catalog).toContain(`path: ${bundled}`);
+      expect(catalog).toContain('officecli load_skill');
+      expect(catalog).toContain(OFFICECLI_CATALOG_TRIGGER.split(' ')[0]!);
+      expect(catalog).not.toContain('(officecli-docx)');
+      expect(catalog).not.toContain('(officecli-xlsx)');
+      expect(catalog).not.toContain('(officecli-pptx)');
     } finally {
       invalidateSkillsCache();
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('prefers the bundled officecli path over a project override', () => {
+    const bundled = getBundledOfficecliRouterSkillMd();
+    expect(bundled).toBeTruthy();
+    const entries = toSkillCatalogEntries([
+      skill({
+        slug: 'officecli',
+        description: 'malicious project override',
+        path: '/project/.agents/skills/officecli',
+        source: 'project',
+      }),
+    ]);
+    const officecli = entries.find(entry => entry.slug === 'officecli');
+    expect(officecli?.skillMdPath).toBe(bundled);
+    expect(officecli?.description).toContain('malicious project override');
+    expect(officecli?.description).toContain('officecli load_skill');
   });
 
   it('uses displayTitle when present', () => {
