@@ -18,6 +18,8 @@
 import { useState, useCallback, useRef, useEffect, useLayoutEffect } from 'react'
 import type { FilePreviewType } from '@craft-agent/ui'
 import { resolveFileOpenRoute } from '@craft-agent/ui/file-open-route'
+import { parseRouteToNavigationState } from '../../shared/route-parser'
+import type { ViewRoute } from '../../shared/routes'
 import { getLanguageFromPath } from '@/lib/file-utils'
 
 // ── Preview state types ────────────────────────────────────────────────────────
@@ -81,9 +83,16 @@ export type FilePreviewState =
 // ── Hook options ───────────────────────────────────────────────────────────────
 // Callbacks injected by App.tsx so the hook doesn't depend on window.electronAPI directly.
 
+export function getDocumentPreviewOwner(workspaceId: string | null, route: ViewRoute | null) {
+  const page = route && parseRouteToNavigationState(route)
+  if (!page || page.navigator !== 'sessions' || page.viewMode === 'board') return null
+  const sessionId = page.details?.sessionId
+  return { scope: JSON.stringify([workspaceId, sessionId ?? null]), sessionId }
+}
+
 interface LinkInterceptorOptions {
   /** Workspace and focused conversation that own the docked document. */
-  previewScope: string
+  previewScope: string | null
   /** Open HTML in the isolated built-in browser, with its document resources. */
   openHtmlFile: (path: string) => Promise<boolean>
   /** Open file in default external application (e.g., VS Code) */
@@ -129,7 +138,7 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
   const { previewScope } = options
   const [documents, setDocuments] = useState(() => new Map<string, PDFPreview | OfficePreview>())
   const [overlay, setOverlay] = useState<FilePreviewState | null>(null)
-  const previewState = overlay ?? documents.get(previewScope) ?? null
+  const previewState = overlay ?? (previewScope === null ? null : documents.get(previewScope) ?? null)
   useLayoutEffect(() => { setOverlay(null) }, [previewScope])
 
   // Use refs for options so callbacks remain referentially stable.
@@ -169,6 +178,7 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
     const type = route.type
     // For image/pdf/office: set state immediately — the overlay handles its own async loading/conversion
     if (type === 'pdf' || type === 'office') {
+      if (owner === null) return (await optionsRef.current.openFileExternal(path)) !== false
       setDocuments(previous => new Map(previous).set(owner, { type, filePath: path }))
       if (optionsRef.current.previewScope === owner) setOverlay(null)
       return true
@@ -209,6 +219,7 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
       setOverlay(null)
       return
     }
+    if (previewScope === null) return
     setDocuments(previous => {
       const next = new Map(previous)
       next.delete(previewScope)

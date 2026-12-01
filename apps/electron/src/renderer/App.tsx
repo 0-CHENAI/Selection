@@ -72,7 +72,7 @@ import {
   showBackgroundFinishedChipAtom,
   pushBackgroundFinishedAtom,
 } from '@/atoms/background-finished'
-import { focusedSessionIdAtom, visibleSessionIdsAtom } from '@/atoms/panel-stack'
+import { focusedPanelRouteAtom, visibleSessionIdsAtom } from '@/atoms/panel-stack'
 import { getSessionTitle } from '@/utils/session'
 import { extractBadges } from '@/lib/mentions'
 import { getDefaultStore } from 'jotai'
@@ -84,7 +84,7 @@ import {
   DocumentFormattedMarkdownOverlay,
   JSONPreviewOverlay,
 } from '@craft-agent/ui'
-import { useLinkInterceptor, type FilePreviewState } from '@/hooks/useLinkInterceptor'
+import { getDocumentPreviewOwner, useLinkInterceptor, type FilePreviewState } from '@/hooks/useLinkInterceptor'
 import { openHtmlFileWithFallback } from '@/lib/open-html-file'
 import { useTransportConnectionState } from '@/hooks/useTransportConnectionState'
 import { useStaleSessionRecovery } from '@/hooks/useStaleSessionRecovery'
@@ -1809,10 +1809,10 @@ export default function App() {
   // Centralized link interceptor: classifies file types and decides whether to
   // show an in-app preview overlay or open externally. Replaces the old
   // handleOpenFile/handleOpenUrl that always opened in external apps.
-  const previewSessionId = useAtomValue(focusedSessionIdAtom)
-  const previewScope = JSON.stringify([windowWorkspaceId, previewSessionId])
+  const focusedRoute = useAtomValue(focusedPanelRouteAtom)
+  const previewOwner = useMemo(() => getDocumentPreviewOwner(windowWorkspaceId, focusedRoute), [windowWorkspaceId, focusedRoute])
   const linkInterceptor = useLinkInterceptor({
-    previewScope,
+    previewScope: previewOwner?.scope ?? null,
     openHtmlFile: async (path) => {
       try {
         const destination = await openHtmlFileWithFallback(path, window.electronAPI)
@@ -2304,10 +2304,10 @@ export default function App() {
               {/* Right-side expandable document preview drawer for Office & PDF files (DeepSeek Harness pattern) */}
               {documentPreview && (
                   <DocumentPreviewDrawer
-                    key={previewScope}
+                    key={previewOwner?.scope}
                     previewType={documentPreview.type}
                     filePath={documentPreview.filePath}
-                    sessionId={previewSessionId ?? undefined}
+                    sessionId={previewOwner?.sessionId}
                     loadPdfData={linkInterceptor.readFileBinary}
                     onOpenExternal={linkInterceptor.openFileExternal}
                     onClose={linkInterceptor.closePreview}
