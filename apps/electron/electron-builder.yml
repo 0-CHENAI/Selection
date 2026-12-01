@@ -46,6 +46,10 @@ files:
   - resources/bin/img-tool.cmd
   - resources/bin/ical-tool
   - resources/bin/ical-tool.cmd
+  - resources/bin/officecli
+  - resources/bin/officecli.cmd
+  - resources/bin/officecli-morph-helper
+  - resources/bin/officecli-morph-helper.cmd
   # Prebuilt native macOS switch addon (universal2, N-API ABI-stable)
   - resources/native/**/*
   # Include bundled uv binary (platform-specific, only the relevant one ships per build)
@@ -65,6 +69,8 @@ files:
   # prior desktop release into the next app bundle.
   - "!release/**"
   - "!release-swarm-preview/**"
+  # Archived PPT samples stay in git and are omitted from the installer.
+  - "!**/ppt-design/styles/_archive/**"
 
 # Why extraResources instead of `files`: since electron-builder v20.15.2,
 # `node_modules` directories are auto-excluded from `files`. extraResources
@@ -130,6 +136,7 @@ mac:
     - "!vendor/python/**/*"
     - "!release/**"
     - "!release-swarm-preview/**"
+    - "!**/ppt-design/styles/_archive/**"
   # Use predictable naming for macOS packages (applies to zip; dmg uses its own config below)
   artifactName: "Selection-${arch}.${ext}"
   # Code signing & notarization (disabled by default for local builds)
@@ -183,6 +190,7 @@ win:
     - "!**/resources/bin/win32-x64/**"
     - "!release/**"
     - "!release-swarm-preview/**"
+    - "!**/ppt-design/styles/_archive/**"
   # Copy executables as extraResources to avoid EBUSY file locking (see comment above)
   extraResources:
     - from: node_modules/@vscode/ripgrep
@@ -229,3 +237,4 @@ linux:
     - "!vendor/python/**/*"
     - "!release/**"
     - "!release-swarm-preview/**"
+    - "!**/ppt-design/styles/_archive/**"

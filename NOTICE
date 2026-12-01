@@ -16,25 +16,7 @@ to their respective licenses.
 
 ---
 
-LibreOffice Kit (MPL-2.0 Section 3.2(a) Notice)
-
-Packaged builds of Selection include unmodified `@deepseek-ai/libreoffice-kit@0.2.4`
-and a single target-platform native engine package under:
-  resources/app/node_modules/@deepseek-ai/libreoffice-kit*
-
-Covered MPL-2.0 components (including the prebuilt LibreOffice Core engine and
-`fontdefs.cxx`) retain their upstream licenses and source descriptors in the
-packaged engine directory (`licenses/LibreOffice-MPL-2.0.txt`,
-`licenses/DeepSeek-Harness-MIT.txt`, `licenses/LibreOffice-third-party.html`,
-and `sources/core-source.json`). Corresponding Source Form is publicly available at:
-  - https://github.com/deepseek-ai/dsh-libreoffice-kit (tag 0.2.4)
-  - https://github.com/LibreOffice/core.git (commit bce0998afefdbc355585ca324285661a2170ba77)
-
----
-
-Bundled host runtimes (Git 2.56.1, CPython 3.12.16) and preinstalled Python
-Office and data-analysis libraries (`python-pptx`, `python-docx`, `openpyxl`,
-`XlsxWriter`, `lxml`, `Pillow`, `pypdf`, `defusedxml`, `numpy`, `pandas`,
-`matplotlib`, `pypdfium2`, `markitdown`, and transitive dependencies) retain
-their respective licenses and notices. See
-apps/electron/resources/licenses/NOTICE.txt for full details.
+Bundled presentation templates and adapted design guidance retain their
+upstream notices. See apps/electron/resources/skills/ppt-design/ATTRIBUTION.md
+for source snapshots and modification scope, and that directory's NOTICE,
+LICENSE, and licenses/ for the retained MIT and Apache-2.0 license texts.
