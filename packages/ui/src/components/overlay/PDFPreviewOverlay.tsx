@@ -606,7 +606,7 @@ export function PDFPreviewOverlay({
         />
         <Dialog.Content
           aria-describedby={undefined}
-          className="fixed inset-6 sm:inset-10 flex flex-col overflow-hidden rounded-xl border border-foreground/10 bg-background shadow-3xl outline-none"
+          className="fixed inset-6 sm:inset-10 flex flex-col overflow-hidden rounded-xl border border-foreground/10 bg-background shadow-strong outline-none"
           style={{
             zIndex: 'var(--z-fullscreen, 350)',
             top: 'max(48px, 4vh)',

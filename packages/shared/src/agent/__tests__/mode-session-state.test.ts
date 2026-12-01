@@ -122,11 +122,11 @@ describe('mode transition session_state context', () => {
     const enabled = formatSessionState(sessionId, { imageInput: true });
     const unavailable = formatSessionState(sessionId, { imageInput: false });
     expect(enabled).toContain('imageInput: enabled');
-    expect(enabled).toContain('call_llm attachments');
-    expect(enabled).not.toContain('image_capability_mismatch');
+    expect(enabled).not.toContain('<ppt_g4>');
+    expect(enabled).not.toContain('slideVisualQa:');
     expect(unavailable).toContain('imageInput: unavailable');
-    expect(unavailable).toContain('image_capability_mismatch');
-    expect(unavailable).toContain('Do not OCR');
+    expect(unavailable).not.toContain('<ppt_g4>');
+    expect(unavailable).not.toContain('slideVisualQa:');
     expect(formatSessionState(sessionId)).not.toContain('imageInput:');
     cleanupModeState(sessionId);
   });

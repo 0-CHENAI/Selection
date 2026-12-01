@@ -132,8 +132,10 @@ function hasZipSignature(bytes: Uint8Array): boolean {
 
 /**
  * Fast, dependency-free PDF page count estimation for passthrough PDFs.
+ * Returns `null` when the PDF stores its page tree inside compressed object
+ * streams (`/ObjStm`) so callers can fall back to an exact pdf.js parse.
  */
-function countPdfPages(bytes: Uint8Array): number {
+function estimatePdfPagesFast(bytes: Uint8Array): number | null {
   const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('latin1')
 
   // Check root /Pages dictionary /Count values (max /Count in a /Type /Pages object is the document root)
@@ -161,7 +163,27 @@ function countPdfPages(bytes: Uint8Array): number {
   const leafMatches = text.match(/\/Type\s*\/Page\b(?!s)/g)
   if (leafMatches && leafMatches.length > 0) return leafMatches.length
 
-  return 1
+  return null
+}
+
+async function countPdfPagesAccurate(bytes: Uint8Array): Promise<number> {
+  const fast = estimatePdfPagesFast(bytes)
+  if (fast !== null) return fast
+
+  try {
+    const runtime = globalThis as typeof globalThis & { pdfjsWorker?: unknown }
+    runtime.pdfjsWorker ??= await import('pdfjs-dist/legacy/build/pdf.worker.mjs')
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
+    const task = getDocument({ data: bytes.slice(), useWorkerFetch: false, isEvalSupported: false })
+    try {
+      const doc = await task.promise
+      return Math.max(1, doc.numPages)
+    } finally {
+      await task.destroy()
+    }
+  } catch {
+    return 1
+  }
 }
 
 function parseExcelSheetAndRange(
@@ -753,7 +775,7 @@ class DefaultOfficeKitService implements OfficeKitService {
           `Input PDF "${input.path}" does not contain a valid %PDF- header.`,
         )
       }
-      const pageCount = countPdfPages(bytes)
+      const pageCount = await countPdfPagesAccurate(bytes)
       if (input.knownSha256 && input.knownSha256 === sha256) {
         return {
           path: input.path,
@@ -945,7 +967,7 @@ class DefaultOfficeKitService implements OfficeKitService {
           if (!hasPdfSignature(bytes)) {
             throw new OfficeKitError('invalid-document', `Invalid PDF header in "${input.path}".`)
           }
-          totalPages = countPdfPages(bytes)
+          totalPages = await countPdfPagesAccurate(bytes)
         } else {
           // Use cached renderPdf to obtain exact LibreOffice physical page count
           const pdfRes = await this.renderPdf({ path: input.path, signal: input.signal })

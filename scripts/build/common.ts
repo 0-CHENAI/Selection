@@ -746,20 +746,50 @@ export function copyPiAgentServer(config: BuildConfig): void {
   const koffiDest = join(piDestDir, 'node_modules', 'koffi');
   mkdirSync(koffiDest, { recursive: true });
 
-  // Copy koffi JS files
-  for (const entry of ['package.json', 'index.js', 'indirect.js', 'index.d.ts', 'lib']) {
+  // Copy koffi JS runtime files (supports both koffi 2.x `lib/` and koffi 3.x `src/koffi/`)
+  for (const entry of [
+    'package.json',
+    'index.js',
+    'index.cjs',
+    'indirect.js',
+    'indirect.cjs',
+    'index.d.ts',
+    'lib',
+    'src/koffi/index.cjs',
+    'src/koffi/index.js',
+    'src/koffi/indirect.cjs',
+    'src/koffi/indirect.js',
+    'src/koffi/src/static.cjs',
+    'src/koffi/src/static.js',
+    'src/koffi/src/trampolines.cjs',
+  ]) {
     const src = join(koffiSource, entry);
     if (existsSync(src)) {
-      cpSync(src, join(koffiDest, entry), { recursive: true });
+      const dst = join(koffiDest, entry);
+      mkdirSync(dirname(dst), { recursive: true });
+      cpSync(src, dst, { recursive: true });
     }
   }
 
-  // Copy only the target platform's native binary
+  // Copy only the target platform's native binary:
+  // 1) koffi 3.x ships prebuilt addons in scoped optional package `@koromix/koffi-<platform>-<arch>`
+  // 2) koffi 2.x ships prebuilt addons under `koffi/build/koffi/<platform>_<arch>`
   const targetDir = koffiPlatformDir(platform, arch);
+  const scopedPkgName = `koffi-${platform}-${arch}`;
+  const scopedSrc = join(rootDir, 'node_modules', '@koromix', scopedPkgName);
+  const scopedDest = join(piDestDir, 'node_modules', '@koromix', scopedPkgName);
   const nativeSrc = join(koffiSource, 'build', 'koffi', targetDir);
   const nativeDest = join(koffiDest, 'build', 'koffi', targetDir);
 
-  if (existsSync(nativeSrc)) {
+  if (existsSync(scopedSrc)) {
+    mkdirSync(dirname(scopedDest), { recursive: true });
+    cpSync(scopedSrc, scopedDest, { recursive: true });
+    const scopedBinary = join(scopedSrc, targetDir, 'koffi.node');
+    const sizeLabel = existsSync(scopedBinary)
+      ? ` (${(lstatSync(scopedBinary).size / 1024 / 1024).toFixed(1)}MB)`
+      : '';
+    console.log(`  Copied Pi bundle, document helpers, Photon WASM and @koromix/${scopedPkgName}${sizeLabel}`);
+  } else if (existsSync(nativeSrc)) {
     mkdirSync(nativeDest, { recursive: true });
     cpSync(nativeSrc, nativeDest, { recursive: true });
     const [nativeBinary] = readdirSync(nativeSrc);
@@ -768,10 +798,12 @@ export function copyPiAgentServer(config: BuildConfig): void {
     }
     const size = lstatSync(join(nativeSrc, nativeBinary)).size;
     console.log(`  Copied Pi bundle, document helpers, Photon WASM and koffi/${targetDir} (${(size / 1024 / 1024).toFixed(1)}MB)`);
-  } else {
+  } else if (existsSync(join(koffiSource, 'build'))) {
     console.warn(`  Warning: koffi native binary not found for ${targetDir}`);
     cpSync(join(koffiSource, 'build'), join(koffiDest, 'build'), { recursive: true });
     console.log('  Copied Pi bundle, document helpers, Photon WASM and koffi (all platforms as fallback)');
+  } else {
+    console.warn(`  Warning: koffi native binary not found for ${targetDir} (checked @koromix/${scopedPkgName} and koffi/build)`);
   }
 }
 

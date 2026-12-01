@@ -288,8 +288,8 @@ export function DocumentPreviewDrawer({
       className={cn(
         'flex flex-col min-w-0 min-h-0 bg-background overflow-hidden',
         isOverlay
-          ? 'absolute inset-0 z-modal border-t border-foreground/10 shadow-2xl'
-          : 'relative shrink-0 h-full border-l border-foreground/10 shadow-[-4px_0_16px_rgba(0,0,0,0.06)] dark:shadow-[-4px_0_20px_rgba(0,0,0,0.35)]',
+          ? 'absolute inset-0 z-modal border-t border-foreground/10 shadow-strong'
+          : 'relative shrink-0 h-full border-l border-foreground/10 shadow-middle',
         !isResizing && !isOverlay && 'transition-[width] duration-150 ease-out',
       )}
       style={isOverlay ? undefined : { width: layout.width }}

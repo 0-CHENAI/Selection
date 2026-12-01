@@ -4,14 +4,15 @@
  * Ensures PDF.js worker, CJK CMaps, standard fonts, ICC profiles, and WASM
  * decoders load 100% locally in Vite dev (`http://`), WebUI (`http(s)://`),
  * and packaged Electron (`file://`, `asar: false`) with zero external CDN calls.
+ *
+ * Intentionally avoids top-level `pdfjs-dist` or `?url` imports so non-browser
+ * Bun/Node test runners importing `@craft-agent/ui` never evaluate browser-only
+ * `DOMMatrix` or Vite asset query specifiers at module load time.
  */
-
-import pdfjsWorkerFallbackUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 
 export interface PdfjsAssetUrls {
   readonly baseUrl: string
   readonly workerUrl: string
-  readonly fallbackWorkerUrl: string
   readonly cMapUrl: string
   readonly standardFontDataUrl: string
   readonly wasmUrl: string
@@ -34,7 +35,6 @@ export function resolvePdfjsAssetUrls(baseUri?: string): PdfjsAssetUrls {
   return {
     baseUrl,
     workerUrl: `${baseUrl}pdf.worker.min.mjs`,
-    fallbackWorkerUrl: pdfjsWorkerFallbackUrl,
     cMapUrl: `${baseUrl}cmaps/`,
     standardFontDataUrl: `${baseUrl}standard_fonts/`,
     wasmUrl: `${baseUrl}wasm/`,
@@ -92,24 +92,32 @@ export function loadPdfWorkerSource(urls: PdfjsAssetUrls = resolvePdfjsAssetUrls
   if (cachedWorkerSourcePromise) return cachedWorkerSourcePromise
 
   const attempt = (async () => {
-    const candidates = [urls.workerUrl, urls.fallbackWorkerUrl].filter(
-      (candidate, index, arr): candidate is string => Boolean(candidate) && arr.indexOf(candidate) === index,
-    )
-    let lastError: unknown
-    for (const candidate of candidates) {
-      try {
-        const absoluteUrl = new URL(candidate, urls.baseUrl).href
-        const text = await loadLocalTextResource(absoluteUrl)
-        if (text.trim().length > 0) {
-          return text
-        }
-      } catch (error) {
-        lastError = error
+    try {
+      const absoluteUrl = new URL(urls.workerUrl, urls.baseUrl).href
+      const text = await loadLocalTextResource(absoluteUrl)
+      if (text.trim().length > 0) {
+        return text
       }
+    } catch (primaryError) {
+      // Fallback: try Vite `?url` asset import dynamically if `/pdfjs/` middleware isn't mounted
+      try {
+        const mod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url')
+        const fallbackUrl = mod?.default
+        if (typeof fallbackUrl === 'string' && fallbackUrl.length > 0) {
+          const absoluteFallback = new URL(fallbackUrl, urls.baseUrl).href
+          const text = await loadLocalTextResource(absoluteFallback)
+          if (text.trim().length > 0) {
+            return text
+          }
+        }
+      } catch {
+        // Report the primary error below
+      }
+      throw new Error(
+        `Failed to load local PDF.js worker script: ${primaryError instanceof Error ? primaryError.message : String(primaryError)}`,
+      )
     }
-    throw new Error(
-      `Failed to load local PDF.js worker script: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
-    )
+    throw new Error('Local PDF.js worker script was empty')
   })()
 
   cachedWorkerSourcePromise = attempt.catch((error) => {

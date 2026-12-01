@@ -74,6 +74,7 @@ describe('Pi subprocess lifecycle fault injection', () => {
   });
 
   it('passes confined shell directory and CRAFT_OFFICE_PYTHON without OfficeCLI overrides', async () => {
+    const browserSetting = spyOn(configStorage, 'getBrowserToolEnabled').mockReturnValue(false);
     const f = fixture(`
       require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
         const message = JSON.parse(line);
@@ -93,7 +94,7 @@ describe('Pi subprocess lifecycle fault injection', () => {
       expect(init.isolatedOfficeDocument).toBeUndefined();
       expect(init.isolatedShellDirectory).toBe(f.root);
       expect(init.denyExternalBrowsers).toBe(true);
-    } finally { await f.cleanup(); }
+    } finally { await f.cleanup(); browserSetting.mockRestore(); }
   });
 
   it('returns MCP pool sync failures to the session host', async () => {

@@ -13,7 +13,7 @@
  * - Cleanly destroys loading task, PDFWorker bridge, native Worker, and Blob URL.
  */
 
-import * as pdfjs from 'pdfjs-dist'
+import type { PDFDocumentLoadingTask, PDFWorker as PdfJsWorker } from 'pdfjs-dist'
 import { loadPdfWorkerSource, resolvePdfjsAssetUrls } from './assets'
 import type { PdfSession } from './document'
 
@@ -91,8 +91,8 @@ export function openPdf(
 
   let blobUrl: string | undefined
   let worker: Worker | undefined
-  let bridge: InstanceType<typeof pdfjs.PDFWorker> | undefined
-  let loading: ReturnType<typeof pdfjs.getDocument> | undefined
+  let bridge: PdfJsWorker | undefined
+  let loading: PDFDocumentLoadingTask | undefined
   let closing: Promise<void> | undefined
   let removeReady: (() => void) | undefined
 
@@ -145,12 +145,14 @@ export function openPdf(
 
   const initialize = async () => {
     stopped.throwIfAborted()
+    const pdfjs = await import('pdfjs-dist')
+    stopped.throwIfAborted()
     const assets = resolvePdfjsAssetUrls()
     // Always copy bytes so pdf.js transferring the underlying ArrayBuffer to the
     // Worker can never detach the caller's retained Uint8Array (e.g. StrictMode).
     const bytes = data.slice()
 
-    let workerBridge: InstanceType<typeof pdfjs.PDFWorker> | undefined
+    let workerBridge: PdfJsWorker | undefined
     if (typeof Worker !== 'undefined' && typeof pdfjs.PDFWorker?.create === 'function') {
       const workerSource = await loadPdfWorkerSource(assets)
       stopped.throwIfAborted()
