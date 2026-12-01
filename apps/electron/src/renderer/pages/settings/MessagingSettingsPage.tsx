@@ -63,7 +63,6 @@ export default function MessagingSettingsPage() {
         <div className="px-5 py-7 max-w-3xl mx-auto">
           <SettingsCard>
             <PlatformRow key={workspaceId + '-lark'} workspaceId={workspaceId} platform="lark" />
-            <CardSeparator />
             <PlatformRow key={workspaceId + '-weixin'} workspaceId={workspaceId} platform="weixin" />
           </SettingsCard>
         </div>

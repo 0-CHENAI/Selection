@@ -2,7 +2,7 @@ import { expect, it } from 'bun:test'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { getDocumentPreviewOwner, useLinkInterceptor } from '../useLinkInterceptor'
 
-it('restores each conversation’s document and closes only the active preview', async () => {
+function mountPreview(readFile: () => Promise<string> = async () => '') {
   let links!: ReturnType<typeof useLinkInterceptor>
   function Probe({ scope }: { scope: string | null }) {
     links = useLinkInterceptor({
@@ -11,7 +11,7 @@ it('restores each conversation’s document and closes only the active preview',
       openFileExternal: async () => true,
       openUrl: async () => {},
       showInFolder: async () => {},
-      readFile: async () => '',
+      readFile,
       readFileDataUrl: async () => '',
       readFileBinary: async () => new Uint8Array(),
     })
@@ -21,20 +21,26 @@ it('restores each conversation’s document and closes only the active preview',
   act(() => { tree = create(<Probe scope="A" />) })
   const select = (scope: string | null) => act(() => tree.update(<Probe scope={scope} />))
   const open = (path: string) => act(async () => { await links.handleOpenFile(path) })
+  return { tree, select, open, get links() { return links } }
+}
+
+it('restores each conversation’s document and closes only the active preview', async () => {
+  const preview = mountPreview()
+  const { open, select, tree } = preview
   try {
     await open('slides.pptx')
     select(null)
-    expect(links.previewState).toBeNull()
+    expect(preview.links.previewState).toBeNull()
     select('B')
-    expect(links.previewState).toBeNull()
+    expect(preview.links.previewState).toBeNull()
     await open('report.pdf')
     select('A')
-    expect(links.previewState).toEqual({ type: 'office', filePath: 'slides.pptx' })
-    act(() => links.closePreview())
+    expect(preview.links.previewState).toEqual({ type: 'office', filePath: 'slides.pptx' })
+    act(() => preview.links.closePreview())
     select('B')
-    expect(links.previewState).toEqual({ type: 'pdf', filePath: 'report.pdf' })
+    expect(preview.links.previewState).toEqual({ type: 'pdf', filePath: 'report.pdf' })
     select('A')
-    expect(links.previewState).toBeNull()
+    expect(preview.links.previewState).toBeNull()
   } finally {
     act(() => tree.unmount())
   }
@@ -48,4 +54,29 @@ it('keeps the draft preview separate from settings and other pages without a ses
   expect(getDocumentPreviewOwner('w', 'sources')).toBeNull()
   expect(getDocumentPreviewOwner('w', 'board')).toBeNull()
   expect(getDocumentPreviewOwner('w', null)).toBeNull()
+})
+
+it.each(['newer file', 'close', 'leave and return'])('ignores a late text read after %s', async action => {
+  let finish!: (text: string) => void
+  const preview = mountPreview(() => new Promise(resolve => { finish = resolve }))
+  try {
+    await preview.open('slides.pdf')
+    const pending = preview.links.handleOpenFile('notes.md')
+    await Promise.resolve()
+    if (action === 'newer file') await preview.open('new.pdf')
+    if (action === 'close') act(() => preview.links.closePreview())
+    if (action === 'leave and return') {
+      preview.select('B')
+      preview.select('A')
+    }
+    await act(async () => {
+      finish('late content')
+      await pending
+    })
+    expect(preview.links.previewState?.filePath).toBe(
+      action === 'newer file' ? 'new.pdf' : action === 'close' ? undefined : 'slides.pdf',
+    )
+  } finally {
+    act(() => preview.tree.unmount())
+  }
 })

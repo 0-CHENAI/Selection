@@ -97,7 +97,7 @@ export function DocumentPreviewDrawer({
   )
   const [preferredWidth, setPreferredWidth] = useState<number | null>(null)
   const [isMaximized, setIsMaximized] = useState(false)
-  const [isResizing, setIsResizing] = useState(false)
+  const [drag, setDrag] = useState<{ startX: number; startWidth: number } | null>(null)
 
   // Document & viewer state
   const [officePayload, setOfficePayload] = useState<OfficePdfPreviewPayload | null>(null)
@@ -193,42 +193,33 @@ export function DocumentPreviewDrawer({
 
   const layout = computeDocumentDrawerLayout(viewportWidth, preferredWidth, isMaximized)
 
-  // Left-edge drag resize handler
-  const handleResizePointerDown = useCallback(
-    (event: React.MouseEvent<HTMLDivElement>) => {
-      if (layout.mode !== 'docked') return
-      event.preventDefault()
-      const startX = event.clientX
-      const startWidth = layout.width
-      setIsResizing(true)
+  // Release the global drag state even if the window loses focus or navigation unmounts the drawer.
+  useLayoutEffect(() => {
+    if (!drag) return
+    if (!isPresent || layout.mode !== 'docked') {
+      setDrag(null)
+      return
+    }
+    const { cursor, userSelect } = document.body.style
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
 
-      const prevCursor = document.body.style.cursor
-      const prevUserSelect = document.body.style.userSelect
-      document.body.style.cursor = 'col-resize'
-      document.body.style.userSelect = 'none'
-
-      const handleMouseMove = (moveEvent: MouseEvent) => {
-        const delta = startX - moveEvent.clientX
-        const nextWidth = Math.max(
-          layout.minWidth,
-          Math.min(layout.maxWidth, startWidth + delta),
-        )
-        setPreferredWidth(nextWidth)
-      }
-
-      const handleMouseUp = () => {
-        setIsResizing(false)
-        document.body.style.cursor = prevCursor
-        document.body.style.userSelect = prevUserSelect
-        window.removeEventListener('mousemove', handleMouseMove)
-        window.removeEventListener('mouseup', handleMouseUp)
-      }
-
-      window.addEventListener('mousemove', handleMouseMove)
-      window.addEventListener('mouseup', handleMouseUp)
-    },
-    [layout.mode, layout.width, layout.minWidth, layout.maxWidth],
-  )
+    const move = (event: MouseEvent) => {
+      const width = drag.startWidth + drag.startX - event.clientX
+      setPreferredWidth(Math.max(layout.minWidth, Math.min(layout.maxWidth, width)))
+    }
+    const stop = () => setDrag(null)
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', stop)
+    window.addEventListener('blur', stop)
+    return () => {
+      document.body.style.cursor = cursor
+      document.body.style.userSelect = userSelect
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', stop)
+      window.removeEventListener('blur', stop)
+    }
+  }, [drag, isPresent, layout.mode, layout.minWidth, layout.maxWidth])
 
   const handleResizeDoubleClick = useCallback(() => {
     setPreferredWidth(null)
@@ -280,7 +271,7 @@ export function DocumentPreviewDrawer({
       className={cn(
         'flex min-w-0 min-h-0',
         isOverlay ? 'absolute inset-0 z-modal' : 'relative shrink-0',
-        !isResizing && !isOverlay && 'transition-[width] duration-150 ease-out',
+        !drag && !isOverlay && 'transition-[width] duration-150 ease-out',
       )}
       style={isOverlay ? undefined : {
         width: layout.width,
@@ -296,7 +287,11 @@ export function DocumentPreviewDrawer({
           aria-orientation="vertical"
           aria-label={isZh ? '调整预览栏宽度' : 'Resize preview panel'}
           data-testid="document-preview-resize-handle"
-          onMouseDown={handleResizePointerDown}
+          onMouseDown={event => {
+            if (event.button !== 0) return
+            event.preventDefault()
+            setDrag({ startX: event.clientX, startWidth: layout.width })
+          }}
           onDoubleClick={handleResizeDoubleClick}
         />
       )}

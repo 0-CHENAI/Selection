@@ -139,7 +139,11 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
   const [documents, setDocuments] = useState(() => new Map<string, PDFPreview | OfficePreview>())
   const [overlay, setOverlay] = useState<FilePreviewState | null>(null)
   const previewState = overlay ?? (previewScope === null ? null : documents.get(previewScope) ?? null)
-  useLayoutEffect(() => { setOverlay(null) }, [previewScope])
+  const openRequest = useRef(0)
+  useLayoutEffect(() => {
+    setOverlay(null)
+    return () => { openRequest.current += 1 }
+  }, [previewScope])
 
   // Use refs for options so callbacks remain referentially stable.
   // Without this, every render creates a new options object → new callbacks → cascading
@@ -163,11 +167,14 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
    * (e.g., @uiw/react-json-view crashes on null value).
    */
   const handleOpenFile = useCallback(async (path: string) => {
+    const request = ++openRequest.current
     const owner = optionsRef.current.previewScope
     const route = await resolveFileOpenRoute(path, async (candidate) => {
       await optionsRef.current.readFileDataUrl(candidate)
       return true
     })
+
+    if (request !== openRequest.current) return true
 
     if (route.kind === 'external') {
       return (await optionsRef.current.openFileExternal(path)) !== false
@@ -180,11 +187,11 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
     if (type === 'pdf' || type === 'office') {
       if (owner === null) return (await optionsRef.current.openFileExternal(path)) !== false
       setDocuments(previous => new Map(previous).set(owner, { type, filePath: path }))
-      if (optionsRef.current.previewScope === owner) setOverlay(null)
+      setOverlay(null)
       return true
     }
     if (type === 'image') {
-      if (optionsRef.current.previewScope === owner) setOverlay({ type, filePath: path })
+      setOverlay({ type, filePath: path })
       return true
     }
 
@@ -193,12 +200,12 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
     try {
       const content = await optionsRef.current.readFile(path)
       const state = buildInitialTextState(type, path)
-      if (optionsRef.current.previewScope === owner) setOverlay({ ...state, content } as FilePreviewState)
+      if (request === openRequest.current) setOverlay({ ...state, content } as FilePreviewState)
       return true
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : 'Failed to read file'
       const state = buildInitialTextState(type, path)
-      if (optionsRef.current.previewScope === owner) setOverlay({ ...state, content: '', error: errorMsg } as FilePreviewState)
+      if (request === openRequest.current) setOverlay({ ...state, content: '', error: errorMsg } as FilePreviewState)
       return false
     }
   }, []) // Stable: uses optionsRef
@@ -215,6 +222,7 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
   }, []) // Stable: uses optionsRef
 
   const closePreview = useCallback(() => {
+    openRequest.current += 1
     if (overlay) {
       setOverlay(null)
       return
