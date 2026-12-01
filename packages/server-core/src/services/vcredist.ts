@@ -1,5 +1,7 @@
-import { existsSync } from 'node:fs'
+import { existsSync as nodeExistsSync } from 'node:fs'
 import { join } from 'node:path'
+
+export const REQUIRED_VCREDIST_DLLS = ['vcruntime140.dll', 'msvcp140.dll'] as const
 
 export interface VCRedistCheckResult {
   installed: boolean
@@ -7,52 +9,69 @@ export interface VCRedistCheckResult {
   message: string
   /** Download URL for the correct VC++ Redistributable installer (set when installed=false) */
   downloadUrl?: string
+  /** Missing DLL names under System32 when installed=false */
+  missingDlls?: string[]
+}
+
+export interface VCRedistCheckOptions {
+  platform?: NodeJS.Platform
+  arch?: string
+  systemRoot?: string
+  existsSync?: (path: string) => boolean
 }
 
 /** Get the correct download URL based on CPU architecture */
-function getVCRedistDownloadUrl(): string {
-  return process.arch === 'arm64'
+function getVCRedistDownloadUrl(arch: string): string {
+  return arch === 'arm64'
     ? 'https://aka.ms/vs/17/release/vc_redist.arm64.exe'
     : 'https://aka.ms/vs/17/release/vc_redist.x64.exe'
 }
 
 /**
- * Check whether the Microsoft Visual C++ Redistributable is installed on Windows.
+ * Check whether the Microsoft Visual C++ v14 Redistributable matching this process
+ * architecture is installed on Windows.
  *
- * This is required for onnxruntime (used by markitdown's magika file classifier)
- * to load its native DLLs. Without it, markitdown crashes with a DLL-not-found error
- * when converting PDF, PPTX, DOCX, and XLSX files.
+ * Required by native Windows libraries such as `@deepseek-ai/libreoffice-kit-win32-x64`
+ * and `onnxruntime`. On 64-bit Windows, native 64-bit DLLs live strictly under
+ * `%SystemRoot%\System32` (`SysWOW64` holds 32-bit x86 binaries and MUST NOT be treated
+ * as a valid 64-bit VC++ runtime).
  *
- * On non-Windows platforms, always returns { installed: true } since vcruntime
- * is not relevant (shared libs are managed by the system package manager).
+ * On non-Windows platforms, always returns `{ installed: true }`.
  */
-export function checkVCRedistInstalled(): VCRedistCheckResult {
-  if (process.platform !== 'win32') {
+export function checkVCRedistInstalled(options: VCRedistCheckOptions = {}): VCRedistCheckResult {
+  const platform = options.platform ?? process.platform
+  if (platform !== 'win32') {
     return { installed: true, message: 'Not applicable on this platform' }
   }
 
-  // Well-known paths where vcruntime140.dll is installed by VC++ Redistributable.
-  // Covers both x64 and ARM64 host scenarios (ARM64 Windows runs x86_64 via emulation,
-  // so the x64 DLL in SysWOW64 or System32 is what matters for onnxruntime).
-  const sysRoot = process.env.SystemRoot ?? 'C:\\Windows'
-  const dllPaths = [
-    join(sysRoot, 'System32', 'vcruntime140.dll'),
-    join(sysRoot, 'SysWOW64', 'vcruntime140.dll'),
-  ]
+  const arch = options.arch ?? process.arch
+  const sysRoot = options.systemRoot ?? process.env.SystemRoot ?? 'C:\\Windows'
+  const exists = options.existsSync ?? nodeExistsSync
+  const system32Dir = join(sysRoot, 'System32')
 
-  for (const dllPath of dllPaths) {
-    if (existsSync(dllPath)) {
-      return { installed: true, message: `Found vcruntime140.dll at ${dllPath}` }
+  const missingDlls: string[] = []
+  for (const dllName of REQUIRED_VCREDIST_DLLS) {
+    if (!exists(join(system32Dir, dllName))) {
+      missingDlls.push(dllName)
     }
   }
 
-  const downloadUrl = getVCRedistDownloadUrl()
+  if (missingDlls.length === 0) {
+    return {
+      installed: true,
+      message: `Found ${REQUIRED_VCREDIST_DLLS.join(' and ')} in ${system32Dir}`,
+    }
+  }
+
+  const downloadUrl = getVCRedistDownloadUrl(arch)
   return {
     installed: false,
     downloadUrl,
+    missingDlls,
     message:
-      'Microsoft Visual C++ Redistributable is not installed. ' +
-      'Document conversion tools (PDF, PPTX, DOCX, XLSX) will not work correctly. ' +
+      `Microsoft Visual C++ Redistributable (${arch}) is not installed ` +
+      `(missing ${missingDlls.join(', ')} in ${system32Dir}). ` +
+      'Document rendering and conversion tools (PDF, PPTX, DOCX, XLSX) will not work correctly. ' +
       `Please install it from: ${downloadUrl}`,
   }
 }
