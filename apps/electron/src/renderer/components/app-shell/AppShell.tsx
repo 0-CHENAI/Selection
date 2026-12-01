@@ -2507,7 +2507,11 @@ function AppShellContent({
             )}
             </div>
           }
-          navigationDrawer={hideSplitNavigation ? { sidebarWidth, navigatorWidth: sessionListWidth } : undefined}
+          navigationDrawer={hideSplitNavigation && workspaceFrameRef.current ? {
+            frame: workspaceFrameRef.current,
+            sidebarWidth,
+            navigatorWidth: sessionListWidth,
+          } : undefined}
           navigatorWidth={displayedNavigatorWidth}
           isSidebarAndNavigatorHidden={effectiveSidebarAndNavigatorHidden}
           immersive={immersiveLayout}

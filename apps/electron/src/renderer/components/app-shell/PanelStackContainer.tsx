@@ -52,7 +52,7 @@ const COMPACT_PANEL_TOP_GAP = 8
 interface PanelStackContainerProps {
   sidebarSlot: React.ReactNode
   sidebarWidth: number
-  navigationDrawer?: { sidebarWidth: number; navigatorWidth: number }
+  navigationDrawer?: { frame: HTMLElement; sidebarWidth: number; navigatorWidth: number }
   navigatorSlot: React.ReactNode
   navigatorWidth: number
   isSidebarAndNavigatorHidden: boolean
@@ -295,30 +295,42 @@ export function PanelStackContainer({
     <>
       {desktopStack}
       {navigationDrawer && (
-        <Dialog.Content
-          aria-describedby={undefined}
-          data-navigation-overlay=""
-          className="workspace-navigation-overlay absolute inset-x-0 top-0 z-30 overflow-hidden outline-none"
-          style={{ bottom: PANEL_EDGE_INSET }}
-        >
-          <Dialog.Title className="sr-only">{t('shortcuts.category.navigation')}</Dialog.Title>
-          <Dialog.Close
-            aria-hidden="true"
-            tabIndex={-1}
-            className="absolute inset-0 bg-gradient-to-r from-black/35 to-black/10"
-          />
-          <div
-            data-navigation-drawer=""
-            className="workspace-navigation-drawer relative grid h-full max-w-[calc(100%-2rem)] overflow-hidden rounded-r-[10px] border-r border-border bg-background shadow-strong"
+        <Dialog.Portal container={navigationDrawer.frame}>
+          <Dialog.Content
+            aria-describedby={undefined}
+            data-navigation-overlay=""
+            className="workspace-navigation-overlay absolute top-0 z-modal outline-none"
             style={{
-              width: navigationDrawer.sidebarWidth + navigationDrawer.navigatorWidth,
-              gridTemplateColumns: `minmax(0, ${navigationDrawer.sidebarWidth}fr) minmax(0, ${navigationDrawer.navigatorWidth}fr)`,
+              left: PANEL_EDGE_INSET,
+              right: PANEL_EDGE_INSET,
+              bottom: PANEL_EDGE_INSET,
+              borderRadius: RADIUS_INNER,
+              borderBottomLeftRadius: RADIUS_EDGE,
+              borderBottomRightRadius: RADIUS_EDGE,
             }}
           >
-            <div className="min-w-0 border-r border-border bg-foreground/[0.03] py-2">{sidebarSlot}</div>
-            <div className="min-w-0">{navigatorSlot}</div>
-          </div>
-        </Dialog.Content>
+            <Dialog.Title className="sr-only">{t('shortcuts.category.navigation')}</Dialog.Title>
+            <Dialog.Close
+              aria-hidden="true"
+              tabIndex={-1}
+              className="workspace-navigation-backdrop absolute inset-0"
+            />
+            {/* Clip the moving drawer separately: Chromium flattens the blur mask
+                when an overflow clip wraps the backdrop as well. */}
+            <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit] [clip-path:border-box]">
+              <div
+                data-navigation-drawer=""
+                className="workspace-navigation-drawer pointer-events-auto relative grid h-full w-[clamp(24rem,40%,42rem)] max-w-[calc(100%-2rem)] overflow-hidden rounded-r-[10px] border-r border-border bg-background shadow-strong"
+                style={{
+                  gridTemplateColumns: `minmax(0, ${navigationDrawer.sidebarWidth}fr) minmax(0, ${navigationDrawer.navigatorWidth}fr)`,
+                }}
+              >
+                <div className="min-w-0 border-r border-border bg-foreground/[0.03] py-2">{sidebarSlot}</div>
+                <div className="min-w-0">{navigatorSlot}</div>
+              </div>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
       )}
     </>
   )
