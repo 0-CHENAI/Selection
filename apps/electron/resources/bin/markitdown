@@ -1,3 +1,6 @@
 #!/bin/sh
+if [ -n "${CRAFT_OFFICE_PYTHON:-}" ] && [ -x "$CRAFT_OFFICE_PYTHON" ]; then
+  exec "$CRAFT_OFFICE_PYTHON" -s "$CRAFT_SCRIPTS/markitdown_cli.py" "$@"
+fi
 PYTHON="${UV_PYTHON:-3.12}"
 exec "$CRAFT_UV" run --python "$PYTHON" "$CRAFT_SCRIPTS/markitdown_cli.py" "$@"

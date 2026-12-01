@@ -1,12 +1,31 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs'
-import { basename, delimiter as hostDelimiter, dirname, join, relative } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, posix, relative } from 'node:path'
 
 export const HOST_PYTHON_VERSION = '3.12'
 export const USER_PYTHON_VENV = 'python-venv'
 export const USER_PYTHON_SITE = 'python-user'
+export const OFFICE_PACKAGES_MANIFEST_FILE = '.selection-office-packages.json'
 
 export type HostToolSource = 'bundled' | 'system' | 'missing'
+
+export interface BundledOfficePackagesManifest {
+  pythonVersion: string
+  pythonTag?: string
+  platform?: string
+  lockfileSha256?: string
+  lockfileHash8?: string
+  packages: Record<string, string>
+}
+
+export interface ResolvedBundledOfficePython {
+  /** Absolute path to the immutable bundled Python executable (`CRAFT_OFFICE_PYTHON`). */
+  python: string
+  /** Root directory of the bundled Python installation (`vendor/python`). */
+  pythonRoot: string
+  /** Path to `.selection-office-packages.json` inside `pythonRoot`. */
+  manifestPath: string
+}
 
 export interface ResolveHostToolsOptions {
   resourcesBase: string
@@ -31,6 +50,8 @@ export interface ResolvedHostTools {
   gitSource: HostToolSource
   pythonBinary: string | null
   python3Binary: string | null
+  /** Immutable bundled Python executable (`vendor/python`); never `python-venv` or system Python. */
+  officePythonBinary?: string | null
   pythonSource: HostToolSource
   pathPrepend: string[]
   venvDir: string | null
@@ -191,11 +212,12 @@ function whichOnPath(
   exists: (path: string) => boolean,
 ): string | null {
   const sep = platform === 'win32' ? ';' : ':'
+  const joinPath = platform === 'win32' ? join : posix.join
   const extensions = platform === 'win32' ? ['.exe', '.cmd', ''] : ['']
   for (const dir of pathEnv.split(sep)) {
     if (!dir) continue
     for (const extension of extensions) {
-      const candidate = join(dir, `${name}${extension}`)
+      const candidate = joinPath(dir, `${name}${extension}`)
       if (exists(candidate)) return candidate
     }
   }
@@ -299,6 +321,7 @@ export function resolveHostTools(options: ResolveHostToolsOptions): ResolvedHost
     gitSource,
     pythonBinary,
     python3Binary,
+    officePythonBinary: bundledPython,
     pythonSource,
     pathPrepend: [...venvDirs, ...pythonDirs, ...gitDirs],
     venvDir: pythonSource === 'bundled' ? venvDir : null,
@@ -325,6 +348,7 @@ export function hostToolsEnv(tools: ResolvedHostTools): Record<string, string> {
     env.UV_PYTHON_DOWNLOADS = 'never'
   }
   if (tools.python3Binary) env.CRAFT_PYTHON3 = tools.python3Binary
+  if (tools.officePythonBinary) env.CRAFT_OFFICE_PYTHON = tools.officePythonBinary
   if (tools.pythonUserBase) env.PYTHONUSERBASE = tools.pythonUserBase
   return env
 }
@@ -334,7 +358,7 @@ export function prependPath(
   dirs: string[],
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const sep = platform === 'win32' ? ';' : hostDelimiter
+  const sep = platform === 'win32' ? ';' : ':'
   const existing = (current ?? '').split(sep).filter(Boolean)
   const seen = new Set(existing.map(dir => dir.toLowerCase()))
   const prefix: string[] = []
@@ -361,6 +385,153 @@ export function venvPythonPath(venvDir: string, platform: NodeJS.Platform = proc
     : join(venvDir, 'bin', 'python')
 }
 
+function derivePythonRootFromBinary(binaryPath: string, platform: NodeJS.Platform): string {
+  const parent = dirname(binaryPath)
+  const parentName = basename(parent).toLowerCase()
+  if (platform === 'win32') {
+    return parentName === 'scripts' ? dirname(parent) : parent
+  }
+  return parentName === 'bin' ? dirname(parent) : parent
+}
+
+function isPythonExecutablePath(candidate: string): boolean {
+  return /^python(\d+(\.\d+)*)?(\.exe)?$/i.test(basename(candidate))
+}
+
+export interface ResolveBundledOfficePythonOptions {
+  env?: NodeJS.ProcessEnv
+  resourcesBase?: string
+  bundledPythonRoot?: string
+  platform?: NodeJS.Platform
+  exists?: (path: string) => boolean
+}
+
+/**
+ * Resolve Selection's immutable bundled Python executable (`CRAFT_OFFICE_PYTHON`).
+ * Never falls back to `python-venv` or a system/global Python installation.
+ */
+export function resolveBundledOfficePython(
+  options: ResolveBundledOfficePythonOptions = {},
+): ResolvedBundledOfficePython | null {
+  const platform = options.platform ?? process.platform
+  const exists = options.exists ?? existsSync
+  const env = options.env ?? process.env
+
+  const tryPythonRoot = (pythonRoot: string): ResolvedBundledOfficePython | null => {
+    if (exists(join(pythonRoot, 'pyvenv.cfg'))) return null
+    const python = findBundledPythonBinary(pythonRoot, platform, exists)
+    if (!python) return null
+    return {
+      python,
+      pythonRoot,
+      manifestPath: join(pythonRoot, OFFICE_PACKAGES_MANIFEST_FILE),
+    }
+  }
+
+  if (options.bundledPythonRoot) {
+    const resolved = tryPythonRoot(options.bundledPythonRoot)
+    if (resolved) return resolved
+  }
+
+  const fromEnv = env.CRAFT_OFFICE_PYTHON?.trim()
+  if (fromEnv && exists(fromEnv)) {
+    const pythonRoot = derivePythonRootFromBinary(fromEnv, platform)
+    if (!exists(join(pythonRoot, 'pyvenv.cfg'))) {
+      return {
+        python: fromEnv,
+        pythonRoot,
+        manifestPath: join(pythonRoot, OFFICE_PACKAGES_MANIFEST_FILE),
+      }
+    }
+  }
+
+  if (options.resourcesBase) {
+    const resolved = tryPythonRoot(vendorPythonRoot(options.resourcesBase))
+    if (resolved) return resolved
+  }
+
+  return null
+}
+
+export interface ReadBundledOfficePackagesOptions {
+  platform?: NodeJS.Platform
+  exists?: (path: string) => boolean
+  readFile?: (path: string) => string
+}
+
+/**
+ * Read the build-time `.selection-office-packages.json` manifest from a bundled
+ * `vendor/python` root (or from a path to its bundled python binary).
+ */
+export function readBundledOfficePackages(
+  pythonRootOrBinary: string,
+  options: ReadBundledOfficePackagesOptions = {},
+): BundledOfficePackagesManifest | null {
+  const platform = options.platform ?? process.platform
+  const exists = options.exists ?? existsSync
+  const readFile = options.readFile ?? ((path: string) => readFileSync(path, 'utf8'))
+
+  const pythonRoot = isPythonExecutablePath(pythonRootOrBinary)
+    ? derivePythonRootFromBinary(pythonRootOrBinary, platform)
+    : pythonRootOrBinary
+  const manifestPath = join(pythonRoot, OFFICE_PACKAGES_MANIFEST_FILE)
+  if (!exists(manifestPath)) return null
+
+  try {
+    const raw = JSON.parse(readFile(manifestPath)) as Record<string, unknown>
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    if (typeof raw.pythonVersion !== 'string' || !raw.pythonVersion.trim()) return null
+    if (!raw.packages || typeof raw.packages !== 'object' || Array.isArray(raw.packages)) return null
+
+    const packages: Record<string, string> = {}
+    for (const [name, version] of Object.entries(raw.packages as Record<string, unknown>)) {
+      if (typeof version === 'string' && version.trim()) {
+        packages[name] = version.trim()
+      }
+    }
+
+    return {
+      pythonVersion: raw.pythonVersion.trim(),
+      ...(typeof raw.pythonTag === 'string' ? { pythonTag: raw.pythonTag } : {}),
+      ...(typeof raw.platform === 'string' ? { platform: raw.platform } : {}),
+      ...(typeof raw.lockfileSha256 === 'string' ? { lockfileSha256: raw.lockfileSha256 } : {}),
+      ...(typeof raw.lockfileHash8 === 'string' ? { lockfileHash8: raw.lockfileHash8 } : {}),
+      packages,
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Safely upgrade an existing `pyvenv.cfg` in place so user venvs inherit the
+ * bundled interpreter's preinstalled Office site-packages.
+ */
+export function enableSystemSitePackagesInPyvenvCfg(venvDir: string): boolean {
+  const cfgPath = join(venvDir, 'pyvenv.cfg')
+  if (!existsSync(cfgPath)) return false
+  try {
+    const original = readFileSync(cfgPath, 'utf8')
+    if (/^\s*include-system-site-packages\s*=\s*true\s*$/im.test(original)) {
+      return true
+    }
+    const eol = original.includes('\r\n') ? '\r\n' : '\n'
+    let updated: string
+    if (/^(\s*include-system-site-packages\s*=\s*)false(\s*)$/im.test(original)) {
+      updated = original.replace(/^(\s*include-system-site-packages\s*=\s*)false(\s*)$/im, '$1true$2')
+    } else {
+      const suffix = original.length === 0 || original.endsWith('\n') ? '' : eol
+      updated = `${original}${suffix}include-system-site-packages = true${eol}`
+    }
+    if (updated !== original) {
+      writeFileSync(cfgPath, updated, 'utf8')
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
 function venvUsesPython(venvDir: string, pythonBinary: string): boolean {
   try {
     const config = readFileSync(join(venvDir, 'pyvenv.cfg'), 'utf8')
@@ -378,7 +549,10 @@ export function ensureUserPythonVenv(
   uvBinary: string | null = process.env.CRAFT_UV ?? null,
 ): boolean {
   const pythonInVenv = venvPythonPath(venvDir)
-  if (existsSync(pythonInVenv) && venvUsesPython(venvDir, pythonBinary)) return true
+  if (existsSync(pythonInVenv) && venvUsesPython(venvDir, pythonBinary)) {
+    enableSystemSitePackagesInPyvenvCfg(venvDir)
+    return true
+  }
   const hasVenv = existsSync(join(venvDir, 'pyvenv.cfg'))
   mkdirSync(venvDir, { recursive: true })
   const env = {
@@ -389,7 +563,16 @@ export function ensureUserPythonVenv(
   }
   try {
     if (uvBinary && existsSync(uvBinary)) {
-      execFileSync(uvBinary, ['venv', '--offline', '--no-project', '--allow-existing', '--python', pythonBinary, venvDir], {
+      execFileSync(uvBinary, [
+        'venv',
+        '--offline',
+        '--no-project',
+        '--allow-existing',
+        '--system-site-packages',
+        '--python',
+        pythonBinary,
+        venvDir,
+      ], {
         stdio: 'ignore',
         timeout: 120_000,
         env,
@@ -405,15 +588,19 @@ export function ensureUserPythonVenv(
           if (lstatSync(launcher, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(launcher)
         }
       }
-      const upgrade = hasVenv ? ['--upgrade', '--without-pip'] : []
-      execFileSync(pythonBinary, ['-I', '-m', 'venv', ...upgrade, venvDir], {
+      const args = hasVenv
+        ? ['-I', '-m', 'venv', '--upgrade', '--without-pip', '--system-site-packages', venvDir]
+        : ['-I', '-m', 'venv', '--system-site-packages', venvDir]
+      execFileSync(pythonBinary, args, {
         stdio: 'ignore',
         timeout: 120_000,
         env,
         windowsHide: true,
       })
     }
-    return existsSync(pythonInVenv) && venvUsesPython(venvDir, pythonBinary)
+    const ok = existsSync(pythonInVenv) && venvUsesPython(venvDir, pythonBinary)
+    if (ok) enableSystemSitePackagesInPyvenvCfg(venvDir)
+    return ok
   } catch {
     return false
   }
