@@ -113,7 +113,7 @@ describe('bundled prose skill catalog', () => {
     expect(academic.description).toContain('grant proposals');
     expect(academic.description).toContain('humanizer');
     expect(academic.description).toContain('natural-writing');
-    expect(academic.description).toContain('officecli academic-paper');
+    expect(academic.description).toContain('office skill');
     expect(academic.description).toContain('verbatim translation');
 
     for (const entry of [chinese, english, academic]) {

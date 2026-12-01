@@ -21,14 +21,7 @@ tags: ["infographic", "visualization", "svg", "html", "chart", "dashboard"]
 
 ### 基础用法
 
-调用会话工具 `office_business`，command 为 `infographic`。`output` 是工作区内的 `.html`；配置直接放在 `config`，或用 `config_path` 指向工作区里的 JSON。应用内运行，不需要 Python 或仓库路径。
-
-```json
-{"command": "infographic", "output": "图表/季度对比.html", "config": {"type": "comparison", "title": "季度营收", "data": {"chart_title": "季度营收对比", "categories": ["Q1", "Q2"], "series": [{"name": "2025", "values": [380, 490]}]}}}
-{"command": "infographic", "output": "图表/仪表盘.html", "config_path": "config.json"}
-```
-
-返回 JSON 状态，HTML 写到 `output`。
+按下方 JSON 结构组织可视化数据与配色，使用内置 Python（`matplotlib` / `openpyxl` / 直接生成内联 HTML/SVG）产出信息图或图表。输出 `.html` 时保持 CSS/SVG 全部内联、无外部网络依赖。
 
 ### JSON 配置格式
 
@@ -163,8 +156,7 @@ tags: ["infographic", "visualization", "svg", "html", "chart", "dashboard"]
 
 ## 设计特点
 
-- **零外部依赖**：Bun CLI，不安装 Python
-- **自包含输出**：HTML 内联所有 CSS 和 SVG，无需网络
+- **自包含输出**：HTML 内联所有 CSS 和 SVG，无需外部网络
 - **响应式布局**：支持桌面和移动端浏览
 - **专业配色**：8 套预设配色方案 + 自动选择
 - **24+ 内置图标**：常用 SVG 图标，无需字体文件
@@ -178,17 +170,8 @@ tags: ["infographic", "visualization", "svg", "html", "chart", "dashboard"]
 - 季度/月度数据对比
 - 团队 KPI 展示
 
-## 依赖
+## 文档与表格交付
 
-无外部依赖。Excel 里能用柱状图表达的对比和仪表盘趋势，先写单元格，再用 OfficeCLI 原生图表。调用时加 `"native_chart": true`：
-
-```json
-{"command": "infographic", "output": "图表/对比.html", "config_path": "config.json", "native_chart": true}
-```
-
-命令 JSON 里的 `native_chart` 是 `officecli add ... type=column ... dataRange=...`。HTML/SVG 仍会写出，只作为补充，不能代替工作簿里的原生图表。`palette: auto` 使用稳定哈希，不使用 Python `hash()`。
-
-
-## Selection 交付
-
-不要调用 Python，不要把图表导出成图片再贴回 Excel。信息图调用会话工具 `office_business`（command 为 infographic）。上面的 bun 命令只在本仓库开发对拍时使用。交付前调用 `xlsx_recalculate`（OfficeCLI `computedValue` 写回缓存；装了 Excel 的 Windows/macOS 再 `CalculateFull`；TypeScript 只补未求值格子），再核对 checks 或双读，然后区域渲染原生读图。禁止 OCR。空白页立即停止。不覆盖案例原件。调用时 `visual_review` 必填：纯数据 / 公式任务填 `not-needed`；改了格式、图表或打印设置，先区域渲染并原生读图，再填 `reviewed`。
+需要将图表或仪表盘嵌入 Excel / PPT / Word 交付时，加载并使用 `office` 技能：
+- 在 Excel 工作簿中，优先先写入规范的数据单元格，再用 `openpyxl` 创建原生工作簿图表（必要时再用 `matplotlib` 生成高清插图补充）；写/改公式后调用 `document_recalculate` 校验 0 错误格。
+- 完成后调用 `document_render` 对图表和版式进行视觉检查，确认无遮挡、无文字截断。保留用户原始文件。
