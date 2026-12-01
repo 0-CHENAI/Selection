@@ -1,10 +1,7 @@
-import { describe, expect, it, mock } from 'bun:test'
+import { describe, expect, it } from 'bun:test'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-
-mock.module('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '' }))
-mock.module('pdfjs-dist', () => ({ GlobalWorkerOptions: { workerSrc: '' }, getDocument: () => ({}) }))
 
 import {
   computeDocumentDrawerLayout,
@@ -12,7 +9,7 @@ import {
   DRAWER_DEFAULT_MAX_WIDTH,
   DRAWER_MIN_CHAT_WIDTH,
   DRAWER_OVERLAY_BREAKPOINT,
-} from '../DocumentPreviewDrawer'
+} from '../document-preview-drawer-layout'
 import {
   copyPdfjsAssetsToDir,
   resolvePdfjsAssetFile,
