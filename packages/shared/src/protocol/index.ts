@@ -7,6 +7,7 @@ export * from './routing'
 
 export * from './artifacts'
 export * from './office-follow-up'
+export * from './office-kit'
 
 export * from './handover'
 export * from './office'

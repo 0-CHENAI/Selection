@@ -17,6 +17,41 @@ export type { PptToolName } from './handlers/ppt-tools.ts';
 export { OfficeTemplateSchema, OfficeTemplateWriteSchema, XlsxRecalculateSchema } from './handlers/office-template.ts';
 export { OfficeRenderSchema, OFFICE_RENDER_MAX_PAGES, officeRenderResult } from './handlers/office-render.ts';
 export type { OfficeRenderArgs, OfficeRenderOutcome, OfficeRenderImage } from './handlers/office-render.ts';
+export {
+  OFFICE_ACTIVATION_GROUP,
+  OFFICE_TOOL_NAMES,
+  OFFICE_ACTIVATION_TOOL_NAMES,
+  DOCUMENT_RENDER_MIN_DPI,
+  DOCUMENT_RENDER_MAX_DPI,
+  DOCUMENT_RENDER_DEFAULT_DPI,
+  DOCUMENT_RENDER_MIN_IMAGES,
+  DOCUMENT_RENDER_MAX_IMAGES,
+  DOCUMENT_RENDER_DEFAULT_MAX_IMAGES,
+  LoadWorkspaceDependenciesSchema,
+  DocumentRenderSchema,
+  DocumentConvertSchema,
+  DocumentRecalculateSchema,
+} from './office-tool-contracts.ts';
+export type {
+  OfficeActivationToolName,
+  OfficeStructuralIssueSeverity,
+  OfficeStructuralIssue,
+  LoadWorkspaceDependenciesInput,
+  LoadWorkspaceDependenciesArgs,
+  LoadWorkspaceDependenciesResult,
+  DocumentRenderInput,
+  DocumentRenderArgs,
+  DocumentRenderImageItem,
+  DocumentRenderResult,
+  DocumentConvertInput,
+  DocumentConvertArgs,
+  DocumentConvertResult,
+  DocumentRecalculateInput,
+  DocumentRecalculateArgs,
+  DocumentRecalculateFormulaError,
+  DocumentRecalculateResult,
+  OfficeToolHandlers,
+} from './office-tool-contracts.ts';
 export { isGitHubShellWrite, githubRepositoryFromUrl } from './runtime/github-shell.ts';
 export { GitHubRepositorySchema, pullInput, branchName, type GitHubRepositoryInput } from './github-repository-protocol.ts';
 export { parseGitHubIssue, type GitHubIssueInput } from './handlers/github-issue.ts';
