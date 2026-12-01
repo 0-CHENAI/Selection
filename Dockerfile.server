@@ -31,7 +31,7 @@ LABEL org.opencontainers.image.licenses="Apache-2.0"
 
 # Install system dependencies and Node.js used by web builds and source tooling.
 # Keep Node pinned to an explicit major so image upgrades remain predictable.
-ARG NODE_MAJOR=20
+ARG NODE_MAJOR=22
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates git ripgrep curl gnupg && \
     curl -fsSL https://deb.nodesource.com/setup_${NODE_MAJOR}.x | bash - && \

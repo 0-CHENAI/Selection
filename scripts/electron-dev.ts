@@ -7,7 +7,8 @@ import { spawn, type Subprocess } from "bun";
 import { chmodSync, existsSync, rmSync, cpSync, readFileSync, statSync, mkdirSync } from "fs";
 import { join, basename } from "path";
 import * as esbuild from "esbuild";
-import { downloadOfficecli, downloadUv, type Platform, type Arch } from "./build/common";
+import { downloadUv, type Platform, type Arch } from "./build/common";
+import { ELECTRON_MAIN_EXTERNALS } from "./build/electron-main-externals";
 import { downloadHostRuntimesIfSupported } from "./build/host-runtimes";
 
 const ROOT_DIR = join(import.meta.dir, "..");
@@ -66,10 +67,6 @@ async function ensureBundledUvForCurrentPlatform(): Promise<void> {
 
   console.log(`⬇️  Bundled uv missing, bootstrapping ${platformKey}...`);
   await downloadUv(currentBuildConfig());
-}
-
-async function ensureBundledOfficecliForCurrentPlatform(): Promise<void> {
-  await downloadOfficecli(currentBuildConfig());
 }
 
 function ensureTrustedBunForDev(): void {
@@ -297,9 +294,8 @@ function getElectronEnv(): Record<string, string> {
   };
 }
 
-// Externals for the main-process bundle.
-// - `electron`: the runtime, not bundleable.
-const MAIN_BUNDLE_EXTERNALS = ["electron"];
+// Externals for the main-process bundle (aligned with electron-build-main.ts).
+const MAIN_BUNDLE_EXTERNALS = [...ELECTRON_MAIN_EXTERNALS];
 
 // Run a one-shot esbuild using the JavaScript API
 async function runEsbuild(
@@ -426,7 +422,6 @@ async function main(): Promise<void> {
   }
 
   await ensureBundledUvForCurrentPlatform();
-  await ensureBundledOfficecliForCurrentPlatform();
   await downloadHostRuntimesIfSupported(currentBuildConfig());
   ensureTrustedBunForDev();
 

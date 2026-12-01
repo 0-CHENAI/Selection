@@ -557,14 +557,6 @@ export interface ElectronAPI {
 
   // Skills
   getSkills(workspaceId: string, workingDirectory?: string): Promise<LoadedSkill[]>
-  getPptCatalog(): Promise<PptCatalog>
-  getPptTemplatePages(templateId: string): Promise<string[]>
-  /** Vector PDF for bundled templates; isolated source HTML for one custom page (1-based). */
-  getPptTemplatePreview(templateId: string, page?: number): Promise<string>
-  importPptTemplate(input: { name: string; base64: string }): Promise<PptTemplateImportResult>
-  renamePptTemplate(id: string, title: string): Promise<PptTemplate>
-  deletePptTemplate(id: string): Promise<void>
-  exportPptTemplate(id: string): Promise<PptTemplateExport>
   getSkillFiles?(workspaceId: string, skillSlug: string): Promise<SkillFile[]>
   deleteSkill(workspaceId: string, skillSlug: string): Promise<void>
   openSkillInEditor(workspaceId: string, skillSlug: string): Promise<void>

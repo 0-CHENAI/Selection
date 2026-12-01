@@ -317,18 +317,26 @@ describe('Claude/Pi session self-management parity', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('resolves the office_render host callback late and passes the cancellation signal', async () => {
+  it('resolves the document_render host callback late and passes the cancellation signal', async () => {
     const ctx = createBaseContext(sessionId);
     attachSessionSelfManagementBindings(ctx, sessionId);
-    expect(ctx.officeRender).toBeUndefined();
+    expect(ctx.documentRender).toBeUndefined();
     const signal = new AbortController().signal;
     const seen: unknown[] = [];
-    mergeSessionScopedToolCallbacks(sessionId, { officeRenderFn: async (request, received) => {
+    mergeSessionScopedToolCallbacks(sessionId, { documentRenderFn: async (request, received) => {
       seen.push(request, received);
-      return { file: '/w/a.docx', kind: 'docx', renderer: 'officecli-html-electron-capturePage', pageCount: 1, images: [], missingFonts: [] };
+      return {
+        path: '/w/a.docx',
+        format: 'docx',
+        renderer: 'native',
+        dpi: 144,
+        pageCount: 1,
+        images: [],
+        missingFonts: [],
+      };
     } });
-    const result = await SESSION_TOOL_REGISTRY.get('office_render')!.handler!({ ...ctx, officeRender: ctx.officeRender, signal } as typeof ctx, { path: '/w/a.docx', pages: '1' });
+    const result = await SESSION_TOOL_REGISTRY.get('document_render')!.handler!({ ...ctx, documentRender: ctx.documentRender, signal } as typeof ctx, { path: '/w/a.docx', pages: '1' });
     expect(result.isError).toBe(false);
-    expect(seen).toEqual([{ path: '/w/a.docx', pages: '1' }, signal]);
+    expect(seen).toEqual([{ path: '/w/a.docx', pages: '1', dpi: 144, maxImages: 20 }, signal]);
   });
 });

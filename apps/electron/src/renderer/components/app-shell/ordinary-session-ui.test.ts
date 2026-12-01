@@ -30,7 +30,7 @@ describe('ordinary session UI migration', () => {
     expect(links[0]).toMatchObject({ expandable: false, items: undefined })
   })
 
-  it('places the Office area directly under projects and still accepts the old PPT id', () => {
+  it('removes legacy Office and PPT sidebar entries from primary navigation', () => {
     const links = prepareOrdinarySessionSidebarLinks([
       { id: 'nav:skills' },
       { id: 'nav:office', items: [{ id: 'nav:ppt' }] },
@@ -42,18 +42,16 @@ describe('ordinary session UI migration', () => {
     expect(links.map(link => link.id)).toEqual([
       'nav:allSessions',
       'nav:projects',
-      'nav:office',
       'separator:chats-sources',
       'nav:sources',
       'nav:skills',
     ])
-    expect(links.find(link => link.id === 'nav:office')).toMatchObject({ expandable: false, items: undefined })
     const legacy = prepareOrdinarySessionSidebarLinks([
       { id: 'nav:ppt' },
       { id: 'nav:allSessions' },
       { id: 'nav:projects' },
     ])
-    expect(legacy.map(link => link.id)).toEqual(['nav:allSessions', 'nav:projects', 'nav:ppt'])
+    expect(legacy.map(link => link.id)).toEqual(['nav:allSessions', 'nav:projects'])
   })
 
   it('clears legacy status and label filters without losing a single project scope', () => {

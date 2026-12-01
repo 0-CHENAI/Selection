@@ -114,14 +114,8 @@ import { getPermissionModeDiagnostics } from './mode-manager.ts';
 import type { McpClientPool } from '../mcp/mcp-pool.ts';
 
 // Path utilities
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { homedir } from 'os';
-import {
-  getOfficecliWrapperDir,
-  isOfficecliShellCommand,
-  resolveOfficecliBinary,
-  resolveOfficecliResourcesRoot,
-} from '../utils/officecli.ts';
 import { skillMutationFromToolEvent } from '../skills/storage.ts';
 
 // Session storage (plans folder path)
@@ -313,6 +307,8 @@ export class PiAgent extends BaseAgent {
   private stderrBuffer: string[] = [];
   private stderrBufferBytes = 0;
   private static readonly STDERR_BUFFER_MAX_BYTES = 8 * 1024;
+  /** Active on-demand skill groups (e.g. 'office') synced to the Pi subprocess. */
+  private activeSkillGroups = new Set<string>();
 
   private recordStderr(chunk: string): void {
     if (!chunk) return;
@@ -414,9 +410,6 @@ export class PiAgent extends BaseAgent {
 
   // Current user message (for context in summarization)
   private currentUserMessage: string = '';
-
-  private managedOfficecliShellAvailable = false;
-  private managedOfficecliBinaryPath?: string;
 
   // Pool reference for convenience (from this.config.mcpPool)
   private get mcpPool(): McpClientPool | undefined { return this.config.mcpPool; }
@@ -636,27 +629,7 @@ export class PiAgent extends BaseAgent {
 
     // Derive AWS env vars from the piAuth credential (single fetch, no race).
     const awsEnv = this.buildAwsEnv(piAuth, runtime);
-    const officecliResolution = {
-      cwd: runtime.officecliHost?.appRootPath ?? process.cwd(),
-      appRootPath: runtime.officecliHost?.appRootPath,
-      resourcesPath: runtime.officecliHost?.resourcesPath,
-      // Session/connection environment overrides must not replace Selection's
-      // reviewed OfficeCLI toolchain. These roots come from the app shell.
-      trustEnvironment: false,
-    };
-    const officecliWrapperDir = getOfficecliWrapperDir(officecliResolution);
-    const officecliBinary = resolveOfficecliBinary(officecliResolution);
-    if (this.config.isolatedOfficeDocumentPath && !officecliBinary) throw new Error('Office candidate execution requires the bundled OfficeCLI runtime');
-    const officecliResources = resolveOfficecliResourcesRoot(officecliResolution);
-    this.managedOfficecliShellAvailable = Boolean(officecliWrapperDir && officecliBinary && officecliResources);
-    this.managedOfficecliBinaryPath = this.managedOfficecliShellAvailable ? officecliBinary : undefined;
-    const officecliShellWrapper = this.managedOfficecliShellAvailable && officecliWrapperDir
-      ? join(officecliWrapperDir, process.platform === 'win32' ? 'officecli.cmd' : 'officecli')
-      : undefined;
     const inheritedPath = this.config.envOverrides?.PATH ?? process.env.PATH ?? '';
-    const managedToolPath = officecliWrapperDir
-      ? `${officecliWrapperDir}${inheritedPath ? `${delimiter}${inheritedPath}` : ''}`
-      : inheritedPath;
 
     // Cancellation during asynchronous credential loading must not spawn an orphan.
     if (epoch !== this.subprocessEpoch) throw new Error('Pi subprocess startup was cancelled');
@@ -669,15 +642,7 @@ export class PiAgent extends BaseAgent {
         ...getProxyEnvVars(),
         ...this.config.envOverrides,
         ...awsEnv,
-        // Resolve Selection's wrapper before any user-installed OfficeCLI.
-        ...(managedToolPath ? { PATH: managedToolPath } : {}),
-        // Expose the trusted wrapper, which adds the sole Word compatibility repair.
-        CRAFT_OFFICECLI: officecliShellWrapper ?? '',
-        // Never inherit a session/user resource override. Official guides and
-        // helper assets must come from the same trusted Selection package.
-        CRAFT_OFFICECLI_RESOURCES: officecliResources ?? '',
-        // Selection owns its pinned runtime; upstream must never replace it.
-        OFFICECLI_SKIP_UPDATE: '1',
+        ...(inheritedPath ? { PATH: inheritedPath } : {}),
         CRAFT_BUN: nodePath,
         // Pass session dir for cross-process toolMetadataStore
         ...(sessionDir ? { CRAFT_SESSION_DIR: sessionDir } : {}),
@@ -771,8 +736,7 @@ export class PiAgent extends BaseAgent {
       resumeSdkSessionId: this.config.session?.sdkSessionId,
       toolResultRecovery: this.config.toolResultRecovery,
       isolatedShellDirectory: this.config.isolatedShellDirectory,
-      isolatedOfficeDocument: this.config.isolatedOfficeDocumentPath
-        ? { path: this.config.isolatedOfficeDocumentPath, binary: officecliBinary! } : undefined,
+      isolatedOfficeDocument: undefined,
       denyExternalBrowsers: this.config.denyExternalBrowsers,
 
       proDocumentReading: this.config.session?.workMode === 'PRO',
@@ -804,6 +768,33 @@ export class PiAgent extends BaseAgent {
     this.sentProxyTools = null;
     this.sourceToolRegistrationReady = true;
     this.syncProxyTools();
+    if (this.activeSkillGroups.size > 0) {
+      this.send({
+        type: 'set_active_skill_groups',
+        groups: Array.from(this.activeSkillGroups),
+      });
+    }
+  }
+
+  /**
+   * Update active on-demand skill groups (e.g. 'office') and immediately sync
+   * to the Pi subprocess so gated tools become callable on the very next step.
+   */
+  setActiveSkillGroups(groups: ReadonlySet<string> | readonly string[]): void {
+    const next = new Set(groups);
+    if (
+      next.size === this.activeSkillGroups.size
+      && Array.from(next).every(group => this.activeSkillGroups.has(group))
+    ) {
+      return;
+    }
+    this.activeSkillGroups = next;
+    if (this.subprocess && !this.subprocess.killed) {
+      this.send({
+        type: 'set_active_skill_groups',
+        groups: Array.from(this.activeSkillGroups),
+      });
+    }
   }
 
   private buildSessionToolDefs(): {
@@ -811,7 +802,13 @@ export class PiAgent extends BaseAgent {
     includeAnswerDelivery: boolean;
   } {
     // natural-v1 commits the final tool-free message; no delivery tool exists.
-    let sessionToolDefs = getSessionToolProxyDefs({ executionSession: this.config.session })
+    // Register on-demand activation groups in Pi's tool registry upfront so
+    // `set_active_skill_groups` can toggle them via `setActiveToolsByName` mid-turn
+    // while keeping inactive groups out of the model's active tool list (0 tokens).
+    let sessionToolDefs = getSessionToolProxyDefs({
+      executionSession: this.config.session,
+      includeInactiveActivationGroups: true,
+    })
       .filter(def => !isSubmitAnswer(def.name));
     const includeAnswerDelivery = !!this.answerDelivery || !!this.config.explicitAnswerDelivery;
 
@@ -1805,23 +1802,6 @@ export class PiAgent extends BaseAgent {
       approvedDeveloperFeedbackMessage?: string,
     ) => {
       let hostModified = false;
-      const shellCommand = toolName === 'Bash' && typeof candidateInput.command === 'string'
-        ? candidateInput.command
-        : null;
-      if (shellCommand && isOfficecliShellCommand(shellCommand) && !this.managedOfficecliShellAvailable) {
-        sendPermissionBlock('Selection\'s app-managed OfficeCLI runtime or official resources are unavailable. Repair or reinstall Selection before running OfficeCLI shell commands.');
-        return;
-      }
-      if (shellCommand && this.managedOfficecliBinaryPath) {
-        const commandForComparison = process.platform === 'win32' ? shellCommand.toLowerCase() : shellCommand;
-        const binaryForComparison = process.platform === 'win32'
-          ? this.managedOfficecliBinaryPath.toLowerCase()
-          : this.managedOfficecliBinaryPath;
-        if (commandForComparison.includes(binaryForComparison)) {
-          sendPermissionBlock('Direct invocation of Selection\'s platform OfficeCLI binary is blocked because it bypasses the Word Heading/TOC compatibility repair. Invoke `officecli` through the trusted PATH wrapper instead.');
-          return;
-        }
-      }
       if (approvedDeveloperFeedbackMessage !== undefined) {
         const finalMessage = typeof candidateInput.message === 'string'
           ? candidateInput.message.trim()
@@ -2292,11 +2272,7 @@ export class PiAgent extends BaseAgent {
       // call_llm uses the shared pre-execution pipeline from BaseAgent
       if (toolName === 'call_llm') {
         try {
-          const ppt = args.pptReview === undefined
-            ? getSessionScopedToolCallbacks(this._sessionId)?.preparePptReviewFn?.(args)
-            : undefined;
-          const result = await this.preExecuteCallLlm(ppt ? { ...args, pptReview: ppt.pptReview } : args);
-          ppt?.recordResult(result.text);
+          const result = await this.preExecuteCallLlm(args);
           return { content: result.text || '(Model returned empty response)', isError: false };
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
@@ -2543,7 +2519,6 @@ export class PiAgent extends BaseAgent {
 
     this.subprocess = null;
     this.readline?.close();
-    this.managedOfficecliShellAvailable = false;
     this.readline = null;
     this.subprocessReadyReject?.(new Error(`Pi subprocess exited unexpectedly (${signal ?? code})`));
     this.subprocessReadyReject = null;
@@ -3449,7 +3424,6 @@ export class PiAgent extends BaseAgent {
       this.readline.close();
       this.readline = null;
     }
-    this.managedOfficecliShellAvailable = false;
     this.subprocessReadyReject?.(new Error('Pi subprocess stopped for restart'));
     this.subprocessReadyReject = null;
     this.resetSubprocessErrorDedup();
@@ -3542,7 +3516,6 @@ export class PiAgent extends BaseAgent {
       }, 2000);
       timer.unref();
     }
-    this.managedOfficecliShellAvailable = false;
 
     this.subprocessReady = null;
     this.subprocessReadyResolve = null;

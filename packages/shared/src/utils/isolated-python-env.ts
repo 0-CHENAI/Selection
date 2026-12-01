@@ -6,8 +6,8 @@ import { join } from 'node:path'
  * Isolated shells inherit PYTHONUSERBASE from the desktop/server process
  * (userData). That directory is outside the Darwin/Linux write allowlist and is
  * Medium-IL AppData on a Windows Low IL token, so pip would fail or leak into
- * the real user profile. Keep PATH / UV_PYTHON / CRAFT_GIT so the bundled
- * interpreter still runs; only the write roots move.
+ * the real user profile. Keep PATH / UV_PYTHON / CRAFT_OFFICE_PYTHON / CRAFT_GIT
+ * so the bundled interpreter still runs; only the write roots move.
  */
 export function withIsolatedPythonHome(
   home: string,
@@ -15,6 +15,10 @@ export function withIsolatedPythonHome(
 ): NodeJS.ProcessEnv {
   const next: NodeJS.ProcessEnv = { ...process.env, ...env }
   delete next.VIRTUAL_ENV
+  const officePython = env?.CRAFT_OFFICE_PYTHON ?? process.env.CRAFT_OFFICE_PYTHON
+  if (officePython) {
+    next.CRAFT_OFFICE_PYTHON = officePython
+  }
   next.PYTHONUSERBASE = join(home, 'python-user')
   next.PIP_CACHE_DIR = join(home, '.cache', 'pip')
   next.UV_CACHE_DIR = join(home, '.cache', 'uv')

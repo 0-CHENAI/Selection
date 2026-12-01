@@ -45,6 +45,27 @@ describe('tool result multimodal content', () => {
     expect(replaced.session.messages[0]?.toolResult).toBe('{"ok":false}')
   })
 
+  it('strips PNG image blocks from document_render results so model inspection images never spam chat UI', () => {
+    const event: ToolResultEvent = {
+      type: 'tool_result',
+      sessionId: 'session-tool-image',
+      toolUseId: 'tool-doc-render',
+      toolName: 'mcp__session__document_render',
+      result: '{"path":"deck.pptx","pageCount":12,"dpi":144,"backend":"native","missingFonts":["FangSong"]}',
+      content: [
+        { type: 'text', text: '{"path":"deck.pptx","pageCount":12,"dpi":144,"backend":"native"}' },
+        { type: 'image', data: 'iVBORw0KGgoAAAANSUhEUg==', mimeType: 'image/png' },
+        { type: 'image', data: 'iVBORw0KGgoAAAANSUhEUg==', mimeType: 'image/png' },
+      ],
+      isError: false,
+    }
+
+    const next = handleToolResult(emptyState(), event)
+    expect(next.session.messages[0]?.toolResultContent).toEqual([
+      { type: 'text', text: '{"path":"deck.pptx","pageCount":12,"dpi":144,"backend":"native"}' },
+    ])
+  })
+
   it('replaces a password fill input when the result carries a redacted copy', () => {
     const state = handleToolResult({
       ...emptyState(),

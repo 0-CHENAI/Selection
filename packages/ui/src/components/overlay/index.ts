@@ -18,6 +18,15 @@ export { JSONPreviewOverlay, type JSONPreviewOverlayProps } from './JSONPreviewO
 export { DataTableOverlay, type DataTableOverlayProps } from './DataTableOverlay'
 export { DocumentFormattedMarkdownOverlay, type DocumentFormattedMarkdownOverlayProps } from './DocumentFormattedMarkdownOverlay'
 export { ImagePreviewOverlay, type ImagePreviewOverlayProps } from './ImagePreviewOverlay'
-export { PDFPreviewOverlay, type PDFPreviewOverlayProps } from './PDFPreviewOverlay'
+export {
+  PDFPreviewOverlay,
+  DocumentPreviewHeader,
+  FontNotice,
+  normalizeMissingFonts,
+  extractPreviewFileName,
+  type PDFPreviewOverlayProps,
+  type DocumentPreviewHeaderProps,
+  type FontNoticeProps,
+} from './PDFPreviewOverlay'
 export { MermaidPreviewOverlay, type MermaidPreviewOverlayProps } from './MermaidPreviewOverlay'
 export { ActivityCardsOverlay, type ActivityCardsOverlayProps } from './ActivityCardsOverlay'

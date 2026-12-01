@@ -126,7 +126,7 @@ describe('pi-agent-server bundle', () => {
       try { return { type: 'image', mimeType: 'image/png', data: Buffer.from(page.get_bytes()).toString('base64') }; }
       finally { page.free(); }
     });
-    const toolName = 'mcp__session__office_render';
+    const toolName = 'mcp__session__document_render';
     let requests = 0;
     let received: string[] = [];
     const server = Bun.serve({ port: 0, async fetch(request) {

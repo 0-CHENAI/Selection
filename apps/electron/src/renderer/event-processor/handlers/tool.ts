@@ -6,6 +6,37 @@
  */
 
 import type { SessionState, ToolStartEvent, ToolResultEvent, TaskBackgroundedEvent, ShellBackgroundedEvent, TaskProgressEvent, TaskCompletedEvent } from '../types'
+
+const OFFICE_DOCUMENT_TOOL_NAMES = new Set([
+  'document_render',
+  'document_convert',
+  'document_recalculate',
+  'load_workspace_dependencies',
+])
+
+function isOfficeDocumentToolName(toolName: string | undefined): boolean {
+  if (!toolName) return false
+  const normalized = toolName
+    .replace(/^(?:mcp__session__|session__|mcp__workspace__)/, '')
+    .toLowerCase()
+  return OFFICE_DOCUMENT_TOOL_NAMES.has(normalized)
+}
+
+/**
+ * Filter live multimodal tool result content for UI state.
+ * Office document tools (`document_render`, etc.) return up to 20 PNG page images
+ * for the model's visual self-check only; drop those image blocks from renderer
+ * state so the chat UI stays crisp and does not hold megabytes of PNG buffers.
+ */
+function filterToolResultContentForUi(
+  toolName: string | undefined,
+  content: ToolResultEvent['content'],
+): ToolResultEvent['content'] {
+  if (!content || content.length === 0) return undefined
+  if (!isOfficeDocumentToolName(toolName)) return content
+  const textOnly = content.filter(block => block.type !== 'image')
+  return textOnly.length > 0 ? textOnly : undefined
+}
 import type { Message } from '../../../shared/types'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
 import {
@@ -98,6 +129,7 @@ export function handleToolResult(
   const toolIndex = findToolMessage(session.messages, event.toolUseId)
 
   const inferredError = event.isError ?? /^\s*(\[ERROR\]|Error:|error:)/.test(event.result || '')
+  const uiToolResultContent = filterToolResultContentForUi(event.toolName, event.content)
 
   if (toolIndex !== -1) {
     // If the tool is already backgrounded, preserve that status — task_completed will set the final status.
@@ -118,7 +150,7 @@ export function handleToolResult(
       // A tool_result is authoritative for this execution. Explicitly clear
       // live multimodal blocks when a replacement event has none, otherwise a
       // prior preview can remain attached to a newer text-only result.
-      toolResultContent: event.content && event.content.length > 0 ? event.content : undefined,
+      toolResultContent: uiToolResultContent,
       toolStatus: newToolStatus,
       isError: inferredError,
       errorCode: undefined,
@@ -164,7 +196,7 @@ export function handleToolResult(
     toolUseId: event.toolUseId,
     toolName: event.toolName,
     toolResult: event.result,
-    ...(event.content && event.content.length > 0 ? { toolResultContent: event.content } : {}),
+    ...(uiToolResultContent ? { toolResultContent: uiToolResultContent } : {}),
     toolStatus: inferredError ? 'error' : 'completed',
     isError: inferredError,
     errorCode: undefined,

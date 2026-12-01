@@ -85,18 +85,6 @@ mock.module('../../../skills/storage.ts', () => ({
   resolveBundledSkillMdPath: () => undefined,
 }));
 
-mock.module('../../../utils/officecli.ts', () => ({
-  resolveBundledOfficecliSkillRead: (requestedPath: string) => {
-    if (/officecli-docx|[/\\]docx[/\\]SKILL\.md/.test(requestedPath)) {
-      return '/bundled/officecli/1.0.144/skills/officecli-docx/SKILL.md';
-    }
-    if (/[/\\]officecli[/\\]SKILL\.md/.test(requestedPath) && !/officecli-/.test(requestedPath)) {
-      return '/bundled/skills/officecli/SKILL.md';
-    }
-    return undefined;
-  },
-}));
-
 let mockCraftAgentsCliFlag = false;
 mock.module('../../../feature-flags.ts', () => ({
   FEATURE_FLAGS: {
@@ -185,24 +173,7 @@ describe('runPreToolUseChecks', () => {
     mockCraftAgentsCliFlag = false;
   });
 
-  describe('step 0: PPT visual QA rejects OCR before permission checks', () => {
-    it('blocks a Swift OCR pass over new slides', () => {
-      const result = runPreToolUseChecks(createInput({
-        toolName: 'Bash',
-        input: {
-          command: 'swift /tmp/ocr-pages.swift',
-          _displayName: 'Swift: OCR New Pages 1-4',
-          _intent: 'Check text coverage and wrapping after the layout change',
-        },
-      }));
-      expect(result.type).toBe('block');
-      if (result.type === 'block') {
-        expect(result.reason).toContain('imageInput');
-        expect(result.reason).toContain('image_capability_mismatch');
-        expect(result.reason).toContain('call_llm');
-      }
-    });
-
+  describe('step 0: call_llm slide image attachments', () => {
     it('still intercepts call_llm when the attachments are slide images', () => {
       const result = runPreToolUseChecks(createInput({
         toolName: 'mcp__session__call_llm',
@@ -571,37 +542,8 @@ describe('runPreToolUseChecks', () => {
       expect(result.type).toBe('allow');
     });
 
-    it('rewrites guessed officecli and Anthropic docx skill paths to the bundled skills', () => {
-      const docx = runPreToolUseChecks(createInput({
-        toolName: 'Read',
-        input: { file_path: '/Users/test/.agents/skills/officecli-docx/SKILL.md' },
-      }));
-      expect(docx.type).toBe('modify');
-      if (docx.type === 'modify') {
-        expect(docx.input.file_path).toBe('/bundled/officecli/1.0.144/skills/officecli-docx/SKILL.md');
-      }
-
-      const catalog = runPreToolUseChecks(createInput({
-        toolName: 'Read',
-        input: { file_path: '/Users/test/.agents/skills/officecli/SKILL.md' },
-      }));
-      expect(catalog.type).toBe('modify');
-      if (catalog.type === 'modify') {
-        expect(catalog.input.file_path).toBe('/bundled/skills/officecli/SKILL.md');
-      }
-
-      const anthropic = runPreToolUseChecks(createInput({
-        toolName: 'Read',
-        input: { file_path: '/Users/test/.agents/skills/docx/SKILL.md' },
-      }));
-      expect(anthropic.type).toBe('modify');
-      if (anthropic.type === 'modify') {
-        expect(anthropic.input.file_path).toBe('/bundled/officecli/1.0.144/skills/officecli-docx/SKILL.md');
-      }
-    });
-
     it.each(['report.docx', 'forecast.xlsx', 'roadmap.pptx'])(
-      'allows generic reads of %s so OfficeCLI skills can choose the reader',
+      'allows generic reads of %s without legacy OfficeCLI path rewriting',
       (filePath) => {
         const result = runPreToolUseChecks(createInput({
           toolName: 'Read',

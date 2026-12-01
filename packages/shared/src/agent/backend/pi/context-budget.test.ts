@@ -141,7 +141,7 @@ describe('context input estimation', () => {
         'Keep replies short.',
         '</project_context>',
         '<available_skills>',
-        '- officecli (officecli): Read this skill first',
+        '- office (office): Read this skill first',
         '  path: /tmp/SKILL.md',
         '</available_skills>',
       ].join('\n'),
@@ -205,7 +205,7 @@ describe('provider overflow parsing and retry cap', () => {
 
 describe('context envelope classification', () => {
   it('ignores inline and fenced examples before the actual catalog', () => {
-    const catalog = '<available_skills>\n- officecli: /skills/officecli/SKILL.md\n</available_skills>';
+    const catalog = '<available_skills>\n- office: /skills/office/SKILL.md\n</available_skills>';
     for (const fence of ['```', '~~~~']) {
       const examples = `Read \`<available_skills>\` when needed.\n${fence}xml\n<available_skills>\nexample\n</available_skills>\n${fence}\nSystem rules stay here.`;
       const result = estimateContextInputBreakdown({ systemPrompt: examples + '\n' + catalog, messages: [] });

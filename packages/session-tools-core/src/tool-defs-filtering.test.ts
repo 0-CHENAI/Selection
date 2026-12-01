@@ -44,10 +44,48 @@ describe('session tool filtering helpers', () => {
     }
   });
 
-  it('never registers typed OfficeCLI tools', () => {
-    const names = getSessionToolNames();
-    for (const removedSuffix of ['batch', 'qa', 'finalize']) {
-      expect(names.has(`officecli_${removedSuffix}`)).toBe(false);
+  it('hides office activationGroup tools by default and exposes all 4 when office skill group is active', () => {
+    const defaultNames = getSessionToolNames();
+    const officeTools = [
+      'load_workspace_dependencies',
+      'document_render',
+      'document_convert',
+      'document_recalculate',
+    ];
+    for (const name of officeTools) {
+      expect(defaultNames.has(name)).toBe(false);
+    }
+
+    const activeNames = getSessionToolNames({ activeSkillGroups: new Set(['office']) });
+    for (const name of officeTools) {
+      expect(activeNames.has(name)).toBe(true);
+    }
+
+    const jsonDefault = getToolDefsAsJsonSchema().map(d => d.name);
+    for (const name of officeTools) {
+      expect(jsonDefault).not.toContain(name);
+    }
+
+    const jsonActive = getToolDefsAsJsonSchema({ activeSkillGroups: new Set(['office']) });
+    for (const name of officeTools) {
+      const def = jsonActive.find(d => d.name === name);
+      expect(def).toBeDefined();
+      expect(def?.activationGroup).toBe('office');
+    }
+  });
+
+  it('never registers removed legacy Office/PPT tools', () => {
+    const names = getSessionToolNames({ includeInactiveActivationGroups: true });
+    for (const removed of [
+      'office_render',
+      'office_template',
+      'office_template_write',
+      'xlsx_recalculate',
+      'office_business',
+      'ppt_template_create_project',
+      'image_generate',
+    ]) {
+      expect(names.has(removed)).toBe(false);
     }
   });
 

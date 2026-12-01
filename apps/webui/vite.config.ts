@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
+import { createPdfjsAssetsPlugin } from '../electron/vite-pdfjs-assets'
 
 export default defineConfig({
   plugins: [
@@ -14,6 +15,7 @@ export default defineConfig({
       },
     }),
     tailwindcss(),
+    createPdfjsAssetsPlugin(),
   ],
   root: resolve(__dirname, 'src'),
   base: './',

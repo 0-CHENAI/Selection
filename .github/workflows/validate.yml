@@ -58,6 +58,7 @@ jobs:
           install-bwrap: "true"
 
       - name: Reject Windows-illegal filenames
+        id: validation_ready
         run: |
           BAD=$(git ls-files | grep -E '[<>:"|?*]' || true)
           if [ -n "$BAD" ]; then
@@ -65,13 +66,6 @@ jobs:
             echo "$BAD"
             exit 1
           fi
-
-      # Linux validates vendored OfficeCLI resources/policy. Platform binary
-      # contracts stay on Windows OfficeCLI integration and nightly macOS —
-      # downloading linux-x64 here would introduce a new, unproven gate.
-      - name: Verify pinned OfficeCLI resources
-        id: validation_ready
-        run: bun scripts/sync-officecli.ts --check
 
       - name: Verify Linux native confinement
         if: ${{ !cancelled() && steps.validation_ready.outcome == 'success' }}
@@ -126,9 +120,6 @@ jobs:
 
       - name: Verify Linux native confinement
         run: bun scripts/ci/probe-native-confinement.ts
-
-      - name: Verify pinned OfficeCLI resources
-        run: bun scripts/sync-officecli.ts --check
 
       - name: Run tracked tests
         env:

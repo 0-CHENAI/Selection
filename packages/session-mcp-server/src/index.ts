@@ -64,6 +64,7 @@ interface SessionConfig {
   callbackPort?: string;
   supportsImages?: boolean;
   permissionMode?: string;
+  activeSkillGroups?: Set<string>;
 }
 
 const CALLBACK_TOOL_TIMEOUT_MS = 120000;
@@ -266,9 +267,13 @@ function createCodexContext(config: SessionConfig): SessionToolContext {
 // Tool Definitions (from canonical registry)
 // ============================================================
 
-function createSessionTools(includeDeveloperFeedback: boolean): Tool[] {
+function createSessionTools(
+  includeDeveloperFeedback: boolean,
+  activeSkillGroups?: ReadonlySet<string>,
+): Tool[] {
   return getToolDefsAsJsonSchema({
     includeDeveloperFeedback,
+    activeSkillGroups,
   }).map(def => ({
     name: def.name,
     description: def.description,
@@ -484,6 +489,7 @@ async function main() {
   let callbackPort: string | undefined;
   let supportsImages: boolean | undefined;
   let permissionMode: string | undefined;
+  let activeSkillGroupsRaw: string | undefined;
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--session-id' && args[i + 1]) {
@@ -507,6 +513,9 @@ async function main() {
     } else if (args[i] === '--permission-mode' && args[i + 1]) {
       permissionMode = args[i + 1];
       i++;
+    } else if (args[i] === '--active-skill-groups' && args[i + 1]) {
+      activeSkillGroupsRaw = args[i + 1];
+      i++;
     }
   }
 
@@ -514,6 +523,13 @@ async function main() {
     console.error('Usage: session-mcp-server --session-id <id> --workspace-root <path> --plans-folder <path> [--working-directory <path>]');
     process.exit(1);
   }
+
+  const parsedSkillGroups = new Set(
+    (activeSkillGroupsRaw ?? process.env.CRAFT_ACTIVE_SKILL_GROUPS ?? '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean),
+  );
 
   const config: SessionConfig = {
     sessionId,
@@ -523,6 +539,7 @@ async function main() {
     permissionMode: permissionMode ?? process.env.CRAFT_PERMISSION_MODE,
     // CLI arg takes priority, env var as fallback (Copilot CLI may not forward env to subprocesses)
     callbackPort: callbackPort || process.env.CRAFT_LLM_CALLBACK_PORT,
+    activeSkillGroups: parsedSkillGroups,
     supportsImages: supportsImages ?? (
       process.env.CRAFT_MODEL_SUPPORTS_IMAGES === '1' || process.env.CRAFT_MODEL_SUPPORTS_IMAGES === 'true'
         ? true
@@ -536,7 +553,8 @@ async function main() {
   const ctx = createCodexContext(config);
 
   const includeDeveloperFeedback = isDeveloperFeedbackEnabled();
-  const sessionToolRegistry = getSessionToolRegistry({ includeDeveloperFeedback });
+  const activeSkillGroups = config.activeSkillGroups ?? new Set<string>();
+  const getActiveRegistry = () => getSessionToolRegistry({ includeDeveloperFeedback, activeSkillGroups });
 
   // Create MCP server
   const server = new Server(
@@ -546,7 +564,9 @@ async function main() {
     },
     {
       capabilities: {
-        tools: {},
+        tools: {
+          listChanged: true,
+        },
       },
     }
   );
@@ -554,9 +574,9 @@ async function main() {
   // Connect to upstream docs server (non-blocking, best-effort)
   await connectDocsUpstream();
 
-  // Handle tool listing — session tools + docs upstream tools
+  // Handle tool listing — session tools (filtered by activeSkillGroups) + docs upstream tools
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...createSessionTools(includeDeveloperFeedback), ...docsTools],
+    tools: [...createSessionTools(includeDeveloperFeedback, activeSkillGroups), ...docsTools],
   }));
 
   // Handle tool calls — route via canonical registry, call_llm, or docs upstream
@@ -575,7 +595,7 @@ async function main() {
       }
 
       // Check canonical session tool registry first (feature-filtered)
-      const def = sessionToolRegistry.get(name);
+      const def = getActiveRegistry().get(name);
       if (def?.handler) {
         if (config.permissionMode === 'safe' && SESSION_SAFE_BLOCKED_TOOL_NAMES.has(name)) {
           return errorResponse(`Tool '${name}' is blocked in Safe mode.`);

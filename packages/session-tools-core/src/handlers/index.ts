@@ -8,14 +8,34 @@
 // SubmitPlan
 export { handleArtifactVersions } from './artifact-versions.ts';
 export type { ArtifactVersionsArgs } from './artifact-versions.ts';
-export { handleOfficeTemplate, handleOfficeTemplateWrite, handleXlsxRecalculate } from './office-template.ts';
-export type { OfficeToolName } from './office-template.ts';
-export { handleOfficeRender, officeRenderResult, OfficeRenderSchema, OFFICE_RENDER_MAX_PAGES } from './office-render.ts';
-export { handleOfficeBusiness, OfficeBusinessSchema, OFFICE_BUSINESS_DESCRIPTION } from './office-business.ts';
-export type { OfficeBusinessArgs } from './office-business.ts';
-export { handlePptTemplateCreateProject, handleImageGenerate } from './ppt-tools.ts';
-export type { PptToolName } from './ppt-tools.ts';
-export type { OfficeRenderArgs, OfficeRenderOutcome, OfficeRenderImage } from './office-render.ts';
+export {
+  handleLoadWorkspaceDependencies,
+  LOAD_WORKSPACE_DEPENDENCIES_DESCRIPTION,
+  DEFAULT_LOAD_WORKSPACE_DEPENDENCIES_NOTE,
+  BUNDLED_PYTHON_UNAVAILABLE_CODE,
+  REQUIRED_OFFICE_PYTHON_PACKAGES,
+  buildLoadWorkspaceDependenciesResult,
+} from './load-workspace-dependencies.ts';
+export type { LoadWorkspaceDependenciesContext } from './load-workspace-dependencies.ts';
+export {
+  handleDocumentRender,
+  DOCUMENT_RENDER_DESCRIPTION,
+  formatDocumentRenderResult,
+  formatDocumentRenderImageCaption,
+} from './document-render.ts';
+export type { DocumentToolContext } from './document-render.ts';
+export {
+  handleDocumentConvert,
+  DOCUMENT_CONVERT_DESCRIPTION,
+  formatDocumentConvertResult,
+} from './document-convert.ts';
+export type { DocumentConvertContext } from './document-convert.ts';
+export {
+  handleDocumentRecalculate,
+  DOCUMENT_RECALCULATE_DESCRIPTION,
+  formatDocumentRecalculateResult,
+} from './document-recalculate.ts';
+export type { DocumentRecalculateContext } from './document-recalculate.ts';
 export { handleSubmitPlan } from './submit-plan.ts';
 export type { SubmitPlanArgs } from './submit-plan.ts';
 

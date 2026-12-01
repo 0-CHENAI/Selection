@@ -32,7 +32,6 @@ import {
   cleanBuildArtifacts,
   installDependencies,
   downloadBun,
-  downloadOfficecli,
   downloadUv,
   copyRipgrep,
   copyInterceptor,
@@ -171,7 +170,6 @@ async function prepareAndBuildApp(config: BuildConfig): Promise<void> {
   await downloadBun(config)
   await downloadHostRuntimes(config)
   await downloadUv(config)
-  await downloadOfficecli(config)
   await copyRipgrepForTarget(config)
 
   copyInterceptor(config)

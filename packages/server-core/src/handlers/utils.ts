@@ -141,8 +141,8 @@ export function normalizeAccessibleFilePath(filePath: string, platform = process
   }
   if (/^file:/i.test(value)) {
     value = value.replace(/\\/g, '/')
-    value = value.replace(/^file:\/\/+/i, '')
-    value = value.replace(/^localhost\//i, '')
+    value = value.replace(/^file:\/\//i, '')
+    value = value.replace(/^localhost(?=\/)/i, '')
     if (/^\/[A-Za-z]:[\\/]/.test(value)) value = value.slice(1)
   }
   if (platform === 'win32') {

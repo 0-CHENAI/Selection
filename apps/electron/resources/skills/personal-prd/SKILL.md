@@ -39,7 +39,6 @@ description: "写产品需求文档。用户故事和验收标准写清，缺的
 - 非目标里排除的内容，没有在后文又被写成要做。
 - 样例小程序的页面、指标、日期没有残留。
 - 里程碑日期要么来自用户，要么是待补充。
-- 文件制作与验收统一遵循精简 Word 指南；本技能不追加 validate、截图或复检。
 
 ## 常见错误
 
@@ -50,4 +49,4 @@ description: "写产品需求文档。用户故事和验收标准写清，缺的
 
 ## 文件交付
 
-选中带原生样例的案例时：先 `office_template`，再一次 `office_template_write`。没有案例时再读取 OfficeCLI 路由中的精简 Word 指南。不要用 Python 或 LibreOffice。样例只读，只学章节顺序。交付靠宿主版式守卫；不要把 `view screenshot` 当交付前置。
+Word 生成与改写统一加载并使用 `office` 技能（内置 Python `python-docx`，同步设 `w:eastAsia` 字体、标题 `keep_with_next` 与表格重复表头；如有用户模板，在副本上做 run 级保真修改且不覆盖原件；需要核对分页或版式时调用 `document_render` 视觉检查）。

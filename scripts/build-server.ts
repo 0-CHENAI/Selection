@@ -15,7 +15,7 @@
  *   --arch           Target architecture: x64, arm64 (default: current)
  *   --output         Output directory (default: dist/server)
  *   --compress       Create .tar.gz archive after assembly
- *   --skip-download  Skip Bun/uv downloads (use existing if present)
+ *   --skip-download  Reuse existing runtime downloads
  *   --help           Show help
  */
 
@@ -53,12 +53,12 @@ import {
   BUN_VERSION,
   UV_VERSION,
   downloadBun,
-  downloadOfficecli,
   downloadUv,
   buildMcpServers,
   copyPiAgentServer,
   getPlatformKey,
 } from './build/common';
+import { installServerOfficeNode } from './build/server-office-node';
 import { downloadHostRuntimesIfSupported, hasHostRuntimeArtifacts } from './build/host-runtimes';
 
 // ---------------------------------------------------------------------------
@@ -96,7 +96,7 @@ Options:
                          (default: ${process.arch === 'arm64' ? 'arm64' : 'x64'})
   --output=<path>        Output directory (default: dist/server)
   --compress             Create .tar.gz after assembly
-  --skip-download        Reuse existing Bun/uv binaries
+  --skip-download        Reuse existing runtime downloads
   --help                 Show this help message
 
 Examples:
@@ -120,8 +120,8 @@ function assembleResources(config: ServerBuildConfig): void {
   const srcResources = join(electronDir, 'resources');
   const destResources = join(outputDir, 'resources');
 
-  console.log('  Copying docs, themes, permissions, tool-icons, officecli resources...');
-  for (const dir of ['docs', 'themes', 'permissions', 'tool-icons', 'officecli']) {
+  console.log('  Copying docs, themes, permissions, tool-icons, licenses resources...');
+  for (const dir of ['docs', 'themes', 'permissions', 'tool-icons', 'licenses']) {
     const src = join(srcResources, dir);
     if (existsSync(src)) {
       cpSync(src, join(destResources, dir), { recursive: true });
@@ -226,40 +226,6 @@ async function downloadUvForServer(config: ServerBuildConfig): Promise<void> {
   copyFileSync(electronUvPath, uvDest);
   await $`chmod +x ${uvDest}`.quiet();
   console.log(`  uv binary installed (${(lstatSync(uvDest).size / 1024 / 1024).toFixed(1)} MB)`);
-}
-
-async function downloadOfficecliForServer(config: ServerBuildConfig): Promise<void> {
-  const { platform, arch, outputDir } = config;
-  const destName = platform === 'win32' ? 'officecli.exe' : 'officecli';
-  const platformKey = getPlatformKey(platform, arch);
-  // Keep the reviewed wrapper at resources/bin/officecli. The raw runtime is
-  // platform-scoped so it cannot overwrite the wrapper or bypass Word repair.
-  const destPath = join(outputDir, 'resources', 'bin', platformKey, destName);
-  const electronPath = join(config.electronDir, 'resources', 'bin', platformKey, destName);
-
-  const buildConfig: BuildConfig = {
-    platform,
-    arch,
-    upload: false,
-    uploadLatest: false,
-    uploadScript: false,
-    rootDir: config.rootDir,
-    electronDir: config.electronDir,
-  };
-  // Always enter the shared downloader: it verifies cached binaries against
-  // the pinned checksum before server packaging.
-  await downloadOfficecli(buildConfig);
-
-  if (!existsSync(electronPath)) {
-    throw new Error(`officecli binary not found after download at ${electronPath}`);
-  }
-
-  mkdirSync(dirname(destPath), { recursive: true });
-  copyFileSync(electronPath, destPath);
-  if (platform !== 'win32') {
-    await $`chmod +x ${destPath}`.quiet();
-  }
-  console.log(`  officecli binary installed (${(lstatSync(destPath).size / 1024 / 1024).toFixed(1)} MB)`);
 }
 
 async function downloadHostRuntimesForServer(config: ServerBuildConfig): Promise<void> {
@@ -470,11 +436,16 @@ function copyProductionDeps(config: ServerBuildConfig): void {
   // 0.2.113 the SDK ships only sdk.mjs in the main package; the native
   // `claude` binary lives in this per-platform optional dep. The server runs
   // on its host platform/arch so we ship only the matching one.
+  const libreOfficeKitEngine = platform === 'darwin'
+    ? `@deepseek-ai/libreoffice-kit-darwin-${arch}`
+    : `@deepseek-ai/libreoffice-kit-linux-${arch}-glibc`;
+
   const PLATFORM_DEPS = [
     `@img/sharp-${platform === 'darwin' ? 'darwin' : 'linux'}-${arch}`,
     `@img/sharp-libvips-${platform === 'darwin' ? 'darwin' : 'linux'}-${arch}`,
     '@img/colour',
     '@vscode/ripgrep',
+    libreOfficeKitEngine,
   ];
 
   for (const dep of PLATFORM_DEPS) {
@@ -491,6 +462,17 @@ function copyProductionDeps(config: ServerBuildConfig): void {
     mkdirSync(dirname(join(destModules, dep)), { recursive: true });
     cpSync(src, join(destModules, dep), { recursive: true, dereference: true });
     copied.add(dep);
+  }
+
+  // Prune foreign frame-forwarding prebuilds from @deepseek-ai/libreoffice-kit.
+  const framePrebuilds = join(destModules, '@deepseek-ai', 'libreoffice-kit', 'frame-forwarding', 'prebuilds');
+  if (existsSync(framePrebuilds)) {
+    const allowedPrebuild = platform === 'darwin' ? `darwin-${arch}` : null;
+    for (const entry of readdirSync(framePrebuilds, { withFileTypes: true })) {
+      if (entry.name !== allowedPrebuild) {
+        rmSync(join(framePrebuilds, entry.name), { recursive: true, force: true });
+      }
+    }
   }
 
   console.log(`  Total: ${copied.size} packages copied to node_modules`);
@@ -646,18 +628,18 @@ export CRAFT_BUNDLED_ASSETS_ROOT="$ROOT"
 export CRAFT_IS_PACKAGED=true
 export CRAFT_APP_ROOT="$ROOT"
 export CRAFT_RESOURCES_PATH="$ROOT/resources"
+export CRAFT_OFFICE_NODE_BIN="\${CRAFT_OFFICE_NODE_BIN:-$ROOT/vendor/node/bin/node}"
 
-# CLI tools (doc tools use uv + Python scripts)
+# CLI tools (doc tools use bundled Python + scripts)
 export CRAFT_UV="$ROOT/resources/bin/uv"
 export CRAFT_SCRIPTS="$ROOT/resources/scripts"
-export CRAFT_OFFICECLI="$ROOT/resources/bin/officecli"
-export CRAFT_OFFICECLI_RESOURCES="$ROOT/resources/officecli"
 
 # Prepend resource bin and bundled Git/Python so agent shells do not need system installs
 export PATH="$ROOT/resources/bin:$ROOT/vendor/bun:$ROOT/vendor/git/bin:$ROOT/vendor/python/bin:$PATH"
 if [ -x "$ROOT/vendor/python/bin/python3" ]; then
   export UV_PYTHON="$ROOT/vendor/python/bin/python3"
   export CRAFT_PYTHON="$UV_PYTHON"
+  export CRAFT_OFFICE_PYTHON="$UV_PYTHON"
   export UV_PYTHON_DOWNLOADS=never
 fi
 if [ -x "$ROOT/vendor/git/bin/git" ]; then
@@ -807,8 +789,6 @@ ENV CRAFT_APP_ROOT=/app
 ENV CRAFT_RESOURCES_PATH=/app/resources
 ENV CRAFT_UV=/app/resources/bin/uv
 ENV CRAFT_SCRIPTS=/app/resources/scripts
-ENV CRAFT_OFFICECLI=/app/resources/bin/officecli
-ENV CRAFT_OFFICECLI_RESOURCES=/app/resources/officecli
 ENV CRAFT_RPC_HOST=0.0.0.0
 ENV CRAFT_RPC_PORT=9100
 ENV PATH="/app/resources/bin:/app/vendor/bun:/app/vendor/git/bin:/app/vendor/python/bin:\${PATH}"
@@ -915,14 +895,14 @@ async function main(): Promise<void> {
   }
   mkdirSync(outputDir, { recursive: true });
 
-  // Step 2: Download Bun runtime
-  console.log(`\n[2/8] Downloading Bun ${BUN_VERSION}...`);
+  // Step 2: Provision the server and Office bridge runtimes
+  console.log(`\n[2/8] Provisioning Bun ${BUN_VERSION} and Node.js...`);
   await downloadBunForServer(config);
+  await installServerOfficeNode(config);
 
-  // Step 3: Download uv
+  // Step 3: Download uv and host runtimes
   console.log(`\n[3/8] Downloading uv ${UV_VERSION}...`);
   await downloadUvForServer(config);
-  await downloadOfficecliForServer(config);
   await downloadHostRuntimesForServer(config);
 
   // Step 4: Build MCP servers

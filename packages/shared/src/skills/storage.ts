@@ -53,7 +53,7 @@ export function getBundledSkillsDir(): string | undefined {
   return candidates.find(dir => existsSync(dir));
 }
 
-/** Bundled Selection skills. Versioned OfficeCLI guides are private CLI resources. */
+/** Bundled Selection skills (including `office` and domain writing/analysis skills). */
 export function getBundledSkillDirectories(): string[] {
   const dirs: string[] = [];
   const appBundled = getBundledSkillsDir();
@@ -77,7 +77,7 @@ export function filterUserFacingSkills<T extends { source: SkillSource; slug?: s
  */
 export const BUNDLED_PROSE_SKILL_SLUGS = ['natural-writing', 'humanizer', 'academic-humanizer'] as const;
 
-/** First app-bundled `SKILL.md` for a slug. Versioned OfficeCLI guides stay private. */
+/** First app-bundled `SKILL.md` for a slug. */
 export function resolveBundledSkillMdPath(slug: string): string | undefined {
   for (const dir of getBundledSkillDirectories()) {
     const skillMd = join(dir, slug, 'SKILL.md');

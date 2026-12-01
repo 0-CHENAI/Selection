@@ -23,9 +23,9 @@ test('only roots appear as peers; hidden execution children keep their real root
   expect(sessionWorkModeView(byId.get('reviewer'), byId)).toBe('PRO')
 })
 
-test('a focused PPT session does not retarget the ordinary NORM/PRO list', () => {
+test('any focused conversation including legacy PPT adopts its work mode in the unified list', () => {
   expect(shouldAdoptFocusedWorkMode(undefined)).toBe(false)
-  expect(shouldAdoptFocusedWorkMode({ id: 'deck', workspaceId: 'w', workMode: 'PRO', ppt: { templateId: 'briefing' } })).toBe(false)
+  expect(shouldAdoptFocusedWorkMode({ id: 'deck', workspaceId: 'w', workMode: 'PRO', ppt: { templateId: 'briefing' } })).toBe(true)
   expect(shouldAdoptFocusedWorkMode({ id: 'norm', workspaceId: 'w', workMode: 'NORM' })).toBe(true)
   expect(shouldAdoptFocusedWorkMode({ id: 'pro', workspaceId: 'w', workMode: 'PRO' })).toBe(true)
 })

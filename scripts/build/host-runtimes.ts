@@ -10,6 +10,7 @@
  *   python-build-standalone CPython 3.12, the same family uv downloads.
  *   Shipped in the installer so `uv run --python 3.12` stays offline.
  */
+import { createHash } from 'node:crypto'
 import {
   chmodSync,
   copyFileSync,
@@ -26,6 +27,7 @@ import { createRequire } from 'node:module'
 import { join } from 'path'
 import {
   curlDownload,
+  downloadUv,
   extractArchive,
   getPlatformKey,
   verifySha256,
@@ -42,7 +44,9 @@ const copyRuntime = require('./copy-runtime-tree.cjs') as {
   shouldPreserveRuntimeSymlinks: (platform: string) => boolean
 }
 
-export const HOST_RUNTIME_TREE_FORMAT = copyRuntime.HOST_RUNTIME_TREE_FORMAT
+// Bumped beyond copy-runtime-tree's base format so upgrades rotate cached
+// user runtimes to the new preinstalled offline Office Python tree.
+export const HOST_RUNTIME_TREE_FORMAT = Math.max(copyRuntime.HOST_RUNTIME_TREE_FORMAT, 2) + 1
 export const copyRuntimeTree = copyRuntime.copyRuntimeTree
 export const replaceTree = copyRuntime.replaceTree
 export const shouldPreserveRuntimeSymlinks = copyRuntime.shouldPreserveRuntimeSymlinks
@@ -52,8 +56,25 @@ export const DUGITE_NATIVE_ASSET = 'v2.56.1-238326e'
 export const GIT_FOR_WINDOWS_VERSION = 'v2.56.1.windows.1'
 export const PYTHON_STANDALONE_TAG = '20261026'
 export const PYTHON_STANDALONE_VERSION = '3.12.16'
+export const PYTHON_MINOR_VERSION = '3.12'
+export const OFFICE_PACKAGES_MANIFEST_FILE = '.selection-office-packages.json'
 
 const LARGE_DOWNLOAD_TIMEOUT_MS = 600_000
+const OFFICE_PYTHON_DIR = join(import.meta.dir, 'office-python')
+
+const CANONICAL_PACKAGE_NAMES: Record<string, string> = {
+  pillow: 'Pillow',
+  xlsxwriter: 'XlsxWriter',
+}
+
+export interface OfficePackagesManifest {
+  pythonVersion: string
+  pythonTag: string
+  platform: string
+  lockfileSha256: string
+  lockfileHash8: string
+  packages: Record<string, string>
+}
 
 interface RuntimeStamp {
   kind: 'git' | 'python'
@@ -134,6 +155,214 @@ export function getPythonArtifact(platform: Platform, arch: Arch): PythonArtifac
     fileName,
     sha256,
     url: `https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_STANDALONE_TAG}/${fileName}`,
+  }
+}
+
+export function getPythonTriple(platform: Platform, arch: Arch): string {
+  const key = getPlatformKey(platform, arch)
+  const triple = PYTHON_TRIPLES[key]
+  if (!triple) throw new Error(`No Python platform triple for ${key}`)
+  return triple
+}
+
+export function getOfficePythonLockfilePath(
+  platform: Platform,
+  arch: Arch,
+  officePythonDir: string = OFFICE_PYTHON_DIR,
+): string {
+  const key = getPlatformKey(platform, arch)
+  return join(officePythonDir, `requirements.${key}.lock`)
+}
+
+/** Normalize CRLF -> LF so lockfile hashes match across Windows and POSIX hosts. */
+export function computeLockfileSha256(content: string): string {
+  const normalized = content.replace(/\r\n/g, '\n')
+  return createHash('sha256').update(normalized, 'utf8').digest('hex')
+}
+
+/** Parse pinned `name==version` entries from a `uv pip compile` lockfile. */
+export function parseOfficePythonLockfile(content: string): Record<string, string> {
+  const entries: Array<[string, string]> = []
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('--')) continue
+    const match = trimmed.match(/^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s\\;#]+)/)
+    if (!match) continue
+    const rawName = match[1]!
+    const version = match[2]!
+    const displayName = CANONICAL_PACKAGE_NAMES[rawName.toLowerCase()] ?? rawName
+    entries.push([displayName, version])
+  }
+  entries.sort(([a], [b]) => a.localeCompare(b, 'en', { sensitivity: 'base' }))
+  return Object.fromEntries(entries)
+}
+
+export function getPythonSitePackagesDir(pythonRoot: string, platform: Platform): string {
+  return platform === 'win32'
+    ? join(pythonRoot, 'Lib', 'site-packages')
+    : join(pythonRoot, 'lib', `python${PYTHON_MINOR_VERSION}`, 'site-packages')
+}
+
+export interface BuildOfficePythonInstallArgsOptions {
+  sitePackagesDir: string
+  platform: Platform
+  arch: Arch
+  lockfilePath: string
+}
+
+/**
+ * Assemble cross-platform `uv pip install` arguments that unpack binary wheels
+ * directly into `<sitePackagesDir>` without ever executing target Python.
+ */
+export function buildOfficePythonInstallArgs(options: BuildOfficePythonInstallArgsOptions): string[] {
+  const triple = getPythonTriple(options.platform, options.arch)
+  return [
+    'pip',
+    'install',
+    '--target',
+    options.sitePackagesDir,
+    '--python-platform',
+    triple,
+    '--python-version',
+    PYTHON_MINOR_VERSION,
+    '--only-binary',
+    ':all:',
+    '--require-hashes',
+    '--no-compile',
+    '--requirement',
+    options.lockfilePath,
+  ]
+}
+
+/**
+ * Trim non-essential bytecode, test suites, and matplotlib sample data from
+ * bundled `site-packages` to reduce installer footprint.
+ */
+export function pruneOfficePythonSitePackages(sitePackagesDir: string): {
+  removedDirs: number
+  removedFiles: number
+} {
+  let removedDirs = 0
+  let removedFiles = 0
+  if (!existsSync(sitePackagesDir)) return { removedDirs, removedFiles }
+
+  const sampleDataDir = join(sitePackagesDir, 'matplotlib', 'mpl-data', 'sample_data')
+  if (existsSync(sampleDataDir)) {
+    rmSync(sampleDataDir, { recursive: true, force: true })
+    removedDirs += 1
+  }
+
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name === '__pycache__' || entry.name === 'tests') {
+          rmSync(full, { recursive: true, force: true })
+          removedDirs += 1
+          continue
+        }
+        walk(full)
+      } else if (entry.isFile() && /\.(pyc|pyo)$/i.test(entry.name)) {
+        rmSync(full, { force: true })
+        removedFiles += 1
+      }
+    }
+  }
+  walk(sitePackagesDir)
+
+  return { removedDirs, removedFiles }
+}
+
+export interface PythonRuntimeSpec {
+  version: string
+  lockfilePath: string
+  lockfileSha256: string
+  lockfileHash8: string
+  packages: Record<string, string>
+}
+
+export function getPythonRuntimeSpec(
+  platform: Platform,
+  arch: Arch,
+  officePythonDir: string = OFFICE_PYTHON_DIR,
+): PythonRuntimeSpec {
+  const lockfilePath = getOfficePythonLockfilePath(platform, arch, officePythonDir)
+  if (!existsSync(lockfilePath)) {
+    throw new Error(`Missing Office Python lockfile for ${getPlatformKey(platform, arch)}: ${lockfilePath}`)
+  }
+  const content = readFileSync(lockfilePath, 'utf8')
+  const lockfileSha256 = computeLockfileSha256(content)
+  const lockfileHash8 = lockfileSha256.slice(0, 8)
+  const packages = parseOfficePythonLockfile(content)
+  return {
+    version: `${PYTHON_STANDALONE_VERSION}+${PYTHON_STANDALONE_TAG}+office-${lockfileHash8}`,
+    lockfilePath,
+    lockfileSha256,
+    lockfileHash8,
+    packages,
+  }
+}
+
+export function writeOfficePackagesManifest(pythonRoot: string, manifest: OfficePackagesManifest): void {
+  writeFileSync(
+    join(pythonRoot, OFFICE_PACKAGES_MANIFEST_FILE),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+    'utf8',
+  )
+}
+
+async function resolveHostUvBinary(config: BuildConfig): Promise<string> {
+  const fromEnv = process.env.UV_BIN || process.env.CRAFT_UV
+  if (fromEnv && existsSync(fromEnv)) return fromEnv
+
+  const hostPlatform = process.platform as Platform
+  const hostArch = process.arch as Arch
+  const hostUvName = hostPlatform === 'win32' ? 'uv.exe' : 'uv'
+  const hostBundled = join(
+    config.electronDir,
+    'resources',
+    'bin',
+    getPlatformKey(hostPlatform, hostArch),
+    hostUvName,
+  )
+  if (existsSync(hostBundled)) return hostBundled
+
+  const onPath = Bun.which('uv')
+  if (onPath) return onPath
+
+  await downloadUv({ ...config, platform: hostPlatform, arch: hostArch })
+  if (existsSync(hostBundled)) return hostBundled
+
+  throw new Error('Unable to locate or download host `uv` binary for Office Python preinstallation')
+}
+
+async function installOfficePythonPackages(
+  config: BuildConfig,
+  pythonRoot: string,
+  lockfilePath: string,
+): Promise<void> {
+  const uv = await resolveHostUvBinary(config)
+  const sitePackagesDir = getPythonSitePackagesDir(pythonRoot, config.platform)
+  mkdirSync(sitePackagesDir, { recursive: true })
+  const args = buildOfficePythonInstallArgs({
+    sitePackagesDir,
+    platform: config.platform,
+    arch: config.arch,
+    lockfilePath,
+  })
+  console.log(`  Installing locked Office Python packages into ${sitePackagesDir}...`)
+  const child = Bun.spawn([uv, ...args], {
+    cwd: config.rootDir,
+    stdout: 'inherit',
+    stderr: 'inherit',
+    env: {
+      ...process.env,
+      UV_PYTHON_DOWNLOADS: 'never',
+    },
+  })
+  const exitCode = await child.exited
+  if (exitCode !== 0) {
+    throw new Error(`uv pip install failed for ${getPlatformKey(config.platform, config.arch)} with exit code ${exitCode}`)
   }
 }
 
@@ -290,15 +519,20 @@ export async function downloadGit(config: BuildConfig): Promise<void> {
 export async function downloadPython(config: BuildConfig): Promise<void> {
   const { platform, arch, electronDir } = config
   const artifact = getPythonArtifact(platform, arch)
+  const spec = getPythonRuntimeSpec(platform, arch)
   const targetDir = join(electronDir, 'vendor', 'python')
   const expected: RuntimeStamp = {
     kind: 'python',
-    version: `${PYTHON_STANDALONE_VERSION}+${PYTHON_STANDALONE_TAG}`,
+    version: spec.version,
     platform,
     arch,
     treeFormat: HOST_RUNTIME_TREE_FORMAT,
   }
-  if (stampMatches(targetDir, expected) && looksLikePythonRoot(targetDir)) {
+  if (
+    stampMatches(targetDir, expected)
+    && looksLikePythonRoot(targetDir)
+    && existsSync(join(targetDir, OFFICE_PACKAGES_MANIFEST_FILE))
+  ) {
     console.log(`Python ${expected.version} already present at ${targetDir}`)
     return
   }
@@ -321,6 +555,18 @@ export async function downloadPython(config: BuildConfig): Promise<void> {
     })
     ensureWindowsPython3Alias(targetDir, platform)
     chmodUnixTree(targetDir)
+    await installOfficePythonPackages(config, targetDir, spec.lockfilePath)
+    const sitePackagesDir = getPythonSitePackagesDir(targetDir, platform)
+    const pruned = pruneOfficePythonSitePackages(sitePackagesDir)
+    console.log(`  Pruned ${pruned.removedDirs} dirs and ${pruned.removedFiles} bytecode files from site-packages`)
+    writeOfficePackagesManifest(targetDir, {
+      pythonVersion: PYTHON_STANDALONE_VERSION,
+      pythonTag: PYTHON_STANDALONE_TAG,
+      platform: getPlatformKey(platform, arch),
+      lockfileSha256: spec.lockfileSha256,
+      lockfileHash8: spec.lockfileHash8,
+      packages: spec.packages,
+    })
     writeStamp(targetDir, expected)
     if (!looksLikePythonRoot(targetDir)) {
       throw new Error(`Python binary missing after extract at ${targetDir}`)

@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
 import { stripReactDevtoolsHtml } from './vite-strip-react-devtools'
+import { createPdfjsAssetsPlugin } from './vite-pdfjs-assets'
 
 function stripReactDevtools(): Plugin {
   return {
@@ -38,6 +39,7 @@ export default defineConfig({
     }),
     tailwindcss(),
     stripReactDevtools(),
+    createPdfjsAssetsPlugin(),
     // Sentry source map upload — intentionally disabled. See CLAUDE.md for re-enabling instructions.
     // sentryVitePlugin({
     //   org: process.env.SENTRY_ORG,

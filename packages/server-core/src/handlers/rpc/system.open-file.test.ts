@@ -108,7 +108,7 @@ describe('registerSystemCoreHandlers OPEN_FILE / SHOW_IN_FOLDER', () => {
     await openFile(ctx, fileUrl)
 
     expect(invokeClientCalls[0]?.channel).toBe(CLIENT_OPEN_PATH)
-    expect(String(invokeClientCalls[0]?.args[0])).toContain('报告.docx')
+    expect(invokeClientCalls[0]?.args[0]).toBe(homeFile)
   })
 
   it('falls back to the window workspace mapping when workspaceId is missing', async () => {

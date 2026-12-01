@@ -7,7 +7,6 @@
 export * from './types.ts';
 export {
   OFFICE_BUSINESS_SKILL_SLUGS,
-  OFFICE_FILE_DELIVERY_SUFFIX,
   isOfficeBusinessSkill,
   type OfficeBusinessSkillSlug,
 } from './office-business-skills.ts';
@@ -52,7 +51,6 @@ export {
 } from './storage.ts';
 export {
   AVAILABLE_SKILLS_TAG,
-  OFFICECLI_CATALOG_TRIGGER,
   SKILL_CATALOG_MAX_DESCRIPTION_LENGTH,
   buildSkillCatalog,
   catalogPathKey,

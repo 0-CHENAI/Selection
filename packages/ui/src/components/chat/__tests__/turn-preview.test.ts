@@ -60,7 +60,7 @@ describe('getActiveTurnPreview', () => {
   it('过程正文不会覆盖该轮已有的语义标题（#141）', () => {
     const activities = [
       createActivity({
-        intent: '确认 OfficeCLI 运行时可用，准备读取招标文件',
+        intent: '确认文档处理环境可用，准备读取招标文件',
         timestamp: 1,
       }),
       createActivity({
@@ -71,7 +71,7 @@ describe('getActiveTurnPreview', () => {
     ]
 
     expect(getActiveTurnPreview(activities, 'tool_active'))
-      .toBe('确认 OfficeCLI 运行时可用，准备读取招标文件')
+      .toBe('确认文档处理环境可用，准备读取招标文件')
   })
 
   it('选择最新工具意图覆盖该轮最初的意图', () => {

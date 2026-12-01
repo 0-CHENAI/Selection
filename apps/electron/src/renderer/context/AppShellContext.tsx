@@ -11,7 +11,7 @@ import { createContext, useContext, useCallback } from 'react'
 import { useAtomValue } from 'jotai'
 import type { ChatDisplayHandle } from '@/components/app-shell/ChatDisplay'
 import type { ClarificationResponseInput } from '@craft-agent/shared/agent/clarification'
-import type { PptRequest, SendMessageOptions } from '@craft-agent/shared/protocol'
+import type { SendMessageOptions } from '@craft-agent/shared/protocol'
 import type { ContentBadge } from '@craft-agent/core'
 import type {
   Session,
@@ -87,7 +87,7 @@ export interface AppShellContextType {
 
   // Session callbacks
   onCreateSession: (workspaceId: string, options?: import('../../shared/types').CreateSessionOptions) => Promise<Session>
-  onSendMessage: (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], badges?: ContentBadge[], annotationFollowUps?: SendMessageOptions['annotationFollowUps'], ppt?: PptRequest, office?: import('@craft-agent/shared/protocol').OfficeRequest) => boolean | void | Promise<boolean | void>
+  onSendMessage: (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], badges?: ContentBadge[], annotationFollowUps?: SendMessageOptions['annotationFollowUps']) => boolean | void | Promise<boolean | void>
   onRenameSession: (sessionId: string, name: string) => void
   onFlagSession: (sessionId: string) => void
   onUnflagSession: (sessionId: string) => void
@@ -124,7 +124,6 @@ export interface AppShellContextType {
   // File/URL handlers - these can open in tabs or external apps
   onOpenFile: (path: string) => void
   onOpenUrl: (url: string) => void
-  officeCollaboration?: { sessionId: string; available: boolean; active: boolean; choosing: boolean; onToggle: () => void }
 
   // Workspace
   onSelectWorkspace: (id: string, openInNewWindow?: boolean) => void | Promise<void>

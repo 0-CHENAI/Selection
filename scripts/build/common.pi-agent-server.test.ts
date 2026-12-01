@@ -120,6 +120,33 @@ describe('Pi Agent Server document runtime packaging', () => {
     )
   })
 
+  it('copies koffi 3.x scoped @koromix/koffi-<platform>-<arch> addon without requiring legacy koffi/build', () => {
+    const { rootDir, electronDir, config } = createFixture()
+    const piDistDir = join(rootDir, 'packages', 'pi-agent-server', 'dist')
+    const koffiDir = join(rootDir, 'node_modules', 'koffi')
+    rmSync(join(koffiDir, 'build'), { recursive: true, force: true })
+    mkdirSync(join(koffiDir, 'src', 'koffi', 'src'), { recursive: true })
+    writeFileSync(join(koffiDir, 'src', 'koffi', 'index.js'), 'export default {}')
+    writeFileSync(join(koffiDir, 'src', 'koffi', 'src', 'static.js'), 'export const loadStatic = () => null')
+    const scopedDir = join(rootDir, 'node_modules', '@koromix', 'koffi-win32-x64', 'win32_x64')
+    mkdirSync(scopedDir, { recursive: true })
+    writeFileSync(join(scopedDir, 'koffi.node'), 'koffi3-native')
+
+    copyPiAgentServerRuntimeAssets(rootDir, piDistDir)
+    copyPiAgentServer(config)
+
+    expect(
+      existsSync(
+        join(electronDir, 'resources', 'pi-agent-server', 'node_modules', '@koromix', 'koffi-win32-x64', 'win32_x64', 'koffi.node'),
+      ),
+    ).toBe(true)
+    expect(
+      existsSync(
+        join(electronDir, 'resources', 'pi-agent-server', 'node_modules', 'koffi', 'src', 'koffi', 'index.js'),
+      ),
+    ).toBe(true)
+  })
+
   it('fails the desktop build when the legacy Word extractor is missing', () => {
     const { rootDir, config } = createFixture()
     const piDistDir = join(rootDir, 'packages', 'pi-agent-server', 'dist')

@@ -35,10 +35,16 @@ export function resolveSessionToolProxyName(toolName: string): string {
   return SESSION_TOOL_NAMES.has(stripped) ? `${PI_SESSION_TOOL_PREFIX}${stripped}` : toolName;
 }
 
-export function getSessionToolProxyDefs(options?: { executionSession?: WorkModeSession }): SessionToolProxyDef[] {
+export function getSessionToolProxyDefs(options?: {
+  executionSession?: WorkModeSession;
+  activeSkillGroups?: ReadonlySet<string> | readonly string[];
+  includeInactiveActivationGroups?: boolean;
+}): SessionToolProxyDef[] {
   const prefixed = getToolDefsAsJsonSchema({
     prefix: PI_SESSION_TOOL_PREFIX,
     includeDeveloperFeedback: FEATURE_FLAGS.developerFeedback,
+    activeSkillGroups: options?.activeSkillGroups,
+    includeInactiveActivationGroups: options?.includeInactiveActivationGroups,
   });
   const byName = new Map(prefixed.map(def => [def.name, def]));
   const aliases: SessionToolProxyDef[] = [];

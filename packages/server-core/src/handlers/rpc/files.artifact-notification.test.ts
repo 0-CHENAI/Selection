@@ -220,20 +220,27 @@ test('an older record without file identity can be explicitly rebound after a re
 
 test('Office preview RPC uses the session host and rejects cross-workspace access', async () => {
   const calls: unknown[] = [], handlers = new Map<string, HandlerFn>()
-  const owners: string[] = []
+  const previewResult = {
+    path: '/remote/document.docx',
+    sha256: 'abc123',
+    kind: 'pdf',
+    pdfBase64: 'JVBERg==',
+    pageCount: 1,
+    missingFonts: [],
+    renderer: 'libreoffice-kit',
+  }
   registerFilesHandlers({ handle(channel, handler) { handlers.set(channel, handler) } } as RpcServer, {
     sessionManager: {
       getSession: async () => ({ workspaceId: 'host-workspace' }),
-      officePreview: async (operation: unknown, ownerId: string) => { calls.push(operation); owners.push(ownerId); return { previewId: 'owned-preview' } },
+      officePreview: async (operation: unknown) => { calls.push(operation); return previewResult },
     },
   } as unknown as HandlerDeps)
   const handle = handlers.get(RPC_CHANNELS.artifacts.OFFICE_PREVIEW)!
-  const operation = { type: 'open', sessionId: 'session', path: '/remote/document.docx' }
+  const operation = { type: 'render', sessionId: 'session', path: '/remote/document.docx' }
   await expect(handle({ clientId: 'client', workspaceId: 'other' } as RequestContext, operation)).rejects.toThrow('does not belong')
   expect(calls).toEqual([])
-  expect(await handle({ clientId: 'client', workspaceId: 'host-workspace' } as RequestContext, operation)).toEqual({ previewId: 'owned-preview' })
+  expect(await handle({ clientId: 'client', workspaceId: 'host-workspace' } as RequestContext, operation)).toEqual(previewResult)
   expect(calls).toEqual([operation])
-  expect(owners).toEqual(['client'])
 })
 
 test('Office discovery RPC uses the owning host and refuses foreign workspaces before scanning', async () => {

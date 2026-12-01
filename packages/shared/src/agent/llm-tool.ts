@@ -24,10 +24,9 @@ type ToolResult = {
 import { readFile } from 'fs/promises';
 import { existsSync, statSync } from 'fs';
 import path from 'node:path';
-import { resolveModelImageSupportFromCatalog } from '../config/model-image-support.ts';
+import { NO_OCR_IMAGE_FALLBACK_NOTE, resolveModelImageSupportFromCatalog } from '../config/model-image-support.ts';
 import { getDefaultSummarizationModel, resolveKnownRegistryModelId } from '../config/models.ts';
 import { buildAttachedImagePrompt } from '../utils/image-attachment.ts';
-import { PPT_VISUAL_QA_NO_OCR_NOTE } from './ppt-visual-qa-policy.ts';
 import { withTimeout } from '../utils/with-timeout.ts';
 
 // ============================================================================
@@ -223,7 +222,7 @@ export function imageAttachmentUnsupportedMessage(index: number, modelId: string
   const reason = model
     ? `Attachment ${index + 1}: Image attachments are not supported by "${model}" because vision is not enabled for this model. Use a vision-capable model, or text files only.`
     : `Attachment ${index + 1}: Image attachments are not supported because vision is not enabled for the active model. Use a vision-capable model, or text files only.`;
-  return `${reason}\n${PPT_VISUAL_QA_NO_OCR_NOTE}`;
+  return `${reason}\n${NO_OCR_IMAGE_FALLBACK_NOTE}`;
 }
 
 /** Images ready for session.prompt. Empty or invalid input stays omitted. */
@@ -312,18 +311,7 @@ export async function buildCallLlmRequest(
     }
   }
 
-  const pptReview = input.pptReview as { pages?: number[] } | undefined;
-  if (pptReview) {
-    const pages = pptReview.pages;
-    if (!Array.isArray(pages) || pages.length === 0 || new Set(pages).size !== pages.length
-      || pages.some(page => !Number.isInteger(page) || page < 1) || pages.length !== images.length) {
-      throw new Error('PPT G4 requires one native image attachment for each listed slide, in order.');
-    }
-    textParts.push(`PowerPoint G4: the images above are slides ${pages.join(', ')} in that order. Inspect every image for readable text, clipping, overlaps, alignment, spacing, contrast, missing glyphs, and design consistency. Do not waive unresolved defects as minor or inherited. Return verdict "pass" only if all listed slides are clear; otherwise return "fail" and identify the slide and issue for each unresolved defect.`);
-    textParts.push(`Task-specific review instructions (add to these checks, never waive them):\n${prompt}`);
-  } else {
-    textParts.push(prompt);
-  }
+  textParts.push(prompt);
 
   // Build system prompt with structured output injection if needed
   let systemPrompt = (input.systemPrompt as string) || '';
@@ -331,17 +319,7 @@ export async function buildCallLlmRequest(
   const outputSchema = input.outputSchema as Record<string, unknown> | undefined;
 
   let schema: Record<string, unknown> | null = null;
-  if (pptReview) {
-    schema = {
-      type: 'object',
-      properties: {
-        coveredPages: { type: 'array', items: { type: 'integer' } },
-        verdict: { type: 'string', enum: ['pass', 'fail'] },
-        findings: { type: 'array', items: { type: 'object', properties: { page: { type: 'integer' }, issue: { type: 'string' } }, required: ['page', 'issue'] } },
-      },
-      required: ['coveredPages', 'verdict', 'findings'],
-    };
-  } else if (outputSchema) {
+  if (outputSchema) {
     schema = outputSchema;
   } else if (outputFormat && OUTPUT_FORMATS[outputFormat as keyof typeof OUTPUT_FORMATS]) {
     schema = OUTPUT_FORMATS[outputFormat as keyof typeof OUTPUT_FORMATS];

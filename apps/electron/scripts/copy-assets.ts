@@ -13,7 +13,7 @@
 
 import { cpSync, copyFileSync, rmSync } from 'fs';
 import { join } from 'path';
-import { copyPiAgentServer, copySessionServer, downloadBun, downloadOfficecliDesktopTargets, verifyMcpServersExist } from '../../../scripts/build/common.ts';
+import { copyPiAgentServer, copySessionServer, downloadBun, verifyMcpServersExist } from '../../../scripts/build/common.ts';
 import { downloadHostRuntimesIfSupported, resolveBundleConfig } from '../../../scripts/build/host-runtimes.ts';
 
 const config = resolveBundleConfig({
@@ -27,19 +27,9 @@ verifyMcpServersExist(config);
 await downloadBun(config);
 await downloadHostRuntimesIfSupported(config);
 
-await downloadOfficecliDesktopTargets({
-  upload: false,
-  uploadLatest: false,
-  uploadScript: false,
-  rootDir: join(import.meta.dir, '..', '..', '..'),
-  electronDir: join(import.meta.dir, '..'),
-})
-
 // Replace resources so removed bundled assets do not survive incremental builds.
 rmSync('dist/resources', { recursive: true, force: true });
 cpSync('resources', 'dist/resources', { recursive: true });
-// Archived PPT samples stay in the repo for old ids and comparison, and are not shipped.
-rmSync('dist/resources/skills/ppt-design/styles/_archive', { recursive: true, force: true });
 
 console.log('✓ Copied resources/ → dist/resources/');
 

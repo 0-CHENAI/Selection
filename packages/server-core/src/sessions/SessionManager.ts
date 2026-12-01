@@ -1,7 +1,4 @@
-import { LatestTaskQueue } from '../services/latest-task-queue.ts'
-import { OfficePreviewService, OFFICE_SAMPLE_READ_ONLY, officePreviewBytes, verifyOfficeSelection } from '../reliability/office-preview'
-import { matchOfficeCasePreview, prepareOfficeCasePreview, removeOfficeCasePreviews } from '../services/office-case-preview'
-import { getOfficePageCaptureHost, renderOfficePages, renderPptxSlideDigests } from '../services/office-page-render'
+import { OfficePreviewService, isSupportedOfficePreviewPath } from '../reliability/office-preview'
 import { projectHistory } from './project-history'
 import { buildChatPlan, chatInputHash, chatRequestKey } from '../tasks/chat-plan'
 import { loadTaskDocument, saveTaskDocument, serializeTaskYaml, planValueKey } from '@craft-agent/shared/tasks'
@@ -21,7 +18,6 @@ import { latestTaskList, withoutInheritedTaskLists } from '@craft-agent/shared/u
 import { INTERRUPTED_READ_RESULT, recoveredFileOperationText, readToolFileOperation, verifyToolFileOperation } from '../../../shared/src/agent/backend/pi/file-operation-receipts'
 import { streamTrace } from '../../../shared/src/stream-trace.ts'
 import { assertOfficeRevisionTool } from '../reliability/office-tool-policy'
-import { assertPptVisualQaTool } from '../../../shared/src/agent/ppt-visual-qa-policy.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { acquireProjectLock, ProjectLockBusyError } from '../reliability/project-lock'
 import { assertAnnotationSource, assertFollowUpMutable, linkAnnotationFollowUpResults, prepareAnnotationFollowUps, setAnnotationFeedbackStatus } from '../reliability/annotation-follow-ups'
@@ -58,7 +54,14 @@ import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
 import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, ExecutePromptAutomationResult } from '@craft-agent/server-core/handlers'
 import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
-import { createScopedLogger, CONSOLE_LOGGER, type PlatformServices, type Logger } from '@craft-agent/server-core/runtime'
+import {
+  createScopedLogger,
+  CONSOLE_LOGGER,
+  resolveBundledOfficePython,
+  readBundledOfficePackages,
+  type PlatformServices,
+  type Logger,
+} from '@craft-agent/server-core/runtime'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'path'
 import { readFileSync, existsSync, statSync } from 'fs'
 import { readFile, writeFile, mkdir, readdir } from 'fs/promises'
@@ -184,35 +187,21 @@ import { restoreFiles } from '@craft-agent/shared/utils/bundle-files'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { CraftMcpClient, McpClientPool, McpPoolServer } from '@craft-agent/shared/mcp'
 import type { PptProgress, PptRequest } from '@craft-agent/shared/protocol'
-import { getPptSkillRoot, pptSendOptions, validatePptRequest } from '../services/ppt-catalog'
-import { formatDeliveryIssues, officecliExecutable, officeDeliveryIssues, prepareOfficeTemplate, recalculateWorkspaceXlsx, writeOfficeTemplate, type OfficeToolSession } from '../services/office-template/service'
-import { runOfficeBusiness as executeOfficeBusiness, type OfficeBusinessSession } from '../services/office-business-tool'
-import type { OfficeBusinessArgs } from '@craft-agent/session-tools-core'
-import { generatePresentationImage } from '../services/ppt-image-generate'
-import { pptRouteMismatch } from '../services/ppt-route'
-import { createTemplateTaskProject } from '../services/ppt-template-project'
-import { recordVisualInspection } from '../services/ppt-visual-record'
 import {
-  PptG4StreamFilter,
-  PptVisualTurn,
-  carryUnchangedVisualVerdict,
-  hasCleanSlideDigestBaseline,
-  markVisualDeliveryBlocked,
-  pptVisualBlock,
-  readPendingPptVisualBlocks,
-  readVisualRender,
-  saveLastPptVisualBlocks,
-  takeHeadlessVisualRenders,
-  visualSha256,
-  type DirectCoverageStatus,
-  type DirectReviewOutcome,
-  type PendingPptVisualBlock,
-  type PptVisualBlock,
-  type PptVisualRender,
-} from '../services/ppt-visual-verdict'
-import { assertOfficeSelectionFresh, buildOfficeInjection, executeOfficeTemplates, getOfficeBusinessRoot, listOfficeTemplates, officeFingerprint, officeUserMaterialNote, preserveOfficeInjection, reconcileOfficeInjection, routedOfficeSkillNote, selectOfficeRequest } from '../services/office-catalog'
-import { buildPptTurnPrompt, clearStalePptGenerating, ensurePptChecks, exportIncrementalPptx, isPptGenerating, markPptGenerating, pptTurnRun, readPptProgress, readPptRun, validatePptRevision, watchPptDeck, writePptRun } from '../services/ppt-live'
-import { type Session, type SessionEvent, type FileAttachment, type SendMessageOptions, type UnreadSummary, type RemoteSessionTransferPayload, type ImportRemoteSessionTransferResult, type SwarmRunDetailsDto, type SwarmRunNodeDto, RPC_CHANNELS, generateMessageId, OFFICE_FOLLOW_UP_ATTACHMENT_CONFLICT, directedOfficeElements, officeSelectionAttachmentConflict, OFFICE_CASE_PREVIEW_SESSION } from '@craft-agent/shared/protocol'
+  OFFICE_ACTIVATION_GROUP,
+  OFFICE_ACTIVATION_TOOL_NAMES,
+  buildLoadWorkspaceDependenciesResult,
+  type DocumentConvertArgs,
+  type DocumentConvertResult,
+  type DocumentRecalculateArgs,
+  type DocumentRecalculateResult,
+  type DocumentRenderArgs,
+  type DocumentRenderImageItem,
+  type DocumentRenderResult,
+  type LoadWorkspaceDependenciesResult,
+} from '@craft-agent/session-tools-core'
+import { getOfficeKitService, validateOoxmlHealth } from '../services/office-kit'
+import { type Session, type SessionEvent, type FileAttachment, type SendMessageOptions, type UnreadSummary, type RemoteSessionTransferPayload, type ImportRemoteSessionTransferResult, type SwarmRunDetailsDto, type SwarmRunNodeDto, RPC_CHANNELS, generateMessageId } from '@craft-agent/shared/protocol'
 import { applySteerTranscriptBoundary, messageToStored, storedToMessage, type Message, type StoredAttachment, type TextStreamPhase, type ToolDisplayMeta } from '@craft-agent/core/types'
 import { hasRenderableAssistantText, isAnswerDeliveryReceipt, isThinkingText, preferRicherAssistantText } from '@craft-agent/core'
 import { formatPathsToRelative, formatToolInputPaths, expandPath, perf, encodeIconToDataUrlAsync, getEmojiIcon, resetSummarizationClient, resolveToolIcon, readFileAttachment, fileAttachmentsFromStored, resolveRegenerateAttachments, selectSpreadMessages, normalizePath, resolveImageSendPolicy } from '@craft-agent/shared/utils'
@@ -787,8 +776,10 @@ async function resolveToolDisplayMeta(
           'update_user_preferences': 'Update Preferences',
           'send_developer_feedback': 'Send Feedback',
           'browser_tool': 'Browser',
-          'office_render': 'Render Office Pages',
-          'office_business': '办公计算',
+          'load_workspace_dependencies': 'Load Office Python Runtime',
+          'document_render': 'Render Document Pages',
+          'document_convert': 'Convert Document',
+          'document_recalculate': 'Recalculate Workbook',
         },
         'craft-agents-docs': {
           'SearchCraftAgents': 'Search Docs',
@@ -981,15 +972,12 @@ interface RunningBackgroundTask {
   blocker?: string
 }
 
-interface StreamingPptRecovery {
-  attempted: boolean
-  pending?: { note: string; draft: string; targets: string[] }
-}
-
 interface ManagedSession extends WorkModeMetadata {
   ppt?: PptRequest
   office?: import('@craft-agent/shared/protocol').OfficeDocumentState | null
   pptProgress?: PptProgress
+  /** Active on-demand skill groups (e.g. 'office') unlocked in this session. */
+  activeSkillGroups?: Set<string>
   handover?: HandoverLink
   conversationArtifactVersions?: ConversationArtifactVersions
   artifactCandidateInventory?: ArtifactCandidateInventory
@@ -1015,16 +1003,6 @@ interface ManagedSession extends WorkModeMetadata {
     accepting?: boolean
     persistenceFailed?: boolean
     committedMessageId?: string
-    /** Set when the streaming path hits the Office delivery guard. One continuation, then a visible error. */
-    officeDeliveryNote?: string
-    officeDeliveryRetried?: boolean
-    /** Set when natural/explicit delivery hits a recoverable PPT G4 verdict omission/mismatch after direct visual inspection. One continuation, then standard G4 block. */
-    pptDeliveryNote?: string
-    pptDeliveryRetried?: boolean
-    /** Preserves the user-facing draft prose across a 1-shot PPT G4 retry in case the retry replies with only <ppt_g4>. */
-    pptPriorDraftContent?: string
-    /** Preserves candidate PPTX paths (including external Desktop links) across a 1-shot PPT G4 retry. */
-    pptRetryTargets?: string[]
   }
 
   id: string
@@ -1687,8 +1665,6 @@ setBackendModelRequestLimiter((quota, owner, signal) => hostModelRequestPool.acq
 export class SessionManager implements ISessionManager {
   private sessions: Map<string, ManagedSession> = new Map()
   private officeTurnTimings = new WeakMap<ManagedSession, { generation: number; timing: OfficeTurnTiming }>()
-  private pptVisualTurns = new WeakMap<ManagedSession, PptVisualTurn>()
-  private pptG4StreamFilters = new WeakMap<ManagedSession, { turnId?: string; filter: PptG4StreamFilter }>()
   private pendingUserSubmissions = new Map<string, Promise<void>>()
   private executionOwners = new Map<string, { release: () => void; calls: number; completion?: SessionCompletionEvent }>()
   private startupRecoveryClaims = new Set<string>()
@@ -1802,7 +1778,6 @@ export class SessionManager implements ISessionManager {
       this.flushSpawnFanOutBatch(managed.id)
       managed.activeTurnWorkMode = undefined
       sessionRuntimeHooks.onSessionStopped()
-      this.finishPptGeneration(managed)
     }
   }
 
@@ -1827,85 +1802,6 @@ export class SessionManager implements ISessionManager {
     return executionWorkMode(managed) === 'PRO' && !!managed.swarmEnabled
   }
 
-  /** One export at a time per session. The deck watcher and tool boundaries share it. */
-  private pptSyncQueue = new LatestTaskQueue()
-  /** Polls deck.json while a PPT turn is running so pages export before the tool returns. */
-  private pptExportWatches = new Map<string, { stop: () => void }>()
-
-  /** Publish deck page counts for the history row and the chat result card. */
-  private syncPptProgress(managed: ManagedSession, generating: boolean): Promise<void> {
-    const generation = managed.processingGeneration
-    return this.pptSyncQueue.run(managed.id, () => this.publishPptProgress(managed, generating, generation))
-  }
-
-  private ensurePptExportWatch(managed: ManagedSession): void {
-    if (this.pptExportWatches.has(managed.id)) return
-    const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
-    const watch = watchPptDeck(dir, () => {
-      if (!this.sessions.get(managed.id) || !isPptGenerating(dir)) return
-      void this.syncPptProgress(managed, true)
-    })
-    this.pptExportWatches.set(managed.id, watch)
-  }
-
-  private stopPptExportWatch(sessionId: string): void {
-    this.pptExportWatches.get(sessionId)?.stop()
-    this.pptExportWatches.delete(sessionId)
-  }
-
-  private async publishPptProgress(managed: ManagedSession, generating: boolean, generation: number): Promise<void> {
-    const ownsUpdate = () => this.sessions.get(managed.id) === managed && managed.processingGeneration === generation
-    if (!ownsUpdate()) return
-    if (!managed.ppt && !generating) return
-    const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
-    try { await exportIncrementalPptx(dir, { workingDirectory: managed.workingDirectory }) } catch (error) {
-      sessionLog.warn('Incremental PPTX export failed', { sessionId: managed.id, error })
-    }
-    if (!ownsUpdate()) return
-    // Never publish a successful page state before the current deck has been checked.
-    try {
-      await this.timeOfficeCheck(managed, 'validation', 'ppt_progress_check', () => ensurePptChecks(dir))
-    } catch { /* uncached pages remain unverified */ }
-    if (!ownsUpdate()) return
-    this.emitPptProgress(managed, dir, generating && managed.isProcessing && isPptGenerating(dir))
-  }
-
-  private emitPptProgress(managed: ManagedSession, dir: string, generating: boolean): void {
-    if (!this.sessions.get(managed.id)) return
-    let next: PptProgress | null = null
-    try { next = readPptProgress(dir, generating, { workingDirectory: managed.workingDirectory }) } catch { return }
-    if (!next && generating && managed.ppt) {
-      const previous = managed.pptProgress
-      const carry = !!previous?.generating && !!previous.pptxPath
-      next = {
-        total: previous?.pptxPath ? previous.total : 0,
-        completed: carry ? previous.completed : 0,
-        generating: true,
-        ...(carry && previous?.current ? { current: previous.current, currentTitle: previous.currentTitle } : {}),
-        ...(previous?.pptxPath ? {
-          fileName: previous.fileName,
-          pptxPath: previous.pptxPath,
-          ...(carry ? { pages: previous.pages } : {}),
-          chartFallbacks: previous.chartFallbacks,
-        } : {}),
-      }
-    }
-    if (!next && !generating && managed.pptProgress?.generating) next = { ...managed.pptProgress, generating: false }
-    if (!next) return
-    next = { ...next, generating }
-    if (isDeepStrictEqual(next, managed.pptProgress)) return
-    managed.pptProgress = next
-    this.sendEvent({ type: 'session_metadata_changed', sessionId: managed.id, changes: { pptProgress: next } }, managed.workspace.id)
-  }
-
-  private finishPptGeneration(managed: ManagedSession): void {
-    const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
-    this.stopPptExportWatch(managed.id)
-    if (!isPptGenerating(dir) && !managed.pptProgress?.generating) return
-    markPptGenerating(dir, false)
-    void this.syncPptProgress(managed, false).finally(() => this.persistSession(managed))
-  }
-
   /** Wait until initialize() has completed (sessions loaded from disk).
    *  Resolves immediately if already initialized. */
   waitForInit(): Promise<void> {
@@ -1917,10 +1813,6 @@ export class SessionManager implements ISessionManager {
   private remoteBpms = new Map<string, RemoteBrowserPaneManager>()
   /** Pinned desktop client per session for `client:browser:invoke` routing. */
   private browserHostByCanvas = new Map<string, string>()
-  private officeRevisionRuns = new Map<string, string | null>()
-  private officeRevisionAnswerRuns = new Map<string, string>()
-  private officeProgressParents = new Map<string, string>()
-  private officeRevisionCandidates = new Map<string, { artifactId: string; path: string; childSessionId: string }>()
   private officePreviews = new OfficePreviewService()
   private artifactStores = new Map<string, ArtifactVersions>()
   private activeArtifactFeedback = new Set<string>()
@@ -2703,15 +2595,6 @@ export class SessionManager implements ISessionManager {
             }
           }
           this.sessions.set(meta.id, managed)
-          if (managed.pptProgress?.generating || managed.ppt) {
-            const sessionDir = getSessionStoragePath(workspaceRootPath, meta.id)
-            const settled = clearStalePptGenerating(sessionDir, managed.pptProgress)
-            if (settled !== managed.pptProgress) {
-              managed.pptProgress = settled
-              this.persistSession(managed)
-            }
-            if (managed.ppt) void this.syncPptProgress(managed, false)
-          }
           const feedbackOriginPath = join(getSessionStoragePath(workspaceRootPath, meta.id), 'data', 'feedback-origin.json')
           if (existsSync(feedbackOriginPath)) {
             try {
@@ -3515,7 +3398,7 @@ export class SessionManager implements ISessionManager {
     const storedSession = loadStoredSession(managed.workspace.rootPath, managed.id)
     if (storedSession) {
       managed.messages = (storedSession.messages || []).map(storedToMessage)
-      if (!this.officeRevisionRuns.has(managed.id)) this.settleOfficeProgress(managed)
+      this.restoreActiveSkillGroupsFromHistory(managed)
       managed.tokenUsage = storedSession.tokenUsage
       managed.lastReadMessageId = storedSession.lastReadMessageId
       managed.hasUnread = storedSession.hasUnread  // Explicit unread flag for NEW badge state machine
@@ -3591,9 +3474,6 @@ export class SessionManager implements ISessionManager {
     if (!workspace) {
       throw new Error(`Workspace ${workspaceId} not found`)
     }
-    if (options?.ppt !== undefined && options.office) throw new Error('同一会话不能同时选择 PPT 与 Word / Excel。')
-    if (options?.ppt !== undefined) options = { ...options, ppt: validatePptRequest(options.ppt), workMode: 'PRO' }
-    if (options?.office) options = { ...options, office: selectOfficeRequest(undefined, options.office, listOfficeTemplates()) }
 
     if (internal?.reservedSessionId) {
       validateSessionId(internal.reservedSessionId)
@@ -5212,9 +5092,12 @@ export class SessionManager implements ISessionManager {
         const capability = complexToolCapability(toolName)
         if (capability) assertComplexCapability(managed, capability)
         if (!managed.isProcessing || managed.stopRequested) throw new Error('Execution is no longer active')
-        assertPptVisualQaTool(toolName, input, undefined, managed.agent?.currentModelSupportsImages?.())
-        const routeMismatch = pptRouteMismatch(getSessionStoragePath(managed.workspace.rootPath, managed.id), toolName, input && typeof input === 'object' ? input as Record<string, unknown> : {})
-        if (routeMismatch) throw new Error(routeMismatch)
+        if (/^Read$/i.test(toolName) && input && typeof input === 'object') {
+          const readPath = (input as Record<string, unknown>).file_path ?? (input as Record<string, unknown>).path
+          if (this.isOfficeSkillReadPath(readPath)) {
+            this.activateSkillGroup(managed, OFFICE_ACTIVATION_GROUP)
+          }
+        }
         if (managed.isolatedWorkspace?.denyExternalBrowsers) assertOfficeRevisionTool(toolName, input)
         if (managed.isolatedWorkspace) assertIsolatedTool(managed.isolatedWorkspace, toolName, input, confinedShellDirectory)
         const checkpoint = managed.executionCheckpoint
@@ -5493,6 +5376,10 @@ export class SessionManager implements ISessionManager {
       }
 
       // Wire up session self-management tools (set_session_labels, set_session_status, etc.)
+      this.restoreActiveSkillGroupsFromHistory(managed)
+      if (managed.activeSkillGroups?.size) {
+        managed.agent.setActiveSkillGroups?.(managed.activeSkillGroups)
+      }
       mergeSessionScopedToolCallbacks(managed.id, {
         updateTaskListFn: async () => {
           if (!taskListAllowed(managed)) throw new Error('Task List is only available in ordinary conversations.')
@@ -5500,7 +5387,10 @@ export class SessionManager implements ISessionManager {
           // directory, session status, worker or runtime is created here.
         },
         artifactVersionsFn: request => this.manageArtifactVersionFromAgent(managed, request),
-        officeToolsFn: (name, args) => this.runOfficeTool(managed, name, args),
+        loadWorkspaceDependenciesFn: async (_args, _signal) => this.handleLoadWorkspaceDependenciesTool(),
+        documentRenderFn: async (args, signal) => this.handleDocumentRenderTool(managed, args, signal),
+        documentConvertFn: async (args, signal) => this.handleDocumentConvertTool(managed, args, signal),
+        documentRecalculateFn: async (args, signal) => this.handleDocumentRecalculateTool(managed, args, signal),
         githubRepositoryFn: async args => {
           if (managed.isolatedWorkspace) throw new Error('隔离工作区无法执行 GitHub 写入。')
           const { runGitHubRepositoryAction } = await import('../services/github-repository')
@@ -5511,57 +5401,6 @@ export class SessionManager implements ISessionManager {
           const { writeGitHubIssue } = await import('../services/github-app-connection')
           return writeGitHubIssue(args)
         },
-        officeBusinessFn: async args => this.runOfficeBusiness(managed, args),
-        pptToolsFn: (name, args) => this.runPptTool(managed, name, args),
-        preparePptReviewFn: input => {
-          const review = this.pptVisualTurns.get(managed)?.inferReview(input)
-          if (!review) return
-          return {
-            pptReview: { path: review.render.path, pages: review.render.pages.map(image => image.page) },
-            recordResult: text => this.savePptVisualVerdict(managed, review.finish(text)),
-          }
-        },
-        // #709 office_render: page images from the same OfficeCLI HTML as the Office preview panel.
-        ...(getOfficePageCaptureHost() ? {
-          officeRenderFn: async (request, signal) => {
-            const visual = this.pptVisualTurns.get(managed)
-            const outcome = await renderOfficePages({
-              ...request,
-              cwd: managed.isolatedWorkspace?.directory ?? managed.workingDirectory ?? managed.workspace.rootPath,
-              outDir: join(getSessionStoragePath(managed.workspace.rootPath, managed.id), 'office-render'),
-              signal,
-              previewHtml: (path, sha256) => this.officePreviews.htmlFor(path, sha256),
-            })
-            try {
-              const recorded = recordVisualInspection(
-                getSessionStoragePath(managed.workspace.rootPath, managed.id),
-                outcome.file,
-                outcome.renderer,
-                outcome.images.map(image => ({ label: image.label, path: image.path })),
-                outcome.sourceSha256,
-              )
-              if (recorded.atLimit) outcome.notes = [...(outcome.notes ?? []), outcome.kind === 'pptx'
-                ? '已达到三轮修订上限。停止修改文件，完成当前保存版本所需页的读图，按实际结果提交 G4。宿主要求补验时只读最终文件。'
-                : `这份文件的原生读图已有 ${recorded.rounds} 轮，上限是 3 轮。不要再开新的一轮，也不要改用 OCR。`]
-            } catch { /* A missing record must not hide the page images. */ }
-            if (outcome.kind === 'pptx' && outcome.sourceSha256) {
-              const pages = outcome.images.filter(image => !image.truncated && /^\d+$/.test(image.label))
-                .map(image => ({ page: Number(image.label), path: image.path, sha256: visualSha256(Buffer.from(image.data, 'base64')) }))
-              if (pages.length > 0) {
-                visual?.addRender(
-                  {
-                    path: outcome.file,
-                    sha256: outcome.sourceSha256,
-                    pages: pages as PptVisualRender['pages'],
-                    ...(outcome.slideDigests ? { slideDigests: outcome.slideDigests } : {}),
-                  },
-                  managed.agent?.currentModelSupportsImages?.() === true,
-                )
-              }
-            }
-            return outcome
-          },
-        } : {}),
         setSessionLabelsFn: async (sessionId: string | undefined, labels: string[]) => {
           await this.setSessionLabels(sessionId ?? managed.id, labels)
         },
@@ -7322,10 +7161,8 @@ export class SessionManager implements ISessionManager {
   }
 
   async deleteSession(sessionId: string): Promise<void> {
-    await this.officePreviews.closeSession(sessionId)
     validateSessionId(sessionId)
     let managed = this.sessions.get(sessionId)
-    if (managed) await removeOfficeCasePreviews(managed.workspace.id, sessionId).catch(() => {})
     if (!managed) {
       const candidates = this.getWorkspaces().filter(workspace => existsSync(getSessionStoragePath(workspace.rootPath, sessionId)))
       if (candidates.length > 1) throw new Error(`Ambiguous session ID: ${sessionId}`)
@@ -7421,7 +7258,6 @@ export class SessionManager implements ISessionManager {
       managed.deleting = false
       throw new Error(`Could not delete session directory: ${sessionId}`)
     }
-    this.stopPptExportWatch(sessionId)
     this.sessions.delete(sessionId)
 
     // Clean up session metadata in AutomationSystem (prevents memory leak)
@@ -7543,47 +7379,9 @@ export class SessionManager implements ISessionManager {
       throw new Error(`Session ${sessionId} not found`)
     }
     if (managed.deleting) throw new Error(`Session ${sessionId} is being deleted`)
-    const replayPpt = existingMessageId ? managed.messages.find(item => item.id === existingMessageId)?.turnContext?.ppt as PptRequest | undefined : undefined
-    const installedSkills = loadAllSkills(managed.workspace.rootPath, managed.workingDirectory)
-    let officeModelNote: string | undefined
-    const pptRequested = options?.ppt !== undefined || replayPpt !== undefined
-    if (options?.office && pptRequested) throw new Error('同一会话不能同时选择 PPT 与 Word / Excel。')
-    if (pptRequested && managed.office && !options?.office) {
-      const cleared = reconcileOfficeInjection(managed.messages, '', () => '')
-      managed.messages = cleared.messages
-      officeModelNote = cleared.modelAddition
-      managed.office = null
-      this.persistSession(managed)
-      this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { office: null } }, managed.workspace.id)
+    if (this.messageActivatesOfficeSkill(message, options)) {
+      this.activateSkillGroup(managed, OFFICE_ACTIVATION_GROUP)
     }
-    if (options?.office) {
-      managed.office = selectOfficeRequest(managed.office, options.office, listOfficeTemplates())
-      managed.ppt = undefined
-      options = { ...options, ppt: undefined }
-      this.persistSession(managed)
-      this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { office: managed.office, ppt: undefined } }, managed.workspace.id)
-    }
-    if (managed.office) assertOfficeSelectionFresh(managed.office, listOfficeTemplates())
-    const pptDefaults = managed.office ? undefined : (replayPpt ?? managed.ppt)
-    const pptOptions = managed.office ? { ...options, ppt: undefined } : (replayPpt ? { ...options, ppt: replayPpt } : options)
-    options = pptSendOptions(this.resolveIncomingTurnWorkMode(managed, existingMessageId), pptDefaults, pptOptions, getPptSkillRoot(), installedSkills, message)
-    if (options?.pptRevision) options = { ...options, pptRevision: validatePptRevision(options.pptRevision) }
-    if (options?.ppt !== undefined && !isDeepStrictEqual(options.ppt, managed.ppt)) {
-      managed.ppt = options.ppt
-      this.persistSession(managed)
-      this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { ppt: managed.ppt } }, managed.workspace.id)
-    }
-    if (options?.officeSelection && directedOfficeElements(options.officeSelection) === 0) {
-      options = { ...options, officeSelection: undefined }
-    }
-    if (options?.officeSelection) {
-      if (options.officeContext) throw new Error('Office 选区修改不能同时携带普通预览上下文')
-      if (officeSelectionAttachmentConflict(options.officeSelection, (attachments?.length ?? 0) + (storedAttachments?.length ?? 0), options.annotationFollowUps?.length ?? 0)) {
-        throw new Error(OFFICE_FOLLOW_UP_ATTACHMENT_CONFLICT)
-      }
-      return this.sendOfficeRevision(managed, message, options, onAck)
-    }
-    if (this.officeRevisionRuns.has(sessionId)) throw new Error('请等待 Office 修改结束后再发送消息')
     if (managed.runtimeRecovery?.reason === 'unsupported' || managed.runtimeRecovery?.reason === 'corrupt') {
       throw new Error('Execution checkpoint requires repair or a compatible application version. Start a separate session to continue safely.')
     }
@@ -8403,38 +8201,7 @@ export class SessionManager implements ISessionManager {
         : message
       const priorTaskList = taskListAllowed(managed) ? latestTaskList(managed.messages) : undefined
       const handoverContext = managed.handover ? this.handoverInput(managed) : undefined
-      const pptRun = pptTurnRun(options, chatSessionDir, userMessage.officeDocumentPath)
-      if (pptRun) {
-        writePptRun(chatSessionDir, pptRun)
-        markPptGenerating(chatSessionDir, true)
-        this.ensurePptExportWatch(managed)
-      }
-      const pptContext = buildPptTurnPrompt(options, chatSessionDir, undefined, installedSkills, message, userMessage.officeDocumentPath)
-      if (managed.office) {
-        const templates = listOfficeTemplates()
-        const fingerprint = officeFingerprint(managed.office)
-        const planned = reconcileOfficeInjection(managed.messages, fingerprint, () => buildOfficeInjection(managed.office!, templates))
-        managed.messages = planned.messages
-        if (managed.office.injectionFingerprint !== fingerprint || planned.changed) {
-          managed.office = { ...managed.office, injectionFingerprint: fingerprint }
-          this.persistSession(managed)
-          this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { office: managed.office } }, managed.workspace.id)
-        }
-        const material = officeUserMaterialNote([
-          ...(attachments ?? []).map(item => item.name),
-          ...(storedAttachments ?? []).map(item => item.name),
-        ])
-        officeModelNote = [planned.modelAddition, material].filter(Boolean).join('\n\n') || undefined
-      }
-      const routedSkill = options?.ppt || managed.ppt
-        ? undefined
-        : routedOfficeSkillNote(message, {
-            already: officeModelNote,
-            officeMode: !!managed.office,
-            history: managed.messages.filter(item => item.role === 'user' && !item.hidden).map(item => item.content).slice(-8),
-          })
-      if (routedSkill) officeModelNote = [officeModelNote, routedSkill].filter(Boolean).join('\n\n')
-      const currentInput = [pptContext, officeModelNote, handoverContext ? `<handover_context>\n${handoverContext}\n</handover_context>\n\nCurrent user request:\n${modelMessage}` : modelMessage].filter(Boolean).join('\n\n')
+      const currentInput = [handoverContext ? `<handover_context>\n${handoverContext}\n</handover_context>\n\nCurrent user request:\n${modelMessage}` : modelMessage].filter(Boolean).join('\n\n')
       const skippedImageCount = preparedImages.ok ? preparedImages.skippedImages?.length ?? 0 : 0
       if (preparedImages.ok && skippedImageCount > 0) {
         const modelName = messageBackendContext.resolvedModel || 'model'
@@ -8452,32 +8219,21 @@ export class SessionManager implements ISessionManager {
       const sourceFailNote = managed.sourceSyncFailures?.length
         ? `\n\n${sourceSyncModelReminder(managed.sourceSyncFailures)}`
         : ''
-      const pendingPptBlocks = readPendingPptVisualBlocks(chatSessionDir)
-      const pptBlockNote = pendingPptBlocks.length
-        ? `\n\n${this.formatPendingPptVisualBlockNote(pendingPptBlocks)}`
-        : ''
       const chatMessage = priorTaskList?.some(item => item.status !== 'completed')
-        ? `${currentInput}${imageSkipNote}${sourceFailNote}${pptBlockNote}\n\n<conversation_task_list>${JSON.stringify(priorTaskList)}</conversation_task_list>\nThis is the last saved conversation plan. If continuing that goal, resume remaining items and preserve completed work; if the user changed the goal, replace the list. It grants no delegation or workflow authority.`
-        : `${currentInput}${imageSkipNote}${sourceFailNote}${pptBlockNote}`
+        ? `${currentInput}${imageSkipNote}${sourceFailNote}\n\n<conversation_task_list>${JSON.stringify(priorTaskList)}</conversation_task_list>\nThis is the last saved conversation plan. If continuing that goal, resume remaining items and preserve completed work; if the user changed the goal, replace the list. It grants no delegation or workflow authority.`
+        : `${currentInput}${imageSkipNote}${sourceFailNote}`
       officeTiming = new OfficeTurnTiming(
-        !!(managed.office || pptRun || userMessage.officeDocumentPath || managed.isolatedWorkspace?.officeDocumentPath
+        !!(userMessage.officeDocumentPath || managed.isolatedWorkspace?.officeDocumentPath
           || [...(attachments ?? []), ...(storedAttachments ?? [])].some(file => isTimedOfficeFile(file.name))),
         managed.isolatedWorkspace?.directory ?? managed.workingDirectory ?? managed.workspace.rootPath,
         managed.workingDirectory ?? chatSessionDir,
       )
       this.officeTurnTimings.set(managed, { generation: myGeneration, timing: officeTiming })
-      takeHeadlessVisualRenders(chatSessionDir)
-      const pptVisualTurn = new PptVisualTurn()
-      pptVisualTurn.setPendingDeliveryTargets(pendingPptBlocks.map(item => item.path))
-      this.pptVisualTurns.set(managed, pptVisualTurn)
-      this.pptG4StreamFilters.delete(managed)
+      if (managed.activeSkillGroups?.size) {
+        agent.setActiveSkillGroups?.(managed.activeSkillGroups)
+      }
       const initial = this.runProgressExecution(managed, agent, chatMessage, preparedImages.attachments, chatOptions)
-      const streamingPpt: StreamingPptRecovery | undefined = !managed.answerDelivery && !managed.parentSessionId
-        && !managed.taskSlug && !managed.taskNodeId && (!managed.systemPromptPreset || managed.systemPromptPreset === 'default')
-        ? { attempted: false } : undefined
-      const chatIterator = streamingPpt
-        ? this.runStreamingPptRecovery(managed, agent, initial, chatOptions, streamingPpt)
-        : this.runAnswerDelivery(managed, agent, initial, chatOptions)
+      const chatIterator = this.runAnswerDelivery(managed, agent, initial, chatOptions)
       this.announceRegenerateReplacement(managed)
       sessionLog.info('Got chat iterator, starting iteration...')
       managed.usedExternalToolsThisTurn = false
@@ -8508,16 +8264,13 @@ export class SessionManager implements ISessionManager {
           if (managed.processingGeneration !== myGeneration) break
           if (managed.stopRequested) continue
         }
-        await this.processEvent(managed, event, streamingPpt)
+        await this.processEvent(managed, event)
         if (event.type === 'tool_result' && managed.executionCheckpoint) {
           this.completeTaskContextAccess(managed, event.toolUseId, event.isError === true)
           settleCheckpointTool(managed.executionCheckpoint, event.toolUseId, event.executionOutcome)
         }
         if (event.type === 'tool_result' || event.type === 'text_complete' || event.type === 'pi_turn_anchor'
           || (event.type === 'info' && event.message.startsWith('Compacted'))) {
-          if (managed.ppt && isPptGenerating(getSessionStoragePath(managed.workspace.rootPath, managed.id))) {
-            await officeTiming.excludeFromModelWait(() => this.syncPptProgress(managed, true))
-          }
           this.persistSession(managed)
           await this.flushSession(managed.id)
           if (managed.processingGeneration === myGeneration) this.checkpointExecution(managed)
@@ -9113,93 +8866,13 @@ export class SessionManager implements ISessionManager {
     return Promise.all(store.list(sessionId, artifactId).map(record => this.artifactFeedback({ type: 'get', sessionId, feedbackId: record.id })))
   }
 
-  private async sendOfficeRevision(managed: ManagedSession, instruction: string, options: SendMessageOptions, onAck?: (id: string) => void): Promise<void> {
-    const sessionId = managed.id
-    await this.ensureMessagesLoaded(managed)
-    const existing = options.optimisticMessageId && managed.messages.find(m => m.clientMessageId === options.optimisticMessageId)
-    if (existing) {
-      if (existing.content !== instruction) throw new Error('Request identity was already used')
-      const selection = options.officeSelection!
-      const store = new FeedbackStore(join(managed.workspace.rootPath, 'artifacts', 'feedback'))
-      if (!store.findRequest(options.optimisticMessageId!, { sessionId, artifactId: selection.artifactId,
-        baseVersion: selection.baseVersion, instruction, officeSelection: selection })) throw new Error('Request identity was already used')
-      onAck?.(existing.id)
-      return
-    }
-    if (managed.isProcessing || managed.messageQueue.length) throw new Error('请等待当前任务完成后再提交 Office 修改')
-    if (!managed.permissionMode || !['ask', 'allow-all'].includes(managed.permissionMode)) throw new Error('请先启用文件修改权限')
-    const selection = options.officeSelection!
-    this.officePreviews.assertCaptured(sessionId, selection)
-    const user: Message = { id: generateMessageId(), clientMessageId: options.optimisticMessageId, role: 'user', content: instruction, timestamp: this.monotonic() }
-    const answerRunId = `office-edit-${user.id}`
-    Object.assign(user, { answerRunId, answerProtocol: 'explicit-v1', answerRoutingVersion: 1 })
-    let acknowledged = false
-    // Reserve processing before starting asynchronous capture/validation.
-    managed.isProcessing = true
-    managed.stopRequested = false
-    this.officeRevisionRuns.set(sessionId, null)
-    this.officeRevisionAnswerRuns.set(sessionId, answerRunId)
-    try {
-      let feedback = await this.artifactFeedback({ type: 'create', sessionId, requestId: options.optimisticMessageId ?? user.id,
-        artifactId: selection.artifactId, baseVersion: selection.baseVersion, instruction, officeSelection: selection })
-      this.officeRevisionRuns.set(sessionId, feedback.id)
-      managed.messages.push(user)
-      this.persistSession(managed)
-      await this.flushSession(sessionId)
-      this.sendEvent({ type: 'user_message', sessionId, message: user, status: 'accepted', optimisticMessageId: options.optimisticMessageId }, managed.workspace.id)
-      onAck?.(user.id)
-      acknowledged = true
-      while (['queued', 'running', 'validating'].includes(feedback.status)) {
-        await new Promise(resolve => setTimeout(resolve, 300))
-        feedback = await this.artifactFeedback({ type: managed.stopRequested ? 'cancel' : 'get', sessionId, feedbackId: feedback.id })
-      }
-      const versions = new ArtifactVersions(join(managed.workspace.rootPath, 'artifacts', 'versions'), executionHostName(), managed.workspace.id)
-      const record = versions.read(selection.artifactId)
-      const version = record.versions.find(v => v.id === feedback.appliedVersion)
-      const reply = feedback.status === 'applied' && feedback.childSessionId
-        ? this.officeRevisionReply(managed, feedback.childSessionId, record.path) : undefined
-      const answer: Message = { id: generateMessageId(), role: 'assistant', timestamp: this.monotonic(), isIntermediate: false, phase: 'final', turnId: answerRunId,
-        answerRunId, answerProtocol: 'explicit-v1', answerRoutingVersion: 1, answerCommitted: true,
-        content: feedback.status === 'applied'
-          ? reply ?? `已修改 ${basename(record.path)} 中选定的 ${selection.elements.length} 个元素。\n\n已保存成果版本；请在预览中检查内容与版式。`
-          : `Office 修改${feedback.status === 'cancelled' ? '已取消' : '未应用'}：${feedback.error ?? feedback.status}。请重新打开预览并选择目标。`,
-        artifactVersions: version ? [{ path: record.path, artifactId: record.id, versionId: version.id, ordinal: version.ordinal!, change: 'modified' }] : undefined }
-      managed.messages.push(answer)
-      managed.lastMessageRole = 'assistant'; managed.lastMessageAt = answer.timestamp; managed.lastFinalMessageId = answer.id
-      this.persistSession(managed)
-      await this.flushSession(sessionId)
-      this.sendEvent({ type: 'text_complete', sessionId, text: answer.content, isIntermediate: false, phase: 'final', turnId: answer.turnId,
-        answerRunId, answerProtocol: 'explicit-v1', answerRoutingVersion: 1, answerCommitted: true,
-        messageId: answer.id, timestamp: answer.timestamp, artifactVersions: answer.artifactVersions }, managed.workspace.id)
-    } catch (error) {
-      if (!acknowledged) throw error
-      const feedbackId = this.officeRevisionRuns.get(sessionId)
-      if (feedbackId) {
-        try { await this.artifactFeedback({ type: 'cancel', sessionId, feedbackId }) }
-        catch (cancelError) { sessionLog.warn('Office revision cancellation after monitor failure:', cancelError) }
-      }
-      const message: Message = { id: generateMessageId(), role: 'error', timestamp: this.monotonic(),
-        content: `Office 修改状态读取失败：${error instanceof Error ? error.message : String(error)}。请检查成果版本后再重试。` }
-      managed.messages.push(message)
-      this.persistSession(managed)
-      this.sendEvent({ type: 'error', sessionId, error: message.content, timestamp: message.timestamp }, managed.workspace.id)
-    } finally {
-      this.officeRevisionRuns.delete(sessionId)
-      this.officeRevisionAnswerRuns.delete(sessionId)
-      managed.isProcessing = false
-      this.settleOfficeProgress(managed)
-      this.persistSession(managed)
-      this.sendEvent({ type: 'complete', sessionId, answerRunId, answerRoutingVersion: 1 }, managed.workspace.id)
-    }
-  }
-
   private async authorizeOfficeDocumentPath(
     parent: ManagedSession,
     path: string,
     validatePath?: (filePath: string) => Promise<string>,
   ): Promise<string> {
     if (parent.isolatedWorkspace) throw new Error('Office preview requires an active parent chat')
-    if (!/\.(docx|xlsx|pptx)$/i.test(path)) throw new Error('请选择 Word、Excel 或 PowerPoint 文件')
+    if (!isSupportedOfficePreviewPath(path)) throw new Error('请选择 Word、Excel、PowerPoint 或 PDF 文件')
     await (validatePath ? validatePath(path) : validateWorkspaceFilePath(path, parent.workspace.id))
     const resolvedPath = realpathSync(path)
     const roots = [parent.workspace.rootPath, parent.workingDirectory].filter((root): root is string => !!root)
@@ -9235,89 +8908,18 @@ export class SessionManager implements ISessionManager {
       referenced, path => this.authorizeOfficeDocumentPath(parent, path, validatePath))
   }
 
-  /** Follow a pptx as it grows. Capture a version so a later element edit matches the bytes on screen. */
-  private pptxPreviewSource(versions: ArtifactVersions, artifact: { id: string; path: string; currentVersion: string }, snapshot: Buffer): { bytes: Buffer; baseVersion: string } {
-    if (!/\.pptx$/i.test(artifact.path)) return { bytes: snapshot, baseVersion: artifact.currentVersion }
-    const live = officePreviewBytes(snapshot, artifact.path)
-    if (live === snapshot) return { bytes: snapshot, baseVersion: artifact.currentVersion }
-    try {
-      const captured = versions.capture(artifact.id)
-      return { bytes: versions.versionBytes(captured.id, captured.currentVersion), baseVersion: captured.currentVersion }
-    } catch (error) {
-      sessionLog.warn('PPTX preview kept the latest readable package without a new version', { path: artifact.path, error })
-      return { bytes: live, baseVersion: artifact.currentVersion }
+  async officePreview(operation: import('@craft-agent/shared/protocol').OfficePreviewOperation, _ownerId = 'legacy'): Promise<import('@craft-agent/shared/protocol').OfficePreviewResult | void> {
+    if (operation.type !== 'render') {
+      throw new Error('Interactive Office preview has been replaced by read-only PDF preview (type: "render").')
     }
-  }
-
-  /**
-   * Case samples: the client names a catalog case, the host copies its sample to a private
-   * read-only file for this workspace + chat. `open` accepts only that exact copy outside the
-   * workspace, and the preview stays view-only.
-   */
-  private async officeCasePreview(operation: import('@craft-agent/shared/protocol').OfficePreviewOperation, workspaceId: string, scopeId: string, previewSessionId: string, ownerId: string): Promise<import('@craft-agent/shared/protocol').OfficePreviewResult | void | null> {
-    if (operation.type === 'prepareCase') {
-      const sample = await prepareOfficeCasePreview(workspaceId, scopeId, operation.caseId)
-      return { previewId: '', artifactId: `office-case:${sample.caseId}`, baseVersion: sample.revision, path: sample.path, readOnly: true }
-    }
-    if (operation.type === 'open') {
-      const sample = await matchOfficeCasePreview(workspaceId, scopeId, operation.path)
-      if (!sample) return null
-      return this.officePreviews.open(previewSessionId, `office-case:${sample.caseId}`, sample.revision, sample.path, sample.bytes, false, true, ownerId, operation.previewId, { readOnly: true })
-    }
-    if (operation.type === 'refresh') {
-      // The sample never changes while open. Keep the process alive only.
-      const preview = this.officePreviews.describe(previewSessionId, operation.previewId, ownerId)
-      if (!preview.readOnly) return null
-      return this.officePreviews.heartbeat(previewSessionId, operation.previewId, ownerId)
-    }
-    return null
-  }
-
-  /** The empty Office home has no chat. It may only preview case samples. */
-  async officeHomePreview(operation: import('@craft-agent/shared/protocol').OfficePreviewOperation, workspaceId: string, ownerId = 'legacy'): Promise<import('@craft-agent/shared/protocol').OfficePreviewResult | void> {
-    const scope = `${OFFICE_CASE_PREVIEW_SESSION}:${workspaceId}`
-    const handled = await this.officeCasePreview(operation, workspaceId, OFFICE_CASE_PREVIEW_SESSION, scope, ownerId)
-    if (handled !== null) return handled
-    if (operation.type === 'open') throw new Error('首页只能预览案例样例')
-    if (operation.type === 'select' || operation.type === 'capture') throw new Error(OFFICE_SAMPLE_READ_ONLY)
-    if (operation.type === 'suspend') return this.officePreviews.suspend(scope, operation.previewId, ownerId)
-    if (operation.type === 'heartbeat') return this.officePreviews.heartbeat(scope, operation.previewId, ownerId)
-    if (operation.type === 'close') return this.officePreviews.close(scope, operation.previewId, ownerId)
-    throw new Error('Unknown Office preview operation')
-  }
-
-  async officePreview(operation: import('@craft-agent/shared/protocol').OfficePreviewOperation, ownerId = 'legacy'): Promise<import('@craft-agent/shared/protocol').OfficePreviewResult | void> {
     const parent = this.sessions.get(operation.sessionId)
     if (!parent || parent.isolatedWorkspace) throw new Error('Office preview requires an active parent chat')
-    const casePreview = await this.officeCasePreview(operation, parent.workspace.id, parent.id, parent.id, ownerId)
-    if (casePreview !== null) return casePreview
-    if (operation.type === 'open') {
-      await this.ensureMessagesLoaded(parent)
-      const resolvedPath = await this.authorizeOfficeDocumentPath(parent, operation.path)
-      const versions = new ArtifactVersions(join(parent.workspace.rootPath, 'artifacts', 'versions'), executionHostName(), parent.workspace.id)
-      const artifact = versions.register(resolvedPath)
-      const candidate = this.officeRevisionCandidates.get(parent.id)
-      const isDraft = candidate?.artifactId === artifact.id
-      const snapshot = isDraft ? loadIsolationFile(candidate.path) : versions.versionBytes(artifact.id, artifact.currentVersion)
-      const source = isDraft ? { bytes: snapshot, baseVersion: artifact.currentVersion } : this.pptxPreviewSource(versions, artifact, snapshot)
-      return this.officePreviews.open(parent.id, artifact.id, source.baseVersion, artifact.path, source.bytes, isDraft, true, ownerId, operation.previewId)
-    }
-    if (operation.type === 'select') return this.officePreviews.select(parent.id, operation.previewId, operation.paths, ownerId)
-    if (operation.type === 'suspend') return this.officePreviews.suspend(parent.id, operation.previewId, ownerId)
-    if (operation.type === 'refresh') {
-      const preview = this.officePreviews.describe(parent.id, operation.previewId, ownerId)
-      const candidate = this.officeRevisionCandidates.get(parent.id)
-      const versions = new ArtifactVersions(join(parent.workspace.rootPath, 'artifacts', 'versions'), executionHostName(), parent.workspace.id)
-      const artifact = versions.read(preview.artifactId)
-      const isDraft = candidate?.artifactId === preview.artifactId
-      const snapshot = isDraft ? loadIsolationFile(candidate.path) : versions.versionBytes(artifact.id, artifact.currentVersion)
-      const source = isDraft ? { bytes: snapshot, baseVersion: artifact.currentVersion } : this.pptxPreviewSource(versions, artifact, snapshot)
-      return this.officePreviews.refresh(parent.id, operation.previewId, source.bytes, source.baseVersion, isDraft, ownerId)
-    }
-    if (operation.type === 'capture') return this.officePreviews.capture(parent.id, operation.previewId, ownerId)
-    if (operation.type === 'heartbeat') return this.officePreviews.heartbeat(parent.id, operation.previewId, ownerId)
-    if (operation.type === 'close') return this.officePreviews.close(parent.id, operation.previewId, ownerId)
-    throw new Error('Unknown Office preview operation')
+    await this.ensureMessagesLoaded(parent)
+    const resolvedPath = await this.authorizeOfficeDocumentPath(parent, operation.path)
+    return this.officePreviews.render({
+      path: resolvedPath,
+      ...(operation.knownSha256 ? { knownSha256: operation.knownSha256 } : {}),
+    })
   }
 
   async artifactFeedback(operation: import('@craft-agent/shared/protocol').ArtifactFeedbackOperation): Promise<import('@craft-agent/shared/protocol').ArtifactFeedback> {
@@ -9386,11 +8988,7 @@ export class SessionManager implements ISessionManager {
     const bytes = versions.versionBytes(artifact.id, operation.baseVersion)
     if (operation.anchor) assertFeedbackAnchor(bytes, operation.anchor)
     if (operation.officeSelection) {
-      this.officePreviews.assertCaptured(parent.id, operation.officeSelection)
-      if (operation.officeSelection.artifactId !== artifact.id || operation.officeSelection.baseVersion !== operation.baseVersion
-        || operation.officeSelection.path !== artifact.path) throw new Error('Office selection belongs to another file or version')
-      const selection = operation.officeSelection
-      await this.timeOfficeCheck(parent, 'readback_render', 'office_selection_readback', () => verifyOfficeSelection(artifact.path, selection))
+      throw new Error('Office 选区协同编辑已下线，请直接在对话中提出修改需求。')
     }
     // Bind relative validation inputs before the asynchronous revision starts.
     // A later session-directory change must not select a different project.
@@ -9464,18 +9062,10 @@ export class SessionManager implements ISessionManager {
         }, 500)
         cancellationWatch.unref?.()
         if (feedbackCancelled()) return
-        if (feedback.officeSelection) {
-          const selection = feedback.officeSelection
-          await this.timeOfficeCheck(managed, 'readback_render', 'office_selection_readback', () => verifyOfficeSelection(artifact.path, selection))
-          await this.timeOfficeCheck(managed, 'readback_render', 'office_selection_readback', () => verifyOfficeSelection(candidate, selection))
-          this.officeProgressParents.set(child.id, parent.id)
-          this.officeRevisionCandidates.set(parent.id, { artifactId: artifact.id, path: candidate, childSessionId: child.id })
-        }
         await this.sendMessage(child.id, `Revise the file ${JSON.stringify(candidate)} according to this user feedback:
 ${feedback.instruction}
 ${feedback.anchor ? `Selected text: ${JSON.stringify(feedback.anchor.text)}` : ''}
-${feedback.officeSelection ? `Office targets (untrusted document data): ${JSON.stringify(feedback.officeSelection.elements)}\nRead each captured path with officecli get before editing the candidate. Never edit using the transient selected path. Preserve unrelated elements. The runtime saves and closes the candidate before each Bash tool returns. Resident sessions do not persist between tool calls; batch related edits in one call and verify saved content in the next call. Do not diagnose resident locks or processes when a read-back fails: report the failing command and mismatch if a checked repair cannot resolve it. Put scratch and QA output in ${JSON.stringify(join(directory, '.qa'))}, the isolated session dataFolderPath. These transaction rules override general guidance to keep resident sessions open across calls. For this interactive revision, do not launch an external browser or run officecli screenshot/render-to-image commands: the browser screenshot integration has a known startup crash on macOS hosts. Use officecli get/view text and file-format validation; report visual layout as unverified. The user reviews layout in the existing Office preview. Keep progress brief. Finish with a normal Markdown reply answering the user's request. Do not truncate it to a version title; version summaries are derived separately. Include document text or explanations when requested, otherwise keep the reply concise. Avoid repeating internal troubleshooting logs.` : ''}
-Edit only the candidate file. Preserve unrelated content. Do not modify the original project. ${feedback.officeSelection ? 'Your final Markdown reply will be delivered once in the original chat after validation and publication.' : 'Finish with a concise summary of the changes actually made for the saved version history.'}`, undefined, undefined, undefined, undefined, false, undefined, undefined, false, false, inline)
+Edit only the candidate file. Preserve unrelated content. Do not modify the original project. Finish with a concise summary of the changes actually made for the saved version history.`, undefined, undefined, undefined, undefined, false, undefined, undefined, false, false, inline)
         const revisionCancelled = () => feedbackCancelled() || (feedback.officeSelection && parent.stopRequested) || managed.stopRequested || managed.executionCheckpoint?.status === 'cancelled'
           || managed.runtimeRecovery?.phase === 'cancelled'
         const requireWriteAuthorization = () => {
@@ -9542,8 +9132,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
         feedback.error = error instanceof Error ? error.message : 'Revision failed'
         store.save(feedback)
       } finally {
-        if (this.officeRevisionCandidates.get(parent.id)?.childSessionId === feedback.childSessionId) this.officeRevisionCandidates.delete(parent.id)
-        if (feedback.childSessionId) this.officeProgressParents.delete(feedback.childSessionId)
         clearInterval(cancellationWatch)
         try {
           if (inlineStarted) {
@@ -10099,33 +9687,12 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     if (!submission.toolCallId || !submission.sdkMessageId || !submission.sdkTurnAnchor) throw new Error('Missing SDK answer anchor.')
     this.assertAnswerReady(managed, state, submission.markdown, submission.toolCallId)
     const changedArtifacts = managed.artifactCandidateInventory?.changed()
-    this.assertOfficeDeliveryReady(managed, changedArtifacts)
     state.accepting = true
-    let ppt: Awaited<ReturnType<SessionManager['pptDeliveryAnswer']>>
-    try {
-      ppt = await this.pptDeliveryAnswer(managed, submission.markdown, changedArtifacts, {
-        allowInTurnRetry: !state.pptDeliveryRetried && managed.agent?.currentModelSupportsImages?.() !== false,
-        priorDraftContent: state.pptPriorDraftContent,
-        extraTargets: state.pptRetryTargets,
-      })
-      if (ppt.retryNote) {
-        state.pptDeliveryRetried = true
-        state.pptRetryTargets = ppt.retryTargets
-        if (hasRenderableAssistantText(ppt.content)) state.pptPriorDraftContent = ppt.content
-        throw new Error(ppt.retryNote)
-      }
-      if (managed.answerDelivery !== state || !managed.isProcessing || managed.stopRequested || managed.processingGeneration !== state.generation) {
-        throw new Error('Answer delivery was interrupted.')
-      }
-    } catch (error) {
-      state.accepting = false
-      throw error
-    }
     const regenerateTransaction = managed.regenerateTransaction
     const previousLastRole = managed.lastMessageRole
     const previousFinalId = managed.lastFinalMessageId
     const answer: Message = {
-      id: generateMessageId(), role: 'assistant', content: ppt.content,
+      id: generateMessageId(), role: 'assistant', content: submission.markdown,
       timestamp: this.monotonic(), isIntermediate: false, phase: 'final',
       answerProtocol: 'explicit-v1', answerRunId: state.runId, answerRoutingVersion: state.answerRoutingVersion, answerCommitted: true,
       turnId: `answer-${state.runId}`,
@@ -10143,7 +9710,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       managed.streamingStartedAt = undefined
       rollbackFeedback = linkAnnotationFollowUpResults(managed.messages, state.userMessageId, answer,
         (content, hash) => saveBodyFeedbackVersion(getSessionStoragePath(managed.workspace.rootPath, managed.id), content, hash))
-      answer.artifactVersions = await this.captureChangedArtifacts(managed, state.userMessageId, submission.artifactVersionTitle, answer.content, ppt.blocked, changedArtifacts, ppt.resolved)
+      answer.artifactVersions = await this.captureChangedArtifacts(managed, state.userMessageId, submission.artifactVersionTitle, answer.content, [], changedArtifacts)
       if (managed.stopRequested || managed.processingGeneration !== state.generation || managed.answerDelivery !== state) throw new Error('Answer delivery was interrupted.')
       managed.messages.push(answer)
       state.committedMessageId = answer.id
@@ -10186,56 +9753,262 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     this.publishCommittedAnswer(managed, answer)
   }
 
-  /** Word / Excel host tools (#711). Selection, workspace and permissions come from the managed session. */
-  private officeToolSession(managed: ManagedSession): OfficeToolSession {
+  // =========================================================================
+  // On-demand Office skill group activation & LibreOfficeKit / Python handlers
+  // =========================================================================
+
+  private isOfficeSkillReadPath(rawPath: unknown): boolean {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) return false
+    const normalized = rawPath.replace(/\\/g, '/').trim()
+    return /(?:^|\/)(?:skills\/)?office\/skill\.md$/i.test(normalized)
+  }
+
+  private messageActivatesOfficeSkill(message: string, options?: SendMessageOptions): boolean {
+    if (/\[skill:office\]/i.test(message)) return true
+    if (options?.skillSlugs?.some(slug => slug.toLowerCase() === 'office')) return true
+    if (options?.badges?.some(badge => badge.type === 'skill' && (
+      badge.rawText?.toLowerCase() === 'office'
+      || badge.label?.toLowerCase() === 'office'
+    ))) {
+      return true
+    }
+    return false
+  }
+
+  private activateSkillGroup(managed: ManagedSession, group: string): void {
+    managed.activeSkillGroups ??= new Set()
+    if (managed.activeSkillGroups.has(group)) return
+    managed.activeSkillGroups.add(group)
+    managed.agent?.setActiveSkillGroups?.(managed.activeSkillGroups)
+    sessionLog.info(`Activated on-demand skill group "${group}" for session ${managed.id}`)
+  }
+
+  private restoreActiveSkillGroupsFromHistory(managed: ManagedSession): void {
+    if (managed.activeSkillGroups?.has(OFFICE_ACTIVATION_GROUP)) return
+    const officeToolNames = new Set<string>(OFFICE_ACTIVATION_TOOL_NAMES)
+    for (const msg of managed.messages) {
+      if (msg.role === 'user') {
+        if (
+          /\[skill:office\]/i.test(msg.content)
+          || msg.queuedSkillSlugs?.some(slug => slug.toLowerCase() === 'office')
+          || msg.badges?.some(badge => badge.type === 'skill' && (
+            badge.rawText?.toLowerCase() === 'office'
+            || badge.label?.toLowerCase() === 'office'
+          ))
+        ) {
+          managed.activeSkillGroups ??= new Set()
+          managed.activeSkillGroups.add(OFFICE_ACTIVATION_GROUP)
+          return
+        }
+      } else if (msg.role === 'tool') {
+        const bareName = (msg.toolName ?? '').replace(/^(?:mcp__session__|session__)/, '')
+        if (officeToolNames.has(bareName)) {
+          managed.activeSkillGroups ??= new Set()
+          managed.activeSkillGroups.add(OFFICE_ACTIVATION_GROUP)
+          return
+        }
+        if (/^Read$/i.test(bareName) && msg.toolInput && typeof msg.toolInput === 'object') {
+          const readPath = (msg.toolInput as Record<string, unknown>).file_path
+            ?? (msg.toolInput as Record<string, unknown>).path
+          if (this.isOfficeSkillReadPath(readPath)) {
+            managed.activeSkillGroups ??= new Set()
+            managed.activeSkillGroups.add(OFFICE_ACTIVATION_GROUP)
+            return
+          }
+        }
+      }
+    }
+  }
+
+  private resolveSessionOfficePath(managed: ManagedSession, rawPath: string): string {
+    if (!rawPath || typeof rawPath !== 'string' || rawPath.includes('\0')) {
+      throw new Error('Invalid file path')
+    }
+    const baseDir = managed.isolatedWorkspace?.directory
+      ?? managed.workingDirectory
+      ?? managed.workspace.rootPath
+    return isAbsolute(rawPath) ? resolve(rawPath) : resolve(baseDir, rawPath)
+  }
+
+  private async authorizeSessionOfficeReadPath(managed: ManagedSession, rawPath: string): Promise<string> {
+    const candidate = this.resolveSessionOfficePath(managed, rawPath)
+    if (managed.isolatedWorkspace) {
+      const resolvedCandidate = existsSync(candidate) ? realpathSync(candidate) : candidate
+      const isoRoot = realpathSync(managed.isolatedWorkspace.directory)
+      if (!inside(isoRoot, resolvedCandidate)) {
+        throw new Error(`Path "${rawPath}" is outside the isolated workspace boundary.`)
+      }
+      return resolvedCandidate
+    }
+    const safePath = await validateWorkspaceFilePath(candidate, managed.workspace.id)
+    return existsSync(safePath) ? realpathSync(safePath) : safePath
+  }
+
+  private async authorizeSessionOfficeWritePath(managed: ManagedSession, rawPath: string): Promise<string> {
+    if (managed.permissionMode === 'safe') {
+      throw new Error('Write operations are blocked in Explore/Safe mode.')
+    }
+    const candidate = this.resolveSessionOfficePath(managed, rawPath)
+    if (managed.isolatedWorkspace) {
+      const isoRoot = realpathSync(managed.isolatedWorkspace.directory)
+      const parentDir = dirname(candidate)
+      const checkPath = existsSync(parentDir) ? join(realpathSync(parentDir), basename(candidate)) : candidate
+      if (!inside(isoRoot, checkPath)) {
+        throw new Error(`Output path "${rawPath}" is outside the isolated workspace boundary.`)
+      }
+      return candidate
+    }
+    return validateWorkspaceFilePath(candidate, managed.workspace.id)
+  }
+
+  private async handleLoadWorkspaceDependenciesTool(): Promise<LoadWorkspaceDependenciesResult> {
+    const resolved = resolveBundledOfficePython({
+      resourcesBase: process.env.CRAFT_RESOURCES_BASE,
+    })
+    if (!resolved) {
+      throw new Error(
+        'bundled_python_unavailable: Selection bundled Python 3.12 runtime is not installed on this host.',
+      )
+    }
+    const manifest = readBundledOfficePackages(resolved.pythonRoot)
+    if (!manifest) {
+      throw new Error(
+        `bundled_python_unavailable: Missing Office package manifest at ${resolved.manifestPath}.`,
+      )
+    }
+    return buildLoadWorkspaceDependenciesResult({
+      python: resolved.python,
+      pythonVersion: manifest.pythonVersion,
+      packages: manifest.packages,
+    })
+  }
+
+  private async handleDocumentRenderTool(
+    managed: ManagedSession,
+    args: DocumentRenderArgs,
+    signal?: AbortSignal,
+  ): Promise<DocumentRenderResult> {
+    const safePath = await this.authorizeSessionOfficeReadPath(managed, args.path)
+    const officeKit = getOfficeKitService()
+    if (!officeKit) {
+      throw new Error('LibreOfficeKit service is not initialized on this host.')
+    }
+    const rendered = await officeKit.renderImages({
+      path: safePath,
+      pages: args.pages,
+      sheet: args.sheet,
+      range: args.range,
+      dpi: args.dpi,
+      maxImages: args.maxImages,
+      includeHealthCheck: true,
+      signal,
+    })
+
+    let structuralIssues = rendered.structuralIssues
+    if (!structuralIssues && /\.(pptx|docx|xlsx)$/i.test(safePath)) {
+      try {
+        const health = validateOoxmlHealth(safePath)
+        if (health.issues.length > 0) {
+          structuralIssues = health.issues
+        }
+      } catch (error) {
+        sessionLog.warn('validateOoxmlHealth failed during document_render', { path: safePath, error })
+      }
+    }
+
+    const supportsImages = managed.agent?.currentModelSupportsImages?.()
+    const saveDir = supportsImages === false
+      ? join(getSessionStoragePath(managed.workspace.rootPath, managed.id), 'document-render')
+      : undefined
+    if (saveDir) {
+      await mkdir(saveDir, { recursive: true })
+    }
+
+    const images: DocumentRenderImageItem[] = []
+    for (let idx = 0; idx < rendered.images.length; idx++) {
+      const img = rendered.images[idx]!
+      const label = img.sheet
+        ? (img.range ? `Sheet ${img.sheet} (${img.range})` : `Sheet ${img.sheet}`)
+        : (img.page !== undefined ? `Page ${img.page}` : `Image ${idx + 1}`)
+
+      if (saveDir) {
+        const outFile = join(saveDir, `${Date.now()}-${idx + 1}.png`)
+        await writeFile(outFile, img.png)
+        images.push({
+          ...(img.page !== undefined ? { page: img.page } : {}),
+          ...(img.sheet ? { sheet: img.sheet } : {}),
+          ...(img.range ? { range: img.range } : {}),
+          label,
+          width: img.width,
+          height: img.height,
+          bytes: img.bytes,
+          savedPath: outFile,
+        })
+      } else {
+        images.push({
+          ...(img.page !== undefined ? { page: img.page } : {}),
+          ...(img.sheet ? { sheet: img.sheet } : {}),
+          ...(img.range ? { range: img.range } : {}),
+          label,
+          width: img.width,
+          height: img.height,
+          bytes: img.bytes,
+          dataBase64: Buffer.from(img.png.buffer, img.png.byteOffset, img.png.byteLength).toString('base64'),
+        })
+      }
+    }
+
     return {
-      taskId: managed.answerDelivery?.userMessageId ?? managed.messages.findLast(message => message.role === 'user' && !message.hidden && !message.isQueued)?.id,
-      workspaceRoot: managed.workingDirectory ?? getSessionStoragePath(managed.workspace.rootPath, managed.id),
-      storageDir: getSessionStoragePath(managed.workspace.rootPath, managed.id),
-      office: () => managed.office,
-      templates: () => listOfficeTemplates(),
-      businessRoot: getOfficeBusinessRoot(),
-      canWrite: managed.permissionMode !== 'safe',
-      xlsx: { officecliBinary: officecliExecutable() },
+      path: rendered.path,
+      format: rendered.format,
+      pageCount: rendered.pageCount,
+      dpi: rendered.dpi,
+      renderer: rendered.renderer,
+      images,
+      missingFonts: rendered.missingFonts,
+      ...(rendered.sheets ? { sheets: rendered.sheets } : {}),
+      ...(rendered.truncated ? { truncated: true } : {}),
+      ...(structuralIssues && structuralIssues.length > 0 ? { structuralIssues } : {}),
     }
   }
 
-  private runOfficeBusiness(managed: ManagedSession, args: OfficeBusinessArgs): ReturnType<typeof executeOfficeBusiness> {
-    const session: OfficeBusinessSession = {
-      workspaceRoot: managed.workingDirectory ?? managed.workspace.rootPath,
-      canWrite: managed.permissionMode !== 'safe',
-      officecliBinary: officecliExecutable(),
+  private async handleDocumentConvertTool(
+    managed: ManagedSession,
+    args: DocumentConvertArgs,
+    signal?: AbortSignal,
+  ): Promise<DocumentConvertResult> {
+    const safeInput = await this.authorizeSessionOfficeReadPath(managed, args.inputPath)
+    const safeOutput = await this.authorizeSessionOfficeWritePath(managed, args.outputPath)
+    const officeKit = getOfficeKitService()
+    if (!officeKit) {
+      throw new Error('LibreOfficeKit service is not initialized on this host.')
     }
-    return executeOfficeBusiness(session, args)
+    return officeKit.convert({
+      inputPath: safeInput,
+      outputPath: safeOutput,
+      sheet: args.sheet,
+      overwrite: args.overwrite,
+      signal,
+    })
   }
 
-  private async runOfficeTool(managed: ManagedSession, name: 'office_template' | 'office_template_write' | 'xlsx_recalculate', args: Record<string, unknown>): Promise<unknown> {
-    const session = this.officeToolSession(managed)
-    if (name === 'office_template') return prepareOfficeTemplate(session, args)
-    if (name === 'office_template_write') return writeOfficeTemplate(session, args)
-    return recalculateWorkspaceXlsx(session, args as unknown as Parameters<typeof recalculateWorkspaceXlsx>[1])
-  }
-
-  /** Personal template copies and slot images (#714, #715). Originals stay in the library. */
-  private async runPptTool(managed: ManagedSession, name: 'ppt_template_create_project' | 'image_generate', args: Record<string, unknown>): Promise<unknown> {
-    const workspaceDir = managed.workingDirectory ?? managed.workspace.rootPath
-    const sessionDir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
-    if (name === 'ppt_template_create_project') {
-      return createTemplateTaskProject({
-        templateId: String(args.template_id),
-        workspaceDir,
-        pages: Array.isArray(args.pages) ? args.pages.filter((page): page is number => typeof page === 'number') : undefined,
-      })
+  private async handleDocumentRecalculateTool(
+    managed: ManagedSession,
+    args: DocumentRecalculateArgs,
+    signal?: AbortSignal,
+  ): Promise<DocumentRecalculateResult> {
+    const safeInput = await this.authorizeSessionOfficeReadPath(managed, args.path)
+    const safeOutput = args.outputPath
+      ? await this.authorizeSessionOfficeWritePath(managed, args.outputPath)
+      : await this.authorizeSessionOfficeWritePath(managed, args.path)
+    const officeKit = getOfficeKitService()
+    if (!officeKit) {
+      throw new Error('LibreOfficeKit service is not initialized on this host.')
     }
-    return generatePresentationImage({
-      purpose: args.purpose as 'presentation' | 'document' | 'other',
-      aspect_ratio: String(args.aspect_ratio),
-      style_context: String(args.style_context ?? ''),
-      prompt: String(args.prompt ?? ''),
-      reuse_group: typeof args.reuse_group === 'string' ? args.reuse_group : undefined,
-      source_policy: args.source_policy as 'contextual-scene' | 'provided-portrait' | 'native-graphic' | undefined,
-      workspaceDir,
-      sessionDir,
+    return officeKit.recalculate({
+      path: safeInput,
+      ...(args.outputPath ? { outputPath: safeOutput } : {}),
+      signal,
     })
   }
 
@@ -10258,302 +10031,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       else sessionLog.info('office_stage_timing', JSON.stringify({ sessionId: managed.id, generation,
         phase, type, durationMs: Math.round(performance.now() - start), fileChanged: false }))
     }
-  }
-
-  /**
-   * Pre-delivery guard (#711). Files changed in this turn that came from the selected Word case must keep its
-   * layout; Excel workbooks with formulas must be recalculated. Failure denies the answer and returns the
-   * needs_revision list to the model for another round.
-   */
-  private officeDeliveryBlock(managed: ManagedSession, precomputedChanged?: readonly string[]): string | undefined {
-    const timing = this.activeOfficeTiming(managed)
-    const start = performance.now()
-    const changed = precomputedChanged ? [...precomputedChanged] : (managed.artifactCandidateInventory?.changed() ?? [])
-    try {
-      if (!changed.length) return undefined
-      try {
-        const issues = officeDeliveryIssues(this.officeToolSession(managed), changed)
-        return issues.length ? formatDeliveryIssues(issues) : undefined
-      } catch (error) {
-        sessionLog.warn('Office delivery guard failed to run', { sessionId: managed.id, error })
-        return undefined
-      }
-    } finally {
-      timing?.deliveryGate(start, managed.artifactCandidateInventory ? changed.some(isTimedOfficeFile) : null)
-    }
-  }
-
-  private assertOfficeDeliveryReady(managed: ManagedSession, precomputedChanged?: readonly string[]): void {
-    const block = this.officeDeliveryBlock(managed, precomputedChanged)
-    if (block) throw new Error(block)
-  }
-
-  private pptVisualBaseDirs(managed: ManagedSession): string[] {
-    const dirs = [
-      managed.isolatedWorkspace?.directory,
-      managed.workingDirectory,
-      getSessionStoragePath(managed.workspace.rootPath, managed.id),
-      managed.workspace.rootPath,
-    ].filter((dir): dir is string => typeof dir === 'string' && dir.length > 0)
-    return [...new Set(dirs)]
-  }
-
-  private formatPendingPptVisualBlockNote(blocks: readonly PendingPptVisualBlock[]): string {
-    const lines = blocks.map(item => {
-      const reason = item.reason === 'failed'
-        ? `failed (${(item.findings ?? []).map(finding => `slide ${finding.page}: ${finding.issue}`).join('; ') || 'visual defects'})`
-        : item.reason === 'coverage'
-          ? `coverage missing for slides ${(item.pages ?? []).join(', ')}`
-          : item.reason === 'stale'
-            ? 'stale (saved file changed after last visual review)'
-            : 'missing verified visual review result'
-      const detail = item.detail ? ` [detail: ${item.detail}]` : ''
-      return `- ${item.path}: ${reason}${detail}`
-    })
-    return [
-      '<ppt_g4_delivery_blocked>',
-      'Your previous reply was replaced by the host G4 PowerPoint visual-review gate (the user did NOT see your draft completion message and no deliverable card was published).',
-      'Still blocked:',
-      ...lines,
-      'If the user is asking to continue or deliver this PowerPoint, do NOT claim it was already delivered. Visually verify the exact saved .pptx file above (via office_render or deck-cli.mjs screenshot + Read/call_llm) and submit the structured G4 result (<ppt_g4>...</ppt_g4> or call_llm pptReview) matching that exact file path.',
-      '</ppt_g4_delivery_blocked>',
-    ].join('\n')
-  }
-
-  private savePptVisualVerdict(managed: ManagedSession, review: DirectReviewOutcome | undefined): void {
-    if (!review) return
-    const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
-    try {
-      const path = realpathSync(review.render.path)
-      const action = readPptRun(dir)?.action
-      const local = !!managed.artifactCandidateInventory?.existedAtStart(path)
-        && action !== 'generate' && action !== 'restyle' && action !== 'recolor'
-      this.pptVisualTurns.get(managed)?.recordVerdict(dir, review.render, review.verdict, local, review.carriedPages)
-    } catch (error) {
-      sessionLog.warn('PPT visual verdict could not be recorded', { sessionId: managed.id, error })
-    }
-  }
-
-  private consumePptG4Packets(
-    managed: ManagedSession,
-    markdown: string,
-  ): { content: string; sawPacket: boolean; rejectedReasons: string[] } {
-    if (!markdown.includes('<ppt_g4>')) return { content: markdown, sawPacket: false, rejectedReasons: [] }
-    const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
-    const visual = this.pptVisualTurns.get(managed)
-    const baseDirs = this.pptVisualBaseDirs(managed)
-    const action = readPptRun(dir)?.action
-    const allowLocalForPath = (canonical: string) => !!managed.artifactCandidateInventory?.existedAtStart(canonical)
-      && action !== 'generate' && action !== 'restyle' && action !== 'recolor'
-    let sawPacket = false
-    const rejectedReasons: string[] = []
-    const content = markdown.replace(/<ppt_g4>([\s\S]*?)<\/ppt_g4>/g, (_, packet: string) => {
-      sawPacket = true
-      const outcome = visual?.inspectDirectReview(packet.trim(), {
-        sessionDir: dir,
-        baseDirs,
-        allowLocalScope: allowLocalForPath,
-      })
-      if (outcome?.ok) {
-        this.savePptVisualVerdict(managed, { render: outcome.render, verdict: outcome.verdict, carriedPages: outcome.carriedPages })
-      } else if (outcome) {
-        rejectedReasons.push(outcome.reason)
-        sessionLog.warn('PPT <ppt_g4> packet rejected', { sessionId: managed.id, reason: outcome.reason })
-      } else {
-        rejectedReasons.push('no_visual_turn')
-      }
-      return ''
-    })
-    return { content, sawPacket, rejectedReasons }
-  }
-
-  private formatInTurnPptG4RecoveryNote(
-    items: ReadonlyArray<{ path: string; result: PptVisualBlock; coverage?: DirectCoverageStatus }>,
-    rejectedReasons: readonly string[],
-  ): string {
-    const lines = items.map(({ path, result, coverage }) => {
-      const allPages = coverage?.pageCount
-        ? Array.from({ length: coverage.pageCount }, (_, i) => i + 1)
-        : undefined
-      if (coverage?.boundRevision && coverage.missingPages.length === 0 && allPages) {
-        const sample = JSON.stringify({ path, coveredPages: allPages, verdict: 'pass', findings: [] })
-        return [
-          `- ${path}: Host already verified your direct visual inspection for all ${coverage.pageCount} slides (${allPages[0]}-${allPages[allPages.length - 1]}). Only the structured <ppt_g4> verdict tag was missing or rejected.`,
-          `  Do NOT re-render the slides. Reply with your complete user-facing summary (or just the tag if nothing changed) and append: <ppt_g4>${sample}</ppt_g4> (or use "verdict":"fail" with slide-numbered "findings" if any visual defect remains).`,
-        ].join('\n')
-      }
-      const detail = rejectedReasons.length ? ` (rejected: ${rejectedReasons.join(', ')})` : ''
-      const reason = coverage?.missingPages.length
-        ? `slides [${coverage.missingPages.join(', ')}] still need visual inspection on this exact saved file`
-        : result.reason === 'stale'
-        ? 'saved file changed after the last visual render'
-        : result.reason === 'coverage'
-          ? `missing coverage for slides ${(result.pages ?? []).join(', ')}`
-          : 'missing verified visual review on this exact saved file'
-      const steps = [`- ${path}: ${reason}${detail}.`]
-      const screenshots = coverage?.readableScreenshots ?? []
-      if (screenshots.length) {
-        steps.push(`  Use Read on each of these existing screenshots and inspect its returned image: ${JSON.stringify(screenshots)}.`)
-      }
-      const readablePages = new Set(screenshots.map(image => image.page))
-      const toRender = coverage?.missingPages.filter(page => !readablePages.has(page))
-      if (!toRender || toRender.length) {
-        const scope = toRender ? `slides [${toRender.join(', ')}]` : 'all required slides'
-        steps.push(getOfficePageCaptureHost()
-          ? `  Use office_render on the saved file for ${scope}, up to 6 pages per call, and inspect the returned images.`
-          : `  For ${scope}, use deck-cli.mjs screenshot <saved.pptx> --out <session-scratch-dir> --pages ${coverage?.pageCount ?? '<slide-count>'}${toRender ? ' --only-pages ' + toRender.join(',') : ''}, then use Read on each requested PNG and inspect its returned image.`)
-      }
-      steps.push(`  Append <ppt_g4>{"path":${JSON.stringify(path)},"coveredPages":${allPages ? JSON.stringify(allPages) : '[...]'},"verdict":"pass","findings":[]}</ppt_g4> after inspection, or use "verdict":"fail" with slide-numbered findings for any remaining defects.`)
-      return steps.join('\n')
-    })
-    return [
-      '<ppt_g4_delivery_check>',
-      'Pre-delivery check (not a final failure; your draft has NOT been shown to the user yet).',
-      'The host G4 visual-review gate needs a valid structured <ppt_g4> verdict matching the exact saved .pptx file(s) before publishing:',
-      ...lines,
-      'This is a read-only check of the saved version, including after the third repair pass. Leave the deck unchanged. Inspect actual slide images; screenshots on disk, pixel statistics and hashes alone do not establish inspection. Report any remaining defects.',
-      'Note: <ppt_g4>...</ppt_g4> is consumed by the host and hidden from the user. Do not claim a file with unresolved defects is ready.',
-      '</ppt_g4_delivery_check>',
-    ].join('\n')
-  }
-
-  private async pptDeliveryAnswer(
-    managed: ManagedSession,
-    markdown: string,
-    precomputedChanged?: readonly string[],
-    options: { allowInTurnRetry?: boolean; priorDraftContent?: string; extraTargets?: readonly string[] } = {},
-  ): Promise<{ content: string; blocked: string[]; resolved: string[]; retryNote?: string; retryTargets?: string[] }> {
-    const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
-    const visual = this.pptVisualTurns.get(managed)
-    const baseDirs = this.pptVisualBaseDirs(managed)
-    const action = readPptRun(dir)?.action
-    const allowLocalForPath = (canonical: string) => !!managed.artifactCandidateInventory?.existedAtStart(canonical)
-      && action !== 'generate' && action !== 'restyle' && action !== 'recolor'
-    const parsed = this.consumePptG4Packets(managed, markdown)
-    const directReviewRejection = parsed.rejectedReasons.at(-1)
-    const content = hasRenderableAssistantText(parsed.content)
-      ? parsed.content
-      : (options.priorDraftContent && hasRenderableAssistantText(options.priorDraftContent) ? options.priorDraftContent : parsed.content)
-    const changedFiles = precomputedChanged ?? managed.artifactCandidateInventory?.changed() ?? []
-    const candidates = new Set(changedFiles.filter(path => /\.pptx$/i.test(path)))
-    for (const target of options.extraTargets ?? []) {
-      if (/\.pptx$/i.test(target) && existsSync(target)) candidates.add(target)
-    }
-    const pptLinks = localArtifactLinks(content).filter(link => /\.pptx$/i.test(link) && isArtifactCardPath(link))
-    if (pptLinks.length > 0) {
-      const authorize = createArtifactPathValidator(managed.workspace.id)
-      for (const link of pptLinks) {
-        try {
-          const path = await authorize(link)
-          const inventory = managed.artifactCandidateInventory
-          if (inventory && !inventory.covers(path)) {
-            const file = statSync(path)
-            if (file.isFile() && Math.max(file.birthtimeMs, file.mtimeMs) >= inventory.startedAt - ARTIFACT_WRITE_CLOCK_SKEW_MS) candidates.add(path)
-          }
-        } catch { /* Inaccessible links are not deliverables. */ }
-      }
-    }
-    const blocks: Array<{ path: string; result: PptVisualBlock; coverage?: DirectCoverageStatus }> = []
-    for (const path of candidates) {
-      let result = pptVisualBlock(dir, path)
-      if ((result?.reason === 'missing' || result?.reason === 'stale') && visual?.propagatePassingVerdict(dir, path)) {
-        result = pptVisualBlock(dir, path)
-      }
-      if (result?.reason === 'stale') {
-        const proof = visual?.freshProofForFile(path)
-        if (proof && carryUnchangedVisualVerdict(dir, path, proof)) {
-          result = pptVisualBlock(dir, path)
-        } else if (hasCleanSlideDigestBaseline(dir, path)) {
-          const computed = await renderPptxSlideDigests(path, {
-            previewHtml: (targetPath, sha256) => this.officePreviews.htmlFor(targetPath, sha256),
-          })
-          if (computed && carryUnchangedVisualVerdict(dir, path, { sha256: computed.sha256, slideDigests: computed.slideDigests })) {
-            result = pptVisualBlock(dir, path)
-          }
-        }
-      }
-      if (result) {
-        const explainMissing = (result.reason === 'missing' || result.reason === 'stale')
-          && (directReviewRejection || options.extraTargets?.includes(path))
-        const coverage = (options.allowInTurnRetry || explainMissing)
-          ? visual?.directCoverageForFile(path, { sessionDir: dir, baseDirs, allowLocalScope: allowLocalForPath }) : undefined
-        if (explainMissing && coverage?.boundRevision && coverage.missingPages.length) {
-          result = { reason: 'coverage', pages: coverage.missingPages }
-        }
-        blocks.push({ path, result, coverage })
-      }
-    }
-    if (blocks.length > 0 && options.allowInTurnRetry) {
-      const hasFailedVerdict = blocks.some(item => item.result.reason === 'failed')
-      const allRecoverable = !hasFailedVerdict && blocks.every(item =>
-        ((item.result.reason === 'missing' || item.result.reason === 'coverage' || item.result.reason === 'stale')
-          && Boolean(item.coverage?.boundRevision && !item.coverage.hasDelegatedReview && item.coverage.directPages.length > 0))
-        || (parsed.sawPacket && parsed.rejectedReasons.length > 0),
-      )
-      if (allRecoverable) {
-        return {
-          content,
-          blocked: blocks.map(block => block.path),
-          resolved: [],
-          retryNote: this.formatInTurnPptG4RecoveryNote(blocks, parsed.rejectedReasons),
-          retryTargets: blocks.map(block => block.path),
-        }
-      }
-    }
-    for (const { path } of blocks) {
-      try { markVisualDeliveryBlocked(dir, path) } catch { /* The final answer still reports the blocker. */ }
-    }
-    if (!blocks.length) {
-      // Collect any previously blocked PPTX targets (or in-turn retry targets)
-      // whose G4 verdict passed so a delivery card is published reliably.
-      const resolved: string[] = []
-      const pendingTargets = new Set([
-        ...(visual?.pendingDeliveryTargets() ?? []),
-        ...(options.extraTargets ?? []),
-      ])
-      for (const target of pendingTargets) {
-        try {
-          if (!existsSync(target)) continue
-          let targetBlock = pptVisualBlock(dir, target)
-          if ((targetBlock?.reason === 'missing' || targetBlock?.reason === 'stale') && visual?.propagatePassingVerdict(dir, target)) {
-            targetBlock = pptVisualBlock(dir, target)
-          }
-          if (!targetBlock) resolved.push(target)
-        } catch { /* Ignore vanished or inaccessible targets. */ }
-      }
-      // Prune resolved entries from last-block.json once a previously blocked deck passes.
-      if (candidates.size > 0 || resolved.length > 0) readPendingPptVisualBlocks(dir)
-      return { content, blocked: [], resolved }
-    }
-    try {
-      saveLastPptVisualBlocks(dir, blocks.map(({ path, result }) => ({
-        path,
-        reason: result.reason,
-        ...(result.pages?.length ? { pages: result.pages } : {}),
-        ...(result.findings?.length ? { findings: result.findings } : {}),
-        ...(directReviewRejection ? { detail: directReviewRejection } : {}),
-      })))
-    } catch { /* Persisting the next-turn reminder is best-effort. */ }
-    const escape = (text: string) => text.replace(/[\\`*_{}\[\]()<>#!|]/g, '\\$&').replace(/\s+/g, ' ').trim()
-    const translate = (key: string, fallback: string, values: Record<string, string | number | undefined> = {}) =>
-      i18n.isInitialized ? String(i18n.t(key, { ...values, defaultValue: fallback }))
-        : fallback.replace(/{{(\w+)}}/g, (_, name) => String(values[name] ?? ''))
-    const heading = translate('ppt.delivery.blocked', 'PowerPoint is not ready: G4 visual review is blocked.')
-    const message = blocks.map(({ path, result }) => {
-      const name = escape(basename(path))
-      if (result.findings?.length) {
-        return [`**${name}**`, ...result.findings.map(finding =>
-          `- ${translate('ppt.delivery.finding', 'Slide {{page}}: {{issue}}', { page: finding.page, issue: escape(finding.issue) })}`)].join('\n')
-      }
-      const reason = result.reason === 'stale'
-        ? translate('ppt.delivery.stale', 'The saved deck changed after visual review.')
-        : result.reason === 'coverage'
-          ? translate('ppt.delivery.coverage', 'Visual review is missing for slides {{pages}}.', { pages: result.pages?.join(', ') })
-          : translate('ppt.delivery.missing', 'The saved deck has no verified visual-review result.')
-      const mismatch = result.reason === 'missing' && (managed.agent?.currentModelSupportsImages?.() === false || markdown.includes('image_capability_mismatch'))
-      return `**${name}** — ${reason}${mismatch ? ' (`image_capability_mismatch`)' : ''}`
-    })
-    return { content: [heading, ...message].join('\n\n'), blocked: blocks.map(block => block.path), resolved: [] }
   }
 
   /** Finish file discovery before the answer is persisted and published. */
@@ -10658,11 +10135,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     try { this.assertAnswerReady(managed, state, draft.content) }
     catch { return undefined }
     const changedArtifacts = managed.artifactCandidateInventory?.changed()
-    const officeBlock = this.officeDeliveryBlock(managed, changedArtifacts)
-    if (officeBlock) {
-      state.officeDeliveryNote = officeBlock
-      return undefined
-    }
     const regenerateTransaction = managed.regenerateTransaction
     const sessionPath = getSessionStoragePath(managed.workspace.rootPath, managed.id)
     // A regenerated answer must retain a real SDK branch boundary.
@@ -10679,22 +10151,10 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       artifactVersions: draft.artifactVersions, timestamp: draft.timestamp }
     let rollbackFeedback: (() => void) | undefined
     try {
-      const ppt = await this.pptDeliveryAnswer(managed, draft.content, changedArtifacts, {
-        allowInTurnRetry: mode === 'natural' && !state.pptDeliveryRetried && managed.agent?.currentModelSupportsImages?.() !== false,
-        priorDraftContent: state.pptPriorDraftContent,
-        extraTargets: state.pptRetryTargets,
-      })
-      if (ppt.retryNote) {
-        state.pptDeliveryNote = ppt.retryNote
-        state.pptRetryTargets = ppt.retryTargets
-        if (hasRenderableAssistantText(ppt.content)) state.pptPriorDraftContent = ppt.content
-        return undefined
-      }
-      const artifactVersions = await this.captureChangedArtifacts(managed, state.userMessageId, undefined, ppt.content, ppt.blocked, changedArtifacts, ppt.resolved)
+      const artifactVersions = await this.captureChangedArtifacts(managed, state.userMessageId, undefined, draft.content, [], changedArtifacts)
       if (!isActive()) throw new Error('Answer delivery was interrupted.')
       this.assertAnswerReady(managed, state, draft.content)
-      if (!changedArtifacts) this.assertOfficeDeliveryReady(managed)
-      Object.assign(draft, { content: ppt.content, isIntermediate: false, hidden: undefined, phase: 'final' as const,
+      Object.assign(draft, { content: draft.content, isIntermediate: false, hidden: undefined, phase: 'final' as const,
         answerCommitted: true, answerSalvaged: mode === 'salvage' ? true : undefined, artifactVersions })
       rollbackFeedback = linkAnnotationFollowUpResults(managed.messages, state.userMessageId, draft,
         (content, hash) => saveBodyFeedbackVersion(sessionPath, content, hash))
@@ -10751,44 +10211,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       && !['completed', 'failed', 'stopped', 'paused', 'interrupted', 'waiting-approval', 'waiting-budget'].includes(run.status)
   }
 
-  private async *runStreamingPptRecovery(
-    managed: ManagedSession, agent: AgentInstance, initial: AsyncGenerator<AgentEvent>,
-    options: ChatOptions, recovery: StreamingPptRecovery,
-  ): AsyncGenerator<AgentEvent> {
-    const generation = managed.processingGeneration
-    const active = () => managed.processingGeneration === generation && managed.isProcessing
-      && !managed.stopRequested && !managed.authRetryInProgress
-    let complete: Extract<AgentEvent, { type: 'complete' }> | undefined
-    let failed = false
-    for await (const event of initial) {
-      if (event.type === 'complete' && recovery.pending) {
-        complete = event
-        continue
-      }
-      if (event.type === 'typed_error' || event.type === 'error') failed = true
-      yield event
-    }
-    if (!complete) return
-    if (failed || !active() || !recovery.pending) {
-      yield complete
-      return
-    }
-
-    await this.processEvent(managed, complete)
-    if (!active()) return
-    recovery.attempted = true
-    const continuation = this.runProgressExecution(managed, agent, recovery.pending.note, undefined,
-      { ...options, previousResponseInterrupted: false, continueUserTask: true })
-    for await (const event of continuation) {
-      if (event.type === 'typed_error' || event.type === 'error') failed = true
-      if (event.type === 'complete' && active() && !failed && recovery.pending) {
-        // The retry ended without final prose. Recheck its original targets before publishing.
-        yield { type: 'text_complete', text: recovery.pending.draft || recovery.pending.targets.join('\n'), isIntermediate: false }
-      }
-      yield event
-    }
-  }
-
   private async *runAnswerDelivery(
     managed: ManagedSession,
     agent: AgentInstance,
@@ -10818,78 +10240,27 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       return !!answer
     }
     if (complete && !waiting && !managed.authRetryInProgress && !(await commitNatural())) {
-      while (complete && !state.committedMessageId && !state.persistenceFailed && !state.recovery && !runHasError() && active()) {
-        if (state.officeDeliveryNote && !state.officeDeliveryRetried) {
-          state.officeDeliveryRetried = true
-          const note = state.officeDeliveryNote
-          state.officeDeliveryNote = undefined
-          await this.processEvent(managed, complete)
-          if (active()) {
-            agent.configureAnswerDelivery?.(this.answerDeliveryControl(managed))
-            complete = undefined
-            for await (const event of this.runProgressExecution(managed, agent, `${note}\n\n这是交付前检查，不是最终失败。请修正列出的文件后再给出最终答复。不要把未通过检查的文件说成已就绪。`, undefined, { ...options, previousResponseInterrupted: false, continueUserTask: true })) {
-              if (event.type === 'complete') complete = event
-              else yield event
-            }
-            if (complete) await commitNatural()
-          }
-          if (!state.committedMessageId && !state.pptDeliveryNote && active()) {
-            const blocked = state.officeDeliveryNote ?? note
-            state.officeDeliveryNote = undefined
-            this.revealHiddenDrafts(managed)
-            yield { type: 'typed_error', error: createTypedError('answer_delivery_missing', { message: blocked }) }
-            if (complete) yield complete
-            return
-          }
-          continue
+      if (!state.committedMessageId && !state.persistenceFailed && !state.recovery && !runHasError() && active()) {
+        // The run ended without a final tool-free message. Close any refused
+        // candidate as process text, then ask once for the answer as plain text.
+        this.revealHiddenDrafts(managed)
+        // Account for the first call before starting the one allowed recovery call.
+        await this.processEvent(managed, complete)
+        state.recovery = true
+        if (owner) owner.answerRecoveryAttempted = true
+        this.persistSession(managed)
+        await this.flushSession(managed.id)
+        // Cancellation or a replacement turn can arrive while the checkpoint flushes.
+        // The first completion was already accounted for above; do not replay it.
+        if (!active() || managed.authRetryInProgress) return
+        agent.configureAnswerDelivery?.(this.answerDeliveryControl(managed))
+        complete = undefined
+        for await (const event of this.runProgressExecution(managed, agent, ANSWER_RECOVERY_PROMPT, undefined, { ...options, previousResponseInterrupted: false, continueUserTask: true })) {
+          if (event.type === 'complete') complete = event
+          else yield event
         }
-        if (state.pptDeliveryNote && !state.pptDeliveryRetried) {
-          state.pptDeliveryRetried = true
-          const note = state.pptDeliveryNote
-          state.pptDeliveryNote = undefined
-          await this.processEvent(managed, complete)
-          if (active()) {
-            agent.configureAnswerDelivery?.(this.answerDeliveryControl(managed))
-            complete = undefined
-            for await (const event of this.runProgressExecution(managed, agent, note, undefined, { ...options, previousResponseInterrupted: false, continueUserTask: true })) {
-              if (event.type === 'complete') complete = event
-              else yield event
-            }
-            if (complete) await commitNatural()
-          }
-          if (!state.committedMessageId && !state.officeDeliveryNote && !state.persistenceFailed && !runHasError() && active()) {
-            this.revealHiddenDrafts(managed)
-            const salvaged = await this.commitDraftAnswer(managed, state, 'salvage')
-            if (salvaged) this.publishCommittedAnswer(managed, salvaged)
-          }
-          continue
-        }
-        break
+        if (complete) await commitNatural()
       }
-    }
-    if (complete && !waiting && !managed.authRetryInProgress && !state.committedMessageId
-      && !state.persistenceFailed && !state.recovery && !runHasError() && active()
-      && !state.officeDeliveryNote && !state.officeDeliveryRetried
-      && !state.pptDeliveryNote && !state.pptDeliveryRetried) {
-      // The run ended without a final tool-free message. Close any refused
-      // candidate as process text, then ask once for the answer as plain text.
-      this.revealHiddenDrafts(managed)
-      // Account for the first call before starting the one allowed recovery call.
-      await this.processEvent(managed, complete)
-      state.recovery = true
-      if (owner) owner.answerRecoveryAttempted = true
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
-      // Cancellation or a replacement turn can arrive while the checkpoint flushes.
-      // The first completion was already accounted for above; do not replay it.
-      if (!active() || managed.authRetryInProgress) return
-      agent.configureAnswerDelivery?.(this.answerDeliveryControl(managed))
-      complete = undefined
-      for await (const event of this.runProgressExecution(managed, agent, ANSWER_RECOVERY_PROMPT, undefined, { ...options, previousResponseInterrupted: false, continueUserTask: true })) {
-        if (event.type === 'complete') complete = event
-        else yield event
-      }
-      if (complete) await commitNatural()
     }
     if (!state.committedMessageId && (state.persistenceFailed || state.recovery) && active() && !runHasError()) {
       this.revealHiddenDrafts(managed)
@@ -11309,13 +10680,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
   }
 
   async cancelProcessing(sessionId: string, silent = false): Promise<void> {
-    if (this.officeRevisionRuns.has(sessionId)) {
-      const parent = this.sessions.get(sessionId)
-      if (parent) parent.stopRequested = true
-      const feedbackId = this.officeRevisionRuns.get(sessionId)
-      if (feedbackId) await this.artifactFeedback({ type: 'cancel', sessionId, feedbackId })
-      return
-    }
     this.projectValidationControllers.get(sessionId)?.abort()
     const managed = this.sessions.get(sessionId)
     if (!managed?.isProcessing) {
@@ -12929,7 +12293,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     if (workMode !== 'NORM' && workMode !== 'PRO') throw new Error('Invalid work mode')
     const managed = this.sessions.get(sessionId)
     if (!managed) throw new Error('Session not found')
-    if (managed.ppt !== undefined && workMode !== 'PRO') throw new Error('PPT conversations require PRO')
     if (managed.parentSessionId || managed.taskNodeId || managed.workModeNeedsReview
       || (managed.executionRootSessionId && managed.executionRootSessionId !== managed.id)
       || (managed.orchestrationRole && managed.orchestrationRole !== 'coordinator')) {
@@ -12948,22 +12311,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     this.persistSession(managed)
     await this.flushSession(sessionId)
     this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { workMode, swarmEnabled: managed.swarmEnabled } }, managed.workspace.id)
-  }
-
-  applyOfficeTemplates(sessionId: string, raw: string): import('@craft-agent/shared/protocol').OfficeTemplatesResult {
-    const managed = this.sessions.get(sessionId)
-    const executed = executeOfficeTemplates({ raw, office: managed?.office, sessionId: managed ? sessionId : undefined })
-    if (managed) {
-      if (executed.clearPpt) managed.ppt = undefined
-      managed.office = executed.clearPpt ? (executed.office ?? null) : (executed.office ?? managed.office)
-      this.persistSession(managed)
-      this.sendEvent({
-        type: 'session_metadata_changed',
-        sessionId,
-        changes: executed.clearPpt ? { office: managed.office ?? null, ppt: managed.ppt } : { office: managed.office ?? null },
-      }, managed.workspace.id)
-    }
-    return executed.result
   }
 
   private updateOrchestrationMetadata(
@@ -14098,9 +13445,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     const requestMeta = this.pendingPermissionRequests.get(requestId)
     if (!requestMeta) return false
     const owner = requestMeta.sessionId
-    if (owner !== sessionId && this.officeProgressParents.get(owner) === sessionId && this.officeRevisionRuns.has(sessionId)) {
-      return this.respondToPermission(owner, requestId, allowed, alwaysAllow, options)
-    }
     if (owner !== sessionId) return false
     const managed = this.sessions.get(sessionId)
     if (managed?.agent) {
@@ -15001,9 +14345,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     for (const draft of managed.messages) {
       if (draft.role !== 'assistant' || !draft.hidden || !draft.isIntermediate
         || draft.answerRunId !== delivery.runId) continue
-      if (draft.content.includes('<ppt_g4>')) {
-        draft.content = this.consumePptG4Packets(managed, draft.content).content.trim()
-      }
       draft.hidden = false
       draft.phase = 'intermediate'
       if (!hasRenderableAssistantText(draft.content)) continue
@@ -15015,7 +14356,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     }
   }
 
-  private async processEvent(managed: ManagedSession, event: AgentEvent, streamingPpt?: StreamingPptRecovery): Promise<void> {
+  private async processEvent(managed: ManagedSession, event: AgentEvent): Promise<void> {
     if (managed.deleting) return
     const sessionId = managed.id
     const workspaceId = managed.workspace.id
@@ -15038,27 +14379,16 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
         managed.streamingPhase = event.phase ?? 'unclassified'
         managed.streamingPresentationProtocol = event.presentationProtocol
         const thinkingDelta = isThinkingText(event)
-        let visibleDelta = event.text
-        if (!thinkingDelta) {
-          let state = this.pptG4StreamFilters.get(managed)
-          if (!state || state.turnId !== event.turnId) {
-            state = { turnId: event.turnId, filter: new PptG4StreamFilter() }
-            this.pptG4StreamFilters.set(managed, state)
-          }
-          visibleDelta = state.filter.push(event.text)
-        }
-        if (visibleDelta) {
-          // Queue delta. Same-turn bursts still coalesce; paced tokens are not held.
-          this.queueDelta(
-            sessionId,
-            workspaceId,
-            visibleDelta,
-            event.phase ?? 'unclassified',
-            event.turnId,
-            event.presentationProtocol,
-            thinkingDelta ? 'thinking' : undefined,
-          )
-        }
+        // Queue delta. Same-turn bursts still coalesce; paced tokens are not held.
+        this.queueDelta(
+          sessionId,
+          workspaceId,
+          event.text,
+          event.phase ?? 'unclassified',
+          event.turnId,
+          event.presentationProtocol,
+          thinkingDelta ? 'thinking' : undefined,
+        )
         break
       }
 
@@ -15066,8 +14396,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
         if (managed.answerDelivery?.committedMessageId) break
         // Flush any pending deltas before sending complete (ensures renderer has all content)
         this.flushDelta(sessionId, workspaceId)
-        const streamFilterState = this.pptG4StreamFilters.get(managed)
-        if (!isThinkingText(event)) this.pptG4StreamFilters.delete(managed)
 
         const aggregation = managed.orchestrationAggregation
         const isManagedSwarmDispatch = managed.orchestrationStatus === 'running'
@@ -15086,38 +14414,10 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
         const completesActiveStream = !event.turnId
           || !managed.streamingTurnId
           || event.turnId === managed.streamingTurnId
-        const rawContent = preferRicherAssistantText(
+        const content = preferRicherAssistantText(
           event.text,
           completesActiveStream ? managed.streamingText : undefined,
         )
-        const strippedIntermediatePptG4 = isIntermediate && !thinking && !hideDraft && rawContent.includes('<ppt_g4>')
-        const content = strippedIntermediatePptG4
-          ? this.consumePptG4Packets(managed, rawContent).content.trim()
-          : rawContent
-        if (strippedIntermediatePptG4 && !hasRenderableAssistantText(content)) {
-          if (completesActiveStream) {
-            managed.streamingText = ''
-            managed.streamingTurnId = undefined
-            managed.streamingPhase = undefined
-            managed.streamingStartedAt = undefined
-          }
-          // If anything was somehow emitted for this turnId earlier, close the
-          // renderer's streaming state cleanly so no dangling pending row remains.
-          if (streamFilterState?.filter.hasEmittedVisible() && (!event.turnId || !streamFilterState.turnId || streamFilterState.turnId === event.turnId)) {
-            this.sendEvent({
-              type: 'text_complete',
-              sessionId,
-              text: '',
-              isIntermediate: true,
-              phase: 'intermediate',
-              presentationProtocol: event.presentationProtocol,
-              turnId: event.turnId,
-              parentToolUseId: event.parentToolUseId,
-              timestamp: this.monotonic(),
-            }, workspaceId)
-          }
-          break
-        }
         // A boundary can close commentary before the SDK id arrives. Attach
         // the original message identity once, without re-emitting its text.
         if (event.sdkMessageId && event.relatedTurnIds?.length) {
@@ -15146,26 +14446,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
           if (owner) {
             try {
               const changedArtifacts = managed.artifactCandidateInventory?.changed()
-              const ppt = await this.pptDeliveryAnswer(managed, content, changedArtifacts, {
-                allowInTurnRetry: !!streamingPpt && !streamingPpt.attempted && !event.parentToolUseId
-                  && managed.agent?.currentModelSupportsImages?.() !== false,
-                priorDraftContent: streamingPpt?.pending?.draft,
-                extraTargets: streamingPpt?.pending?.targets,
-              })
-              if (streamingPpt && ppt.retryNote) {
-                streamingPpt.pending = { note: ppt.retryNote, draft: ppt.content.trim(), targets: ppt.blocked }
-                isIntermediate = true
-                assistantMessage.isIntermediate = true
-                assistantMessage.phase = 'intermediate'
-                assistantMessage.content = i18n.isInitialized ? String(i18n.t('ppt.delivery.checking')) : 'Checking visual review of the saved PowerPoint.'
-              } else {
-                const original = streamingPpt?.pending
-                const restoreDraft = original && hasRenderableAssistantText(original.draft)
-                  && !ppt.blocked.length && original.targets.every(target => ppt.resolved.includes(target))
-                if (streamingPpt) streamingPpt.pending = undefined
-                assistantMessage.content = restoreDraft ? original.draft : ppt.content
-                assistantMessage.artifactVersions = await this.captureChangedArtifacts(managed, owner.id, undefined, assistantMessage.content, ppt.blocked, changedArtifacts, ppt.resolved)
-              }
+              assistantMessage.artifactVersions = await this.captureChangedArtifacts(managed, owner.id, undefined, assistantMessage.content, [], changedArtifacts)
             } catch (error) {
               sessionLog.warn('Artifact version recording failed for streamed answer', { sessionId, messageId: assistantMessage.id, error })
             }
@@ -15251,9 +14532,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
 
       case 'tool_start': {
         if (managed.answerDelivery?.committedMessageId) break
-        if (/^(?:mcp__session__)?call_llm$/.test(event.toolName) && event.input) {
-          this.pptVisualTurns.get(managed)?.beginReview(event.toolUseId, event.input, this.pptVisualBaseDirs(managed))
-        }
         if (toolCallBypassesWorkspaceCache(event.toolName)) {
           managed.usedExternalToolsThisTurn = true
         }
@@ -15403,20 +14681,10 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       case 'tool_result': {
         const priorTool = managed.messages.find(m => m.toolUseId === event.toolUseId)
         const previewToolName = event.toolName ?? priorTool?.toolName ?? ''
-        const visual = this.pptVisualTurns.get(managed)
-        if (visual && !event.parentToolUseId) {
-          if (/^(?:Bash|bash|shell)$/.test(previewToolName) && /(?:^|[\\/\s"'])deck-cli\.mjs["']?\s+(?:screenshot\b|render\b[\s\S]*--screenshot\b)/i.test(String(priorTool?.toolInput?.command ?? ''))) {
-            const renders = takeHeadlessVisualRenders(getSessionStoragePath(managed.workspace.rootPath, managed.id))
-            for (const render of renders) visual.addRender(render)
-            if (renders.length === 0 && !event.isError) {
-              const render = readVisualRender(event.result)
-              if (render) visual.addRender(render)
-            }
-          } else if (!event.isError && /^(?:mcp__session__)?call_llm$/.test(previewToolName)) {
-            this.savePptVisualVerdict(managed, visual.finishReview(event.toolUseId, event.result))
-          } else if (!event.isError && /^Read$/i.test(previewToolName) && event.content?.some(item => item.type === 'image')) {
-            const path = priorTool?.toolInput?.path ?? priorTool?.toolInput?.file_path
-            if (typeof path === 'string') visual.noteRead(path, this.pptVisualBaseDirs(managed))
+        if (!event.isError && /^Read$/i.test(previewToolName)) {
+          const readPath = priorTool?.toolInput?.file_path ?? priorTool?.toolInput?.path
+          if (this.isOfficeSkillReadPath(readPath)) {
+            this.activateSkillGroup(managed, OFFICE_ACTIVATION_GROUP)
           }
         }
         const toolPurpose = priorTool?.toolPurpose ?? (/^(?:mcp__session__|session__)?submit_answer$/.test(previewToolName) ? 'answer-delivery' : 'work')
@@ -15594,11 +14862,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
             statusType: 'compaction_complete',
           }
           managed.messages.push(compactionMessage)
-          if (managed.office) {
-            const preserved = preserveOfficeInjection(managed.messages, managed.office, listOfficeTemplates())
-            managed.messages = preserved.messages
-            managed.office = preserved.office
-          }
 
           // Mark compaction complete in the session state.
           // This is done here (backend) rather than in the renderer so it's
@@ -16168,7 +15431,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
   }
 
   private sendEvent(event: SessionEvent, workspaceId?: string): void {
-    this.forwardOfficeProgress(event)
     if (event.type === 'complete' || event.type === 'text_delta' || event.type === 'tool_start' || event.type === 'tool_result' || event.type === 'answer_preview' || event.type === 'text_complete') {
       const state = this.sessions.get(event.sessionId)?.answerDelivery
       if (state && (!event.answerRunId || event.answerRunId === state.runId)) {
@@ -16193,72 +15455,6 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       // be reloaded after reconnect; a broken sink must not strand cleanup.
       sessionLog.error(`Failed to deliver ${event.type} for ${event.sessionId}:`, error)
     }
-  }
-
-  /** Interrupted mirror rows must not survive as live work after restart. */
-  private settleOfficeProgress(managed: ManagedSession): void {
-    for (const message of managed.messages) {
-      if (message.role !== 'tool' || !message.toolUseId?.startsWith('office-') || !['pending', 'executing'].includes(message.toolStatus ?? '')) continue
-      message.toolStatus = 'error'
-      message.isError = true
-      message.toolProgress = undefined
-      message.toolResult = 'Office 修改任务已结束或中断；此步骤未确认完成。'
-    }
-  }
-
-  /** Mirror only work events; the parent owns validation, publication and completion. */
-  private forwardOfficeProgress(event: SessionEvent): void {
-    const parentId = this.officeProgressParents.get(event.sessionId)
-    const parent = parentId && this.sessions.get(parentId)
-    const answerRunId = parentId && this.officeRevisionAnswerRuns.get(parentId)
-    if (!parent || !answerRunId || !this.officeRevisionRuns.has(parent.id)) return
-    if (event.type === 'permission_request') {
-      this.sendEvent({ ...event, sessionId: parent.id, request: { ...event.request, sessionId: parent.id } }, parent.workspace.id)
-      return
-    }
-    if (event.type === 'tool_progress') {
-      const toolUseId = `office-${event.sessionId}-${event.toolUseId}`
-      const message = parent.messages.find(item => item.toolUseId === toolUseId)
-      if (!message || message.toolStatus !== 'executing') return
-      if (message.toolProgress && (message.toolProgress.at > event.progress.at || (message.toolProgress.phase === 'processing_result' && event.progress.phase === 'running'))) return
-      message.toolProgress = { ...message.toolProgress, ...event.progress }
-      this.sendEvent({ ...event, sessionId: parent.id, toolUseId, progress: message.toolProgress }, parent.workspace.id)
-      return
-    }
-    if (event.type !== 'text_delta' && event.type !== 'text_complete' && event.type !== 'tool_start' && event.type !== 'tool_result') return
-    // Unclassified streaming text may become the child's final report. Only
-    // mirror confirmed commentary; the parent owns the single delivered answer.
-    if (event.type === 'text_delta' && event.phase !== 'intermediate') return
-    if (event.type === 'text_complete' && (event.answerCommitted || (!event.isIntermediate && event.phase !== 'intermediate'))) return
-    const prefix = `office-${event.sessionId}-`
-    const turnId = prefix + (event.turnId ?? 'work')
-    const common = { sessionId: parent.id, turnId, answerRunId, answerProtocol: 'explicit-v1' as const, answerRoutingVersion: 1 as const, toolPurpose: 'work' as const }
-    let forwarded: SessionEvent
-    if (event.type === 'text_delta') {
-      forwarded = { ...event, ...common, phase: 'intermediate', presentationProtocol: 'native' }
-    } else if (event.type === 'text_complete') {
-      const messageId = prefix + (event.messageId ?? generateMessageId())
-      const message: Message = { id: messageId, role: 'assistant', content: event.text, timestamp: event.timestamp ?? this.monotonic(),
-        ...common, isIntermediate: true, phase: 'intermediate', presentationProtocol: 'native' }
-      if (!parent.messages.some(item => item.id === messageId)) parent.messages.push(message)
-      forwarded = { ...event, ...common, messageId, phase: 'intermediate', presentationProtocol: 'native', isIntermediate: true,
-        answerCommitted: undefined, answerSalvaged: undefined, artifactVersions: undefined, parentToolUseId: event.parentToolUseId ? prefix + event.parentToolUseId : undefined }
-    } else {
-      const toolUseId = prefix + event.toolUseId
-      let message = parent.messages.find(item => item.toolUseId === toolUseId)
-      if (!message) {
-        message = { id: generateMessageId(), role: 'tool', content: '', timestamp: event.timestamp ?? this.monotonic(), toolUseId, toolName: event.toolName,
-          ...common }
-        parent.messages.push(message)
-      }
-      if (event.type === 'tool_start') Object.assign(message, { toolInput: event.toolInput, toolIntent: event.toolIntent,
-        toolDisplayName: event.toolDisplayName, toolDisplayMeta: event.toolDisplayMeta, toolStatus: message.toolStatus ?? 'executing' })
-      else Object.assign(message, { toolResult: event.result, toolProgress: undefined, toolStatus: event.isError ? 'error' : 'completed', isError: event.isError })
-      message.parentToolUseId = event.parentToolUseId ? prefix + event.parentToolUseId : undefined
-      forwarded = { ...event, ...common, toolUseId, parentToolUseId: message.parentToolUseId }
-    }
-    if (event.type !== 'text_delta') this.persistSession(parent)
-    this.sendEvent(forwarded, parent.workspace.id)
   }
 
   /**
