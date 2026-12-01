@@ -12,7 +12,7 @@ import { useTranslation } from "react-i18next"
 import * as Icons from "lucide-react"
 import { Tooltip, TooltipTrigger, TooltipContent } from "@craft-agent/ui"
 import { PanelLeftRounded } from "../icons/PanelLeftRounded"
-import { PopoverTrigger } from "@/components/ui/popover"
+import { DialogTrigger } from "@/components/ui/dialog"
 import { TopBarButton } from "../ui/TopBarButton"
 import { cn } from "@/lib/utils"
 import { isMac, isWebUI } from "@/lib/platform"
@@ -147,7 +147,7 @@ export function TopBar({
       >
         <div className="flex items-center gap-0.5">
         {!isCompact && (showNavigationTrigger ? (
-          <PopoverTrigger asChild>
+          <DialogTrigger asChild>
             <TopBarButton
               data-navigation-trigger=""
               title={t("shortcuts.category.navigation")}
@@ -156,7 +156,7 @@ export function TopBar({
             >
               <PanelLeftRounded className="h-[18px] w-[18px] text-foreground/70" />
             </TopBarButton>
-          </PopoverTrigger>
+          </DialogTrigger>
         ) : (
           <Tooltip>
             <TooltipTrigger asChild>

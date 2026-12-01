@@ -23,7 +23,8 @@
  */
 
 import { useTranslation } from 'react-i18next'
-import { PopoverContent } from '@/components/ui/popover'
+import * as Dialog from '@radix-ui/react-dialog'
+import './WorkspaceNavigationDrawer.css'
 import { useRef, useEffect } from 'react'
 import { useAtomValue } from 'jotai'
 import { motion, useReducedMotion } from 'motion/react'
@@ -51,7 +52,7 @@ const COMPACT_PANEL_TOP_GAP = 8
 interface PanelStackContainerProps {
   sidebarSlot: React.ReactNode
   sidebarWidth: number
-  floatingNavigation?: { sidebarWidth: number; navigatorWidth: number }
+  navigationDrawer?: { sidebarWidth: number; navigatorWidth: number }
   navigatorSlot: React.ReactNode
   navigatorWidth: number
   isSidebarAndNavigatorHidden: boolean
@@ -65,7 +66,7 @@ interface PanelStackContainerProps {
 
 export function PanelStackContainer({
   sidebarSlot,
-  floatingNavigation,
+  navigationDrawer,
   sidebarWidth,
   navigatorSlot,
   navigatorWidth,
@@ -188,7 +189,7 @@ export function PanelStackContainer({
 
   // === DESKTOP BRANCH ===
   // The named shell query enables touch controls only in the compact branch above.
-  return (
+  const desktopStack = (
     <div
       ref={scrollRef}
       data-mobile-menu-root="true"
@@ -231,7 +232,7 @@ export function PanelStackContainer({
           style={{ overflowX: 'clip', overflowY: 'visible' }}
         >
           <div className="h-full" style={{ width: sidebarWidth }}>
-            {!floatingNavigation && sidebarSlot}
+            {!navigationDrawer && sidebarSlot}
           </div>
         </motion.div>
 
@@ -257,7 +258,7 @@ export function PanelStackContainer({
           }}
         >
           <div className="h-full" style={{ width: navigatorWidth }}>
-            {!floatingNavigation && navigatorSlot}
+            {!navigationDrawer && navigatorSlot}
           </div>
         </motion.div>
 
@@ -287,22 +288,38 @@ export function PanelStackContainer({
           ))
         )}
       </motion.div>
-      {floatingNavigation && (
-        <PopoverContent
-          align="start"
-          sideOffset={8}
-          aria-label={t('shortcuts.category.navigation')}
-          data-floating-navigation=""
-          className="flex overflow-hidden rounded-xl bg-background p-0"
-          style={{
-            width: floatingNavigation.sidebarWidth + floatingNavigation.navigatorWidth,
-            height: 'min(640px, var(--radix-popover-content-available-height))',
-          }}
-        >
-          <div className="shrink-0 border-r border-border py-2">{sidebarSlot}</div>
-          <div className="min-w-0 flex-1">{navigatorSlot}</div>
-        </PopoverContent>
-      )}
     </div>
+  )
+
+  return (
+    <>
+      {desktopStack}
+      {navigationDrawer && (
+        <Dialog.Content
+          aria-describedby={undefined}
+          data-navigation-overlay=""
+          className="workspace-navigation-overlay absolute inset-x-0 top-0 z-30 overflow-hidden outline-none"
+          style={{ bottom: PANEL_EDGE_INSET }}
+        >
+          <Dialog.Title className="sr-only">{t('shortcuts.category.navigation')}</Dialog.Title>
+          <Dialog.Close
+            aria-hidden="true"
+            tabIndex={-1}
+            className="absolute inset-0 bg-gradient-to-r from-black/35 to-black/10"
+          />
+          <div
+            data-navigation-drawer=""
+            className="workspace-navigation-drawer relative grid h-full max-w-[calc(100%-2rem)] overflow-hidden rounded-r-[10px] border-r border-border bg-background shadow-strong"
+            style={{
+              width: navigationDrawer.sidebarWidth + navigationDrawer.navigatorWidth,
+              gridTemplateColumns: `minmax(0, ${navigationDrawer.sidebarWidth}fr) minmax(0, ${navigationDrawer.navigatorWidth}fr)`,
+            }}
+          >
+            <div className="min-w-0 border-r border-border bg-foreground/[0.03] py-2">{sidebarSlot}</div>
+            <div className="min-w-0">{navigatorSlot}</div>
+          </div>
+        </Dialog.Content>
+      )}
+    </>
   )
 }

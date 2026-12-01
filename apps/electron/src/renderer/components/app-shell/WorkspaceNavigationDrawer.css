@@ -1,0 +1,44 @@
+/* The overlay is clipped to the chat shell, below the title bar and beside the document. */
+.workspace-navigation-overlay {
+  --navigation-duration: 240ms;
+  animation: navigation-reveal var(--navigation-duration) ease-out both;
+}
+
+.workspace-navigation-drawer {
+  animation: navigation-slide-in var(--navigation-duration) cubic-bezier(.2, .8, .2, 1) both;
+}
+
+.workspace-navigation-overlay[data-state="closed"] {
+  --navigation-duration: 180ms;
+  animation-name: navigation-dismiss;
+}
+
+.workspace-navigation-overlay[data-state="closed"] .workspace-navigation-drawer {
+  animation: navigation-slide-out var(--navigation-duration) ease-in both;
+}
+
+@keyframes navigation-reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes navigation-dismiss {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes navigation-slide-in {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes navigation-slide-out {
+  from { transform: translateX(0); }
+  to { transform: translateX(-100%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-navigation-overlay[data-state] {
+    --navigation-duration: 0s;
+  }
+}

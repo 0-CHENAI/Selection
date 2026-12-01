@@ -29,7 +29,6 @@ import {
 } from "lucide-react"
 // SessionStatusIcons no longer used - icons come from dynamic sessionStatuses
 import { SourceAvatar } from "@/components/ui/source-avatar"
-import { Popover } from "@/components/ui/popover"
 import { TopBar } from "./TopBar"
 import { SquarePenRounded } from "../icons/SquarePenRounded"
 import { McpIcon } from "../icons/McpIcon"
@@ -1983,7 +1982,7 @@ function AppShellContent({
 
   return (
     <AppShellProvider value={appShellContextValue}>
-      <Popover open={hideSplitNavigation && navigationOpen} onOpenChange={setNavigationOpen}>
+      <Dialog modal={false} open={hideSplitNavigation && navigationOpen} onOpenChange={setNavigationOpen}>
         {/* === TOP BAR === */}
         <CreationJobsHost
           workspaceId={activeWorkspaceId}
@@ -2037,7 +2036,7 @@ function AppShellContent({
           sidebarSlot={
             <div
               ref={sidebarRef}
-              style={{ width: sidebarWidth }}
+              style={{ width: hideSplitNavigation ? '100%' : sidebarWidth }}
               className="h-full font-sans relative"
               data-focus-zone="sidebar"
               tabIndex={sidebarFocused ? 0 : -1}
@@ -2508,7 +2507,7 @@ function AppShellContent({
             )}
             </div>
           }
-          floatingNavigation={hideSplitNavigation ? { sidebarWidth, navigatorWidth: sessionListWidth } : undefined}
+          navigationDrawer={hideSplitNavigation ? { sidebarWidth, navigatorWidth: sessionListWidth } : undefined}
           navigatorWidth={displayedNavigatorWidth}
           isSidebarAndNavigatorHidden={effectiveSidebarAndNavigatorHidden}
           immersive={immersiveLayout}
@@ -2842,7 +2841,7 @@ function AppShellContent({
 
       <MessagingDialogHost workspaceId={remoteWorkspaceId ?? activeWorkspaceId} />
 
-      </Popover>
+      </Dialog>
     </AppShellProvider>
   )
 }
