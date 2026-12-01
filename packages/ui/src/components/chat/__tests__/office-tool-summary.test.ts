@@ -108,6 +108,10 @@ describe('stripLegacyPptG4Blocks', () => {
     expect(stripLegacyPptG4Blocks('已完成导出。<ppt_g4>{"verdict":"pass"')).toBe('已完成导出。')
   })
 
+  it('strips uppercase <PPT_G4> tags case-insensitively', () => {
+    expect(stripLegacyPptG4Blocks('正文内容\n<PPT_G4>{"verdict":"pass"}</PPT_G4>\n结束')).toBe('正文内容\n结束')
+  })
+
   it('returns ordinary markdown untouched', () => {
     const text = '# Report\n\nSee [deck.pptx](/work/deck.pptx).'
     expect(stripLegacyPptG4Blocks(text)).toBe(text)

@@ -501,7 +501,12 @@ function Test-WordFiles {
                 if (-not $WordSkipPdfExport) {
                     $pdfOut = Join-Path $ExportRoot ("docx-" + $idx + ".pdf")
                     Invoke-WithOfficeWatchdog -ProcessName "WINWORD" -BeforeIds $beforePids -TimeoutSeconds $ComTimeoutSeconds -Action {
-                        $doc.ExportAsFixedFormat($pdfOut, 17, $false) # wdExportFormatPDF = 17, OpenAfterExport = $false
+                        # Use SaveAs2(wdFormatPDF=17) with boxed [ref] objects: under Office 16 COM
+                        # in Windows PowerShell 5.1, 3-arg ExportAsFixedFormat can hang waiting on
+                        # hidden printer/export state, whereas SaveAs2 exports PDF reliably headless.
+                        $pdfPathObj = [object][string]$pdfOut
+                        $pdfFmtObj = [object]17 # wdFormatPDF = 17
+                        $doc.SaveAs2([ref]$pdfPathObj, [ref]$pdfFmtObj)
                     } | Out-Null
 
                     if (-not (Test-Path -LiteralPath $pdfOut)) {
@@ -795,7 +800,7 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($reportDir) -and -not (Test-Path -LiteralPath $reportDir)) {
             New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
         }
-        Set-Content -LiteralPath $ReportPath -Value $jsonText -Encoding UTF8
+        [System.IO.File]::WriteAllText($ReportPath, $jsonText, (New-Object System.Text.UTF8Encoding($false)))
     }
 
     if ($JsonOnly) {

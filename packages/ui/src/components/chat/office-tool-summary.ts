@@ -229,7 +229,7 @@ export function sanitizeOfficeToolOutput(
  * historical assistant messages so old PPT conversations render cleanly.
  */
 export function stripLegacyPptG4Blocks(text: string): string {
-  if (!text || !text.includes('<ppt_g4>')) return text
+  if (!text || !text.toLowerCase().includes('<ppt_g4>')) return text
   return text
     .replace(LEGACY_PPT_G4_COMPLETE, '\n')
     .replace(LEGACY_PPT_G4_UNCLOSED, '')
