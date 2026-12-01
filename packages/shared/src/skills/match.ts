@@ -2,12 +2,10 @@
  * Soft skill matching for the current turn.
  *
  * Globs / attachments suggest a skill and can pre-enable requiredSources.
- * They do not force a SKILL.md Read. Office files still hard-load officecli
- * elsewhere and must not emit a duplicate suggestion for that slug.
+ * They do not force a SKILL.md Read.
  */
 
 import { basename } from 'node:path';
-import { shouldLoadBundledOfficecliRouter } from '../utils/officecli.ts';
 import { defangAvailableSkillsTag, isExcludedFromSkillCatalog, toSkillCatalogEntries, type SkillCatalogEntry } from './catalog.ts';
 import type { LoadedSkill } from './types.ts';
 
@@ -219,9 +217,7 @@ export function formatSkillSuggestions(
 }
 
 /**
- * Mentions, Office-file hard-load, and glob/attachment hits.
- * Soft-suggest exclusion of officecli lives in the chat path, not here —
- * hard-load still pre-enables that skill's requiredSources.
+ * Mentions and glob/attachment hits for source pre-enabling.
  */
 export function collectSkillSlugsForSourcePreEnable(options: {
   message: string;
@@ -230,9 +226,6 @@ export function collectSkillSlugsForSourcePreEnable(options: {
   skills: LoadedSkill[];
 }): string[] {
   const slugs = new Set(options.mentionedSlugs ?? []);
-  if (shouldLoadBundledOfficecliRouter(options.message, options.attachments)) {
-    slugs.add('officecli');
-  }
   for (const match of matchSkillsByGlobs(options.skills, {
     message: options.message,
     attachments: options.attachments,

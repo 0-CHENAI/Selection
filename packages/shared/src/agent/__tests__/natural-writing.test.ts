@@ -43,20 +43,20 @@ describe('natural writing skill integration', () => {
     } finally { agent.destroy(); }
   });
 
-  it('retains explicit skill selection and cooperates with the Office router', async () => {
+  it('retains explicit skill selection and cooperates with the bundled office skill', async () => {
     const agent = new WritingAgent(createMockBackendConfig());
     try {
-      const turn = agent.chat('[skill:natural-writing] 帮我润色报告.docx');
+      const turn = agent.chat('[skill:natural-writing] [skill:office] 帮我润色报告.docx');
       await turn.next();
       expect(agent.chatCalls[0]!.message).toContain('(slug: natural-writing)');
-      expect(agent.chatCalls[0]!.message).toContain('(skill: officecli)');
+      expect(agent.chatCalls[0]!.message).toContain('(skill: office)');
       expect(agent.chatCalls[0]!.message).not.toContain('## 编辑约束与优先级');
       const stableContext = agent.getPromptBuilder().buildStableContextParts().join('\n');
       expect(stableContext).toContain('The user explicitly selected natural-writing');
       expect(stableContext).toContain('## 编辑约束与优先级');
       expect(stableContext).toContain('### 31. 套话收尾');
       expect(agent.canWrite()).toBe(false);
-      agent.markSkillRead(resolveBundledSkillMdPath('officecli')!);
+      agent.markSkillRead(resolveBundledSkillMdPath('office')!);
       expect(agent.canWrite()).toBe(true);
       agent.resetPrerequisiteState();
       expect(agent.getPromptBuilder().buildStableContextParts().join('\n')).toContain('## 编辑约束与优先级');
@@ -120,14 +120,14 @@ describe('natural writing skill integration', () => {
     try {
       const turn = agent.chat('[skill:natural-writing] 修改文章正文');
       await turn.next();
-      expect(agent.chatCalls[0]!.message).toContain(`${skillDir}/SKILL.md (skill: natural-writing)`);
+      expect(agent.chatCalls[0]!.message).toContain(`${join(skillDir, 'SKILL.md')} (skill: natural-writing)`);
       expect(agent.getPromptBuilder().buildStableContextParts().join('\n')).not.toContain('CUSTOM_WRITING_RULES');
       expect(agent.canWrite()).toBe(false);
       await turn.next();
       const recovery = agent.chat('请继续', undefined,
         { continueUserTask: true, userTaskMessage: '[skill:natural-writing] 修改文章正文' });
       await recovery.next();
-      expect(agent.chatCalls[1]!.message).toContain(`${skillDir}/SKILL.md (skill: natural-writing)`);
+      expect(agent.chatCalls[1]!.message).toContain(`${join(skillDir, 'SKILL.md')} (skill: natural-writing)`);
       expect(agent.getPromptBuilder().buildStableContextParts().join('\n')).not.toContain('CUSTOM_WRITING_RULES');
       await recovery.next();
     } finally {

@@ -2,29 +2,15 @@
  * Skill capability catalog for the agent prompt.
  *
  * Hermes-style handbook: slug + title + full description + SKILL.md path stay
- * in context every turn. The model Reads a skill on demand; format/OfficeCLI
- * guides stay off this list and load only through the officecli router.
+ * in context every turn. The model Reads a skill on demand.
  */
 
 import { join, resolve } from 'node:path';
-import { BUNDLED_OFFICECLI_SKILL_SLUGS } from '../utils/officecli.ts';
 import { expandPath } from '../utils/paths.ts';
-import { resolveBundledSkillMdPath } from './storage.ts';
 import type { LoadedSkill } from './types.ts';
 
 export const SKILL_CATALOG_MAX_DESCRIPTION_LENGTH = 1024;
 export const AVAILABLE_SKILLS_TAG = 'available_skills';
-
-/** Catalog trigger for the bundled OfficeCLI router. */
-export const OFFICECLI_CATALOG_TRIGGER =
-  'Read this skill first for any Word, Excel, or PowerPoint create, inspect, or edit, then run `officecli load_skill`.';
-
-const EXCLUDED_CATALOG_SLUGS = new Set<string>([
-  ...BUNDLED_OFFICECLI_SKILL_SLUGS,
-  'docx',
-  'xlsx',
-  'pptx',
-]);
 
 export interface SkillCatalogEntry {
   slug: string;
@@ -35,9 +21,8 @@ export interface SkillCatalogEntry {
   globs?: string[];
 }
 
-export function isExcludedFromSkillCatalog(slug: string): boolean {
-  if (slug === 'officecli') return false;
-  return EXCLUDED_CATALOG_SLUGS.has(slug) || slug.startsWith('officecli-');
+export function isExcludedFromSkillCatalog(_slug: string): boolean {
+  return false;
 }
 
 export function catalogPathKey(filePath: string): string {
@@ -67,11 +52,6 @@ function normalizeCatalogText(text: unknown): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-function ensureOfficecliTrigger(description: string): string {
-  if (/officecli load_skill/i.test(description)) return description;
-  return `${description} ${OFFICECLI_CATALOG_TRIGGER}`.trim();
-}
-
 function toEntry(skill: LoadedSkill, skillMdPath: string, description: string): SkillCatalogEntry {
   return {
     slug: skill.slug,
@@ -84,33 +64,11 @@ function toEntry(skill: LoadedSkill, skillMdPath: string, description: string): 
 }
 
 export function toSkillCatalogEntries(skills: LoadedSkill[]): SkillCatalogEntry[] {
-  const bundledOfficecliPath = resolveBundledSkillMdPath('officecli');
   const entries: SkillCatalogEntry[] = [];
-  let sawOfficecli = false;
 
   for (const skill of skills) {
     if (isExcludedFromSkillCatalog(skill.slug)) continue;
-
-    if (skill.slug === 'officecli') {
-      sawOfficecli = true;
-      entries.push(toEntry(
-        skill,
-        bundledOfficecliPath ?? join(skill.path, 'SKILL.md'),
-        ensureOfficecliTrigger(skill.metadata.description ?? ''),
-      ));
-      continue;
-    }
-
     entries.push(toEntry(skill, join(skill.path, 'SKILL.md'), skill.metadata.description ?? ''));
-  }
-
-  if (!sawOfficecli && bundledOfficecliPath) {
-    entries.push({
-      slug: 'officecli',
-      title: 'officecli',
-      description: OFFICECLI_CATALOG_TRIGGER,
-      skillMdPath: bundledOfficecliPath,
-    });
   }
 
   return entries.sort((a, b) => a.slug.localeCompare(b.slug));
