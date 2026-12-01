@@ -182,12 +182,12 @@ export function PanelStackContainer({
   }
 
   // === DESKTOP BRANCH ===
-  // Same flex-row layout as before; behavior is unchanged.
+  // The named shell query enables touch controls only in the compact branch above.
   return (
     <div
       ref={scrollRef}
       data-mobile-menu-root="true"
-      className="flex-1 min-w-0 flex relative z-panel panel-scroll @container/shell"
+      className="flex-1 min-w-0 flex relative z-panel panel-scroll @container"
       style={{
         overflowX: 'auto',
         overflowY: 'hidden',

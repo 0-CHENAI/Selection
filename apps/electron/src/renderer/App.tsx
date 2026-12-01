@@ -328,6 +328,7 @@ export default function App() {
   }, [])
 
   // App state: loading -> check auth -> onboarding or ready
+  const workspaceFrameRef = useRef<HTMLDivElement>(null)
   const [appState, setAppState] = useState<AppState>('loading')
   const [setupNeeds, setSetupNeeds] = useState<SetupNeeds | null>(null)
 
@@ -2279,7 +2280,7 @@ export default function App() {
                 onRetry={handleReconnectTransport}
               />
             )}
-            <div className="relative min-w-0 flex-1 min-h-0 flex">
+            <div ref={workspaceFrameRef} className="relative min-w-0 flex-1 min-h-0 flex">
               <div className="min-w-0 flex-1">
               {sessionLoadError ? (
                 <SessionLoadErrorScreen
@@ -2289,6 +2290,7 @@ export default function App() {
               ) : (
                 <AppShell
                   contextValue={appShellContextValue}
+                  workspaceFrameRef={workspaceFrameRef}
                   hasTrailingPanel={Boolean(documentPreview)}
                   defaultLayout={[20, 32, 48]}
                   menuNewChatTrigger={menuNewChatTrigger}

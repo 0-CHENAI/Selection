@@ -83,7 +83,7 @@ import { type SessionStatusId, type SessionStatus, statusConfigsToSessionStatuse
 import { useStatuses } from "@/hooks/useStatuses"
 import { useLabels } from "@/hooks/useLabels"
 import { useViews } from "@/hooks/useViews"
-import { useContainerBreakpoint } from "@/hooks/useContainerBreakpoint"
+import { useWorkspaceBreakpoints } from "./useWorkspaceBreakpoints"
 import { findLabelById, sortLabelsForDisplay } from "@craft-agent/shared/labels"
 import { resolveEntityColor } from "@craft-agent/shared/colors"
 import * as storage from "@/lib/local-storage"
@@ -182,6 +182,7 @@ interface AppShellProps {
   menuNewChatTrigger?: number
   /** Focused mode - hides sidebars, shows only the chat content */
   isFocusedMode?: boolean
+  workspaceFrameRef: React.RefObject<HTMLDivElement | null>
   hasTrailingPanel?: boolean
 }
 
@@ -212,6 +213,7 @@ function AppShellContent({
   defaultCollapsed = false,
   menuNewChatTrigger,
   isFocusedMode = false,
+  workspaceFrameRef,
   hasTrailingPanel = false,
 }: AppShellProps) {
   // Destructure commonly used values from context
@@ -277,14 +279,11 @@ function AppShellContent({
     launchHidden: isSidebarAndNavigatorHidden,
   })
 
-  // Auto-compact mode: shell width below mobile threshold hides sidebar/navigator
-  // and switches to single-panel mode. Works in both webui (narrow viewport) and
-  // desktop (narrow window or small screen).
   const shellRef = useRef<HTMLDivElement>(null)
-  const MOBILE_THRESHOLD = 768
-  const isAutoCompact = useContainerBreakpoint(shellRef, MOBILE_THRESHOLD)
-
-  const effectiveSidebarAndNavigatorHidden = isSidebarAndNavigatorHidden || isAutoCompact
+  const { isAutoCompact, hideSplitSidebar, hideSplitNavigator } = useWorkspaceBreakpoints(
+    workspaceFrameRef, shellRef, hasTrailingPanel, sidebarWidth, sessionListWidth,
+  )
+  const effectiveSidebarAndNavigatorHidden = isSidebarAndNavigatorHidden || isAutoCompact || hideSplitNavigator
 
   const [isResizing, setIsResizing] = React.useState<'sidebar' | 'session-list' | null>(null)
   const [sidebarHandleY, setSidebarHandleY] = React.useState<number | null>(null)
@@ -318,7 +317,7 @@ function AppShellContent({
     },
     immersiveLayout || isSidebarAndNavigatorHidden,
   )
-  const displayedSidebarWidth = isAutoCompact ? 0 : collapsedWidths.sidebar
+  const displayedSidebarWidth = isAutoCompact || hideSplitSidebar ? 0 : collapsedWidths.sidebar
   const store = useStore()
   const panelStack = useAtomValue(panelStackAtom)
   const panelCount = useAtomValue(panelCountAtom)
@@ -361,7 +360,7 @@ function AppShellContent({
   }, [navState])
 
   const sessionFilter = sessionsContext?.filter ?? null
-  const displayedNavigatorWidth = isAutoCompact ? sessionListWidth : collapsedWidths.navigator
+  const displayedNavigatorWidth = isAutoCompact ? sessionListWidth : hideSplitNavigator ? 0 : collapsedWidths.navigator
   // Redirect any legacy persisted/deep-linked `ppt` or `office/*` routes into the unified session list.
   useEffect(() => {
     if (!isSessionsNavigation(navState)) return
@@ -996,7 +995,7 @@ function AppShellContent({
           setSidebarHandleY(e.clientY - rect.top)
         }
       } else if (isResizing === 'session-list') {
-        const offset = isSidebarVisible ? sidebarWidth : 0
+        const offset = displayedSidebarWidth
         const newWidth = Math.min(Math.max(e.clientX - offset, 240), 480)
         setSessionListWidth(newWidth)
         if (sessionListHandleRef.current) {
@@ -1028,7 +1027,7 @@ function AppShellContent({
     isResizing,
     sidebarWidth,
     sessionListWidth,
-    isSidebarVisible,
+    displayedSidebarWidth,
   ])
 
   // Spring transition config - shared between sidebar and header
@@ -2505,7 +2504,7 @@ function AppShellContent({
         />
 
         {/* Sidebar Resize Handle (absolute, hidden in focused mode) */}
-        {!chromeHidden && (
+        {!chromeHidden && displayedSidebarWidth > 0 && (
         <div
           ref={resizeHandleRef}
           onMouseDown={(e) => { e.preventDefault(); setIsResizing('sidebar') }}
@@ -2521,9 +2520,7 @@ function AppShellContent({
             width: PANEL_SASH_HIT_WIDTH,
             top: PANEL_STACK_VERTICAL_OVERFLOW,
             bottom: PANEL_STACK_VERTICAL_OVERFLOW,
-            left: isSidebarVisible
-              ? sidebarWidth + (PANEL_GAP / 2) - PANEL_SASH_HALF_HIT_WIDTH
-              : -PANEL_GAP,
+            left: displayedSidebarWidth + PANEL_GAP / 2 - PANEL_SASH_HALF_HIT_WIDTH,
             transition: isResizing === 'sidebar' ? undefined : 'left 0.15s ease-out',
           }}
         >
@@ -2555,7 +2552,7 @@ function AppShellContent({
             top: PANEL_STACK_VERTICAL_OVERFLOW,
             bottom: PANEL_STACK_VERTICAL_OVERFLOW,
             left:
-              (isSidebarVisible ? sidebarWidth + PANEL_GAP : PANEL_EDGE_INSET) +
+              (displayedSidebarWidth > 0 ? displayedSidebarWidth + PANEL_GAP : PANEL_EDGE_INSET) +
               sessionListWidth +
               (PANEL_GAP / 2) -
               PANEL_SASH_HALF_HIT_WIDTH,
