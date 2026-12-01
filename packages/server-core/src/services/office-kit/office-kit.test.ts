@@ -2,6 +2,7 @@ import { describe, it, expect, afterAll } from 'bun:test'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PDFDocument } from 'pdf-lib'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import {
   createOfficeKitService,
@@ -233,13 +234,12 @@ function createSampleXlsxBytes(): Uint8Array {
   })
 }
 
-function createMinimalPdfBytes(): Uint8Array {
-  return strToU8(
-    '%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n' +
-      '2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n' +
-      '3 0 obj << /Type /Page /Parent 2 0 R >> endobj\n' +
-      '4 0 obj << /Type /Page /Parent 2 0 R >> endobj\n%%EOF\n',
-  )
+async function createTwoPagePdf(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  doc.addPage()
+  doc.addPage()
+  // Both page dictionaries are compressed. A PDF comment mentioning /Page is not a page.
+  return Buffer.concat([await doc.save({ useObjectStreams: true }), strToU8('\n% /Type /Page\n')])
 }
 
 const workRoot = mkdtempSync(join(tmpdir(), 'office-kit-suite-'))
@@ -298,9 +298,9 @@ describe('OfficeKitService unit behavior (queue, abort, passthrough, singleton)'
     expect(getOfficeKitService()).toBeNull()
   })
 
-  it('passes .pdf through without LibreOffice conversion and supports knownSha256 unchanged fast-path', async () => {
+  it('passes PDFs through, resolves last against compressed pages, and rejects unreadable page trees', async () => {
     const pdfPath = join(workRoot, 'passthrough.pdf')
-    writeFileSync(pdfPath, createMinimalPdfBytes())
+    writeFileSync(pdfPath, await createTwoPagePdf())
 
     let adapterCalled = false
     const mockAdapter: LibreOfficeAdapter = {
@@ -312,8 +312,9 @@ describe('OfficeKitService unit behavior (queue, abort, passthrough, singleton)'
         adapterCalled = true
         throw new Error('Should not be called for PDF passthrough')
       },
-      async renderImages() {
-        throw new Error('unused')
+      async renderImages(request) {
+        expect(request.pages).toEqual([2])
+        return { backend: 'native', rasterEngine: 'pdfium', dpi: 96, pageCount: 2, images: [], missingFonts: [] }
       },
       async convert() {
         throw new Error('unused')
@@ -335,6 +336,10 @@ describe('OfficeKitService unit behavior (queue, abort, passthrough, singleton)'
     expect(second.unchanged).toBe(true)
     expect(second.cached).toBe(true)
     expect(second.pdf.byteLength).toBe(0)
+    await svc.renderImages({ path: pdfPath, pages: 'last' })
+    await svc.renderImages({ path: pdfPath, pages: '2-last' })
+    writeFileSync(pdfPath, '%PDF-1.7\nnot a page tree')
+    await expect(svc.renderPdf({ path: pdfPath })).rejects.toMatchObject({ code: 'invalid-document' })
     await svc.dispose()
   })
 
@@ -360,7 +365,7 @@ describe('OfficeKitService unit behavior (queue, abort, passthrough, singleton)'
         maxObserved = Math.max(maxObserved, active)
         await new Promise<void>(resolveWait => resolvers.push(resolveWait))
         active -= 1
-        writeFileSync(req.outputPath, createMinimalPdfBytes())
+        writeFileSync(req.outputPath, await createTwoPagePdf())
         return { backend: 'native', missingFonts: [], pageCount: 2 }
       },
       async renderImages() {
@@ -509,7 +514,13 @@ describe('OfficeKitService real E2E via NodeBridgeLibreOfficeAdapter (bun test)'
     expect(recalc.sheetNames).toEqual(['Data', 'Summary'])
     expect(recalc.formulaCount).toBe(3)
     expect(recalc.uncachedFormulaCount).toBe(0)
-    expect(recalc.formulaErrors.some(e => e.sheet === 'Summary' && e.cell === 'B1' && e.error === '#DIV/0!')).toBe(true)
+    expect(recalc.formulaErrors?.some(e => e.sheet === 'Summary' && e.cell === 'B1' && e.error === '#DIV/0!')).toBe(true)
+
+    const ods = await sharedRealService!.recalculate({ path: xlsxPath, outputPath: join(workRoot, 'formulas.ods') })
+    expect(ods.sheetNames).toBeNull()
+    expect(ods.formulaCount).toBeNull()
+    expect(ods.uncachedFormulaCount).toBeNull()
+    expect(ods.formulaErrors).toBeNull()
 
     // Verify exact evaluated cached values written into OOXML by LibreOffice Calc
     const recalcParts = unzipSync(readFileSync(xlsxPath))

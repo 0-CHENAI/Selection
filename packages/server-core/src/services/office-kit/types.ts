@@ -191,10 +191,10 @@ export interface OfficeRecalculateInput {
 export interface OfficeRecalculateResult {
   path: string
   backend: OfficeKitBackend
-  sheetNames: string[]
-  formulaCount: number
-  uncachedFormulaCount: number
-  formulaErrors: OfficeFormulaError[]
+  sheetNames: string[] | null
+  formulaCount: number | null
+  uncachedFormulaCount: number | null
+  formulaErrors: OfficeFormulaError[] | null
   missingFonts: string[]
   structuralIssues: OoxmlHealthIssue[]
 }

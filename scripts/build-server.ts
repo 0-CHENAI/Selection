@@ -15,7 +15,7 @@
  *   --arch           Target architecture: x64, arm64 (default: current)
  *   --output         Output directory (default: dist/server)
  *   --compress       Create .tar.gz archive after assembly
- *   --skip-download  Skip Bun/uv downloads (use existing if present)
+ *   --skip-download  Reuse existing runtime downloads
  *   --help           Show help
  */
 
@@ -58,6 +58,7 @@ import {
   copyPiAgentServer,
   getPlatformKey,
 } from './build/common';
+import { installServerOfficeNode } from './build/server-office-node';
 import { downloadHostRuntimesIfSupported, hasHostRuntimeArtifacts } from './build/host-runtimes';
 
 // ---------------------------------------------------------------------------
@@ -95,7 +96,7 @@ Options:
                          (default: ${process.arch === 'arm64' ? 'arm64' : 'x64'})
   --output=<path>        Output directory (default: dist/server)
   --compress             Create .tar.gz after assembly
-  --skip-download        Reuse existing Bun/uv binaries
+  --skip-download        Reuse existing runtime downloads
   --help                 Show this help message
 
 Examples:
@@ -627,6 +628,7 @@ export CRAFT_BUNDLED_ASSETS_ROOT="$ROOT"
 export CRAFT_IS_PACKAGED=true
 export CRAFT_APP_ROOT="$ROOT"
 export CRAFT_RESOURCES_PATH="$ROOT/resources"
+export CRAFT_OFFICE_NODE_BIN="\${CRAFT_OFFICE_NODE_BIN:-$ROOT/vendor/node/bin/node}"
 
 # CLI tools (doc tools use bundled Python + scripts)
 export CRAFT_UV="$ROOT/resources/bin/uv"
@@ -893,9 +895,10 @@ async function main(): Promise<void> {
   }
   mkdirSync(outputDir, { recursive: true });
 
-  // Step 2: Download Bun runtime
-  console.log(`\n[2/8] Downloading Bun ${BUN_VERSION}...`);
+  // Step 2: Provision the server and Office bridge runtimes
+  console.log(`\n[2/8] Provisioning Bun ${BUN_VERSION} and Node.js...`);
   await downloadBunForServer(config);
+  await installServerOfficeNode(config);
 
   // Step 3: Download uv and host runtimes
   console.log(`\n[3/8] Downloading uv ${UV_VERSION}...`);

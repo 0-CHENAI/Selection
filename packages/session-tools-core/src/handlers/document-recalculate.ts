@@ -22,7 +22,7 @@ export const DOCUMENT_RECALCULATE_DESCRIPTION = [
   'Recalculate all formulas across every sheet of an .xlsx, .xls, or .ods workbook using LibreOffice Calc and refresh cached formula values.',
   'Always recalculates the entire workbook (the sheet parameter is not accepted).',
   'Omit outputPath to recalculate in place atomically, or specify an .xlsx/.ods outputPath.',
-  'Returns sheetNames, formulaCount, uncachedFormulaCount, formulaErrors, missingFonts, and any structural diagnostics.',
+  'XLSX outputs include worksheet and formula diagnostics. Unavailable measurements are null for ODS or unreadable workbook metadata.',
 ].join(' ');
 
 const SUPPORTED_INPUT_EXTS = new Set(['.xlsx', '.xls', '.ods']);
@@ -39,11 +39,17 @@ function stripUiMetadata(rawArgs: unknown): unknown {
 export function formatDocumentRecalculateResult(result: DocumentRecalculateResult): ToolResult {
   const lines: string[] = [
     `Recalculated ${result.path} with libreoffice-kit (${result.backend}).`,
-    `Sheets (${result.sheetNames.length}): ${result.sheetNames.join(', ') || '(none)'}.`,
-    `Formulas: ${result.formulaCount} total, ${result.uncachedFormulaCount} uncached, ${result.formulaErrors.length} error(s).`,
   ];
+  if (result.sheetNames !== null && result.formulaErrors !== null) {
+    lines.push(
+      `Sheets (${result.sheetNames.length}): ${result.sheetNames.join(', ') || '(none)'}.`,
+      `Formulas: ${result.formulaCount} total, ${result.uncachedFormulaCount} uncached, ${result.formulaErrors.length} error(s).`,
+    );
+  } else {
+    lines.push('Worksheet and formula diagnostics are unavailable for this output.');
+  }
 
-  if (result.formulaErrors.length > 0) {
+  if (result.formulaErrors?.length) {
     lines.push('Formula errors:');
     for (const err of result.formulaErrors) {
       lines.push(

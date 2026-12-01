@@ -53,6 +53,22 @@ describe('document_recalculate handler', () => {
     expect(result.structuredContent).toEqual(sampleRecalcResult as unknown as Record<string, unknown>);
   });
 
+  it('reports unavailable ODS measurements in text and structured output', async () => {
+    const ods = {
+      ...sampleRecalcResult,
+      path: '/work/model.ods',
+      sheetNames: null,
+      formulaCount: null,
+      uncachedFormulaCount: null,
+      formulaErrors: null,
+      structuralIssues: [],
+    };
+    const result = await handleDocumentRecalculate(makeCtx({ documentRecalculate: async () => ods }), { path: ods.path });
+    expect(result.content[0].text).toContain('diagnostics are unavailable');
+    expect(result.content[0].text).not.toContain('0 error(s)');
+    expect(result.structuredContent).toEqual(ods);
+  });
+
   it('rejects the sheet parameter explicitly', async () => {
     let called = false;
     const result = await handleDocumentRecalculate(

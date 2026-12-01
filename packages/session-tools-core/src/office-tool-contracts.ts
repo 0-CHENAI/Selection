@@ -272,10 +272,10 @@ export interface DocumentRecalculateFormulaError {
 export interface DocumentRecalculateResult {
   path: string;
   backend: 'native' | 'wasm';
-  sheetNames: string[];
-  formulaCount: number;
-  uncachedFormulaCount: number;
-  formulaErrors: DocumentRecalculateFormulaError[];
+  sheetNames: string[] | null;
+  formulaCount: number | null;
+  uncachedFormulaCount: number | null;
+  formulaErrors: DocumentRecalculateFormulaError[] | null;
   missingFonts: string[];
   structuralIssues?: OfficeStructuralIssue[];
 }

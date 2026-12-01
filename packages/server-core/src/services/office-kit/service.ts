@@ -130,59 +130,15 @@ function hasZipSignature(bytes: Uint8Array): boolean {
   )
 }
 
-/**
- * Fast, dependency-free PDF page count estimation for passthrough PDFs.
- * Returns `null` when the PDF stores its page tree inside compressed object
- * streams (`/ObjStm`) so callers can fall back to an exact pdf.js parse.
- */
-function estimatePdfPagesFast(bytes: Uint8Array): number | null {
-  const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('latin1')
-
-  // Check root /Pages dictionary /Count values (max /Count in a /Type /Pages object is the document root)
-  let maxPagesCount = 0
-  const pagesTreeRe = /\/Type\s*\/Pages\b[\s\S]{0,600}?\/Count\s+(\d+)/g
-  let match: RegExpExecArray | null
-  while ((match = pagesTreeRe.exec(text)) !== null) {
-    const n = Number.parseInt(match[1] ?? '0', 10)
-    if (Number.isFinite(n) && n > maxPagesCount) {
-      maxPagesCount = n
-    }
-  }
-  if (maxPagesCount > 0) return maxPagesCount
-
-  const pagesTreeRevRe = /\/Count\s+(\d+)[\s\S]{0,600}?\/Type\s*\/Pages\b/g
-  while ((match = pagesTreeRevRe.exec(text)) !== null) {
-    const n = Number.parseInt(match[1] ?? '0', 10)
-    if (Number.isFinite(n) && n > maxPagesCount) {
-      maxPagesCount = n
-    }
-  }
-  if (maxPagesCount > 0) return maxPagesCount
-
-  // Fallback: count leaf /Type /Page objects (excluding /Pages)
-  const leafMatches = text.match(/\/Type\s*\/Page\b(?!s)/g)
-  if (leafMatches && leafMatches.length > 0) return leafMatches.length
-
-  return null
-}
-
 async function countPdfPagesAccurate(bytes: Uint8Array): Promise<number> {
-  const fast = estimatePdfPagesFast(bytes)
-  if (fast !== null) return fast
-
   try {
-    const runtime = globalThis as typeof globalThis & { pdfjsWorker?: unknown }
-    runtime.pdfjsWorker ??= await import('pdfjs-dist/legacy/build/pdf.worker.mjs')
-    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
-    const task = getDocument({ data: bytes.slice(), useWorkerFetch: false, isEvalSupported: false })
-    try {
-      const doc = await task.promise
-      return Math.max(1, doc.numPages)
-    } finally {
-      await task.destroy()
-    }
-  } catch {
-    return 1
+    const { PDFDocument } = await import('pdf-lib')
+    const doc = await PDFDocument.load(bytes, { updateMetadata: false })
+    const count = doc.getPageCount()
+    if (count < 1) throw new Error('PDF contains no pages.')
+    return count
+  } catch (cause) {
+    throw new OfficeKitError('invalid-document', 'Could not read the PDF page tree.', { cause })
   }
 }
 
@@ -1262,32 +1218,17 @@ class DefaultOfficeKitService implements OfficeKitService {
         // Atomic replace (for in-place or explicit outputPath)
         await atomicWriteFile(finalOutputPath, outBytes, true)
 
-        let sheetNames: string[] = []
-        let formulaCount = 0
-        let uncachedFormulaCount = 0
-        let formulaErrors: OfficeRecalculateResult['formulaErrors'] = []
-        let structuralIssues: OoxmlHealthIssue[] = []
-
-        if (outputExt === 'xlsx') {
-          const health = validateOoxmlHealth(outBytes, 'xlsx')
-          structuralIssues = health.issues
-          if (health.xlsx) {
-            sheetNames = health.xlsx.sheetNames
-            formulaCount = health.xlsx.formulaCount
-            uncachedFormulaCount = health.xlsx.uncachedFormulaCount
-            formulaErrors = health.xlsx.formulaErrors
-          }
-        }
-
+        const health = outputExt === 'xlsx' ? validateOoxmlHealth(outBytes, 'xlsx') : undefined
+        const metrics = health?.xlsx
         return {
           path: finalOutputPath,
           backend: res.backend as OfficeKitBackend,
-          sheetNames,
-          formulaCount,
-          uncachedFormulaCount,
-          formulaErrors,
+          sheetNames: metrics?.sheetNames ?? null,
+          formulaCount: metrics?.formulaCount ?? null,
+          uncachedFormulaCount: metrics?.uncachedFormulaCount ?? null,
+          formulaErrors: metrics?.formulaErrors ?? null,
           missingFonts: res.missingFonts,
-          structuralIssues,
+          structuralIssues: health?.issues ?? [],
         }
       })
     })
