@@ -557,7 +557,7 @@ export function PDFPreviewOverlay({
             {Array.from({ length: numPages }, (_, i) => (
               <div
                 key={i + 1}
-                className="overflow-hidden rounded-[3px] bg-white shadow-[0_1px_4px_rgba(0,0,0,0.12),0_4px_16px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.5)]"
+                className="overflow-hidden rounded-[3px] bg-white shadow-middle"
               >
                 <Page
                   pageNumber={i + 1}

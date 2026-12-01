@@ -5,8 +5,9 @@
  * must compare as the same model, or vision flags never apply at send time.
  */
 
-export const NO_OCR_IMAGE_FALLBACK_NOTE =
-  'Do not OCR or run a Swift/Vision/tesseract script in place of image input.'
+// The policy module reads scripts with node:fs. Importing it here pulls that
+// into the Vite renderer and fails on existsSync / __vite-browser-external.
+import { PPT_VISUAL_QA_NO_OCR_NOTE } from '../agent/ppt-visual-qa-note.ts'
 
 const PROVIDER_PREFIXES = ['pi/', 'custom-endpoint/']
 
@@ -280,7 +281,7 @@ export function planPromptImagesForModel<T extends PromptImageBlock>(input: {
 export function buildSkippedImagesNote(imageCount: number): string {
   const count = Math.max(0, Math.floor(imageCount))
   const noun = count === 1 ? 'image' : 'images'
-  return `[Image input unavailable: the user attached ${count} ${noun} that this model cannot view. Answer from the text only. ${NO_OCR_IMAGE_FALLBACK_NOTE}]`
+  return `[Image input unavailable: the user attached ${count} ${noun} that this model cannot view. Answer from the text only. ${PPT_VISUAL_QA_NO_OCR_NOTE}]`
 }
 
 /**

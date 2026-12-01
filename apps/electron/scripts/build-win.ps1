@@ -1,4 +1,4 @@
-﻿# Build script for Windows NSIS installer
+# Build script for Windows NSIS installer
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/build-win.ps1
 
 $ErrorActionPreference = "Stop"
@@ -194,12 +194,7 @@ $MainArgs = @(
     "--platform=node",
     "--format=cjs",
     "--outfile=apps/electron/dist/main.cjs",
-    "--external:electron",
-    "--external:@deepseek-ai/libreoffice-kit",
-    "--external:koffi",
-    "--external:fontkit",
-    "--external:saxes",
-    "--external:fflate"
+    "--external:electron"
 )
 # Add OAuth defines if env vars are set
 if ($env:GOOGLE_OAUTH_CLIENT_ID) {
@@ -221,14 +216,6 @@ Push-Location $RootDir
 try {
     & npx esbuild @MainArgs
     if ($LASTEXITCODE -ne 0) { throw "Main process build failed" }
-    $MainBundlePath = Join-Path $ElectronDir "dist\main.cjs"
-    if (-not (Test-Path -LiteralPath $MainBundlePath)) {
-        throw "Main process bundle missing: $MainBundlePath"
-    }
-    $MainBundleText = Get-Content -LiteralPath $MainBundlePath -Raw -Encoding UTF8
-    if ($MainBundleText.Contains("libreoffice-font-metadata")) {
-        throw "@deepseek-ai/libreoffice-kit was unexpectedly inlined into main.cjs (found 'libreoffice-font-metadata')"
-    }
 } finally {
     Pop-Location
 }
@@ -272,15 +259,12 @@ Push-Location $ElectronDir
 try {
     bun scripts/copy-assets.ts
     if ($LASTEXITCODE -ne 0) { throw "Asset copy failed" }
-    $NoticeTxt = Join-Path $ElectronDir "dist\resources\licenses\NOTICE.txt"
-    if (-not (Test-Path -LiteralPath $NoticeTxt)) {
-        throw "NOTICE.txt missing after asset copy: $NoticeTxt"
+    $OfficeCliExe = Join-Path $ElectronDir "resources\bin\win32-x64\officecli.exe"
+    if (-not (Test-Path $OfficeCliExe)) {
+        throw "officecli.exe missing after asset copy: $OfficeCliExe"
     }
-    $VendorPython = Join-Path $ElectronDir "vendor\python"
-    if (-not (Test-Path -LiteralPath $VendorPython)) {
-        throw "Bundled host Python runtime missing after asset copy: $VendorPython"
-    }
-    Write-Host "  Assets copied (NOTICE.txt and vendor/python present)" -ForegroundColor Green
+    Unblock-File -Path $OfficeCliExe -ErrorAction SilentlyContinue
+    Write-Host "  Assets copied (officecli.exe present)" -ForegroundColor Green
 } finally {
     Pop-Location
 }
@@ -413,20 +397,7 @@ if (-not $builderSuccess) {
     throw "electron-builder failed after $maxBuilderRetries attempts"
 }
 
-# 8. Verify packaged runtimes and installer artifacts
-$UnpackedAppDir = Join-Path $ElectronDir "release\win-unpacked\resources\app"
-if (Test-Path -LiteralPath $UnpackedAppDir) {
-    $PythonArchive = Join-Path $UnpackedAppDir "vendor\runtimes\python.tar.gz"
-    $PythonManifest = Join-Path $UnpackedAppDir "vendor\runtimes\python.json"
-    $EnginePrebuilds = Join-Path $UnpackedAppDir "node_modules\@deepseek-ai\libreoffice-kit-win32-x64\prebuilds.json"
-    foreach ($requiredArtifact in @($PythonArchive, $PythonManifest, $EnginePrebuilds)) {
-        if (-not (Test-Path -LiteralPath $requiredArtifact)) {
-            throw "Required packaged artifact missing: $requiredArtifact"
-        }
-    }
-    Write-Host "  Verified python.tar.gz, python.json, and @deepseek-ai/libreoffice-kit-win32-x64" -ForegroundColor Green
-}
-
+# 8. Verify the installer was built
 $InstallerPath = Get-ChildItem -Path "$ElectronDir\release" -Filter "*.exe" | Select-Object -First 1
 
 if (-not $InstallerPath) {

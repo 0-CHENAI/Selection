@@ -15,8 +15,6 @@ on:
       - 'scripts/build/host-runtimes.test.ts'
       - 'scripts/build/host-runtime-packaging.test.ts'
       - 'scripts/build/copy-runtime-tree.cjs'
-      - 'scripts/build/electron-main-externals.ts'
-      - 'scripts/ci/verify-packaged-office.ts'
       - 'apps/electron/scripts/afterPack.cjs'
       - 'apps/electron/scripts/package-host-runtimes.cjs'
       - 'apps/electron/src/main/host-runtime-*'
@@ -63,6 +61,9 @@ jobs:
           restore-keys: |
             desktop-${{ runner.os }}-${{ runner.arch }}-
 
+      - name: Verify pinned OfficeCLI runtime and internal resources
+        run: bun run officecli:check
+
       - name: Package macOS ARM64 installers
         env:
           CRAFT_DEV_RUNTIME: "1"
@@ -77,9 +78,6 @@ jobs:
       # --app ... --launch locally (see docs/ci.md).
       - name: Verify packaged native switch addon
         run: bun run scripts/check-macos-native-switch.ts --app apps/electron/release/mac-arm64/Selection.app
-
-      - name: Verify packaged Office tri-suite runtime
-        run: bun run scripts/ci/verify-packaged-office.ts --app apps/electron/release/mac-arm64/Selection.app --target darwin-arm64
 
       - name: Create macOS checksums
         working-directory: dist-packages
@@ -124,14 +122,14 @@ jobs:
           restore-keys: |
             desktop-${{ runner.os }}-${{ runner.arch }}-
 
+      - name: Verify pinned OfficeCLI runtime and internal resources
+        run: bun run officecli:check
+
       - name: Package Windows x64 installer
         env:
           CRAFT_DEV_RUNTIME: "1"
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: bun run scripts/package-desktop.ts --win-only
-
-      - name: Verify packaged Office tri-suite runtime
-        run: bun run scripts/ci/verify-packaged-office.ts --app apps/electron/release/win-unpacked --target win32-x64
 
       - name: Create Windows checksum
         shell: pwsh

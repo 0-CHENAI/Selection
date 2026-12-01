@@ -62,8 +62,7 @@ describe('PromptBuilder volatile/stable context split (issue #862)', () => {
     // workspace capabilities is stable
     expect(stableText).toContain('<workspace_capabilities>')
     expect(stableText).toContain('<available_skills>')
-    expect(stableText).toContain('(office)')
-    expect(stableText).not.toContain('(officecli)')
+    expect(stableText).toContain('(officecli)')
 
     // The halves must not bleed into each other
     expect(volatileText).not.toContain('<workspace_capabilities>')
@@ -78,9 +77,9 @@ describe('PromptBuilder volatile/stable context split (issue #862)', () => {
     const enabled = builder.buildVolatileContextParts({ ...OPTS, imageInput: true }, SOURCE_BLOCK).join('\n')
     const unavailable = builder.buildVolatileContextParts({ ...OPTS, imageInput: false }, SOURCE_BLOCK).join('\n')
     expect(enabled).toContain('imageInput: enabled')
-    expect(enabled).not.toContain('<ppt_g4>')
+    expect(enabled).toContain('call_llm attachments')
     expect(unavailable).toContain('imageInput: unavailable')
-    expect(unavailable).not.toContain('<ppt_g4>')
+    expect(unavailable).toContain('image_capability_mismatch')
     expect(builder.buildVolatileContextParts(OPTS, SOURCE_BLOCK).join('\n')).not.toContain('imageInput:')
   })
 

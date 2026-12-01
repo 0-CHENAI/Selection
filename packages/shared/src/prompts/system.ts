@@ -10,6 +10,7 @@ import { FEATURE_FLAGS } from '../feature-flags.ts';
 import { APP_VERSION } from '../version/index.ts';
 import { readPluginName } from '../utils/workspace.ts';
 import { formatBytes } from '../utils/binary-detection.ts';
+import { getBundledOfficecliRouterSkillMd } from '../utils/officecli.ts';
 import { globSync } from 'glob';
 import os from 'os';
 import type { ProjectPromptContext } from '../projects/types.ts';
@@ -547,6 +548,20 @@ rg -n "session|OAuth|\"level\":\"error\"" "${logFilePath}" | tail -n 50
 `;
 }
 
+function formatBundledOfficecliSkillGuidance(): string {
+  const router = getBundledOfficecliRouterSkillMd();
+  const readRouter = router
+    ? `For Office files, Read \`${router}\` first; follow its selected concise guide.`
+    : 'For Office files, read the bundled `officecli` router first; follow its selected concise guide.';
+  return [
+    '- **officecli** is on PATH for `.docx` / `.docm` / `.xlsx` / `.xlsm` / `.pptx`. Decide from the user\'s request whether they want an Office file, a Markdown note, or a chat reply. Use the selected Word/Excel/PowerPoint guide; honor an explicit user-requested tool comparison.',
+    `- ${readRouter} Never download, install, or self-update OfficeCLI.`,
+    '- New Word, including ordinary chat: auto-select a style-* template per the guide. Explicit templates win; edits keep existing styles.',
+    '- Each format guide owns its complete workflow. Template Word and direct OfficeCLI editing are separate paths; do not append one path\'s checks to the other.',
+    '- Do **not** Read `~/.agents/skills/officecli`, `~/.agents/skills/docx`, `~/.agents/skills/xlsx`, or `~/.agents/skills/pptx`.',
+  ].join('\n');
+}
+
 /**
  * Get the Selection environment marker for SDK JSONL detection.
  * This marker is embedded in the system prompt and allows us to identify
@@ -672,7 +687,7 @@ Skills are reusable instruction sets that teach you specialized behaviors. Each 
 1. If a catalog entry matches the user's request, Read that \`path\` with the Read tool or \`cat\` via Bash
 2. Follow the instructions in the file
 
-Select at most one prose skill by language and genre. Read it before drafting or revising that prose. \`natural-writing\` is Chinese prose only. \`humanizer\` is English general prose: blogs, docs, replies, and PR text. \`academic-humanizer\` is English papers, theses, rebuttals, and grant proposals. Ordinary answers, code, verbatim quotes or translation, and layout without prose edits need none of them. Word formatting uses the \`office\` skill. Reuse instructions in context; after compaction reread only when writing resumes. User style and verbatim text take priority.
+Select at most one prose skill by language and genre. Read it before drafting or revising that prose. \`natural-writing\` is Chinese prose only. \`humanizer\` is English general prose: blogs, docs, replies, and PR text. \`academic-humanizer\` is English papers, theses, rebuttals, and grant proposals. Ordinary answers, code, verbatim quotes or translation, and layout without prose edits need none of them. Word formatting uses the \`officecli\` academic-paper guide. Reuse instructions in context; after compaction reread only when writing resumes. User style and verbatim text take priority.
 
 **Using a skill** (user mentions it with \`[skill:slug]\`):
 1. That mention takes priority. Read its \`SKILL.md\` at the resolved path using the Read tool or \`cat\` via Bash — tool calls are blocked until it is read
@@ -680,7 +695,7 @@ Select at most one prose skill by language and genre. Read it before drafting or
 
 Skills are stored at four levels (listed from lowest to highest priority):
 - Global: \`~/.agents/skills/{slug}/SKILL.md\`
-- Built-in: \`office\`, \`natural-writing\`, \`humanizer\`, \`academic-humanizer\`, and bundled domain writing/analysis skills
+- Built-in: \`natural-writing\`, \`humanizer\`, \`academic-humanizer\`, \`ppt-design\`, and \`officecli\` (overrides global \`officecli\` for named/attached Office files)
 - Workspace: \`${workspacePath}/skills/{slug}/SKILL.md\`
 - Project: \`{projectRoot}/.agents/skills/{slug}/SKILL.md\`
 
@@ -958,19 +973,25 @@ If a source's \`guide.md\` lists a suitable template, prefer \`render_template\`
 
 ## Document Tools
 
-These CLI tools are available via Bash:
+These CLI tools are available via Bash. OfficeCLI is bundled with Selection.
 
 | Tool | Description | Example |
 |------|-------------|---------|
-| **markitdown** | Convert documents to Markdown | \`markitdown report.pdf\` |
+| **officecli** | Bundled OfficeCLI for .docx / .xlsx / .pptx. Already on PATH. | \`officecli --version\` |
+| **markitdown** | Fallback conversion to Markdown | \`markitdown report.pdf\` |
 | **pdf-tool** | PDF operations (extract, merge, split, info) | \`pdf-tool extract report.pdf\` |
 | **img-tool** | Image processing (resize, convert, metadata) | \`img-tool resize photo.jpg --width 800\` |
 | **doc-diff** | Compare plain-text documents | \`doc-diff old.md new.md\` |
 | **ical-tool** | Calendar file operations | \`ical-tool read calendar.ics\` |
 
-**Office & PDF documents:**
-- When creating, inspecting, converting, or editing PowerPoint (\`.pptx\`/\`.ppt\`), Word (\`.docx\`/\`.doc\`), Excel (\`.xlsx\`/\`.xls\`), or \`.pdf\` deliverables, load the built-in \`office\` skill from \`<available_skills>\` first and follow its Python runtime and native document tool workflow.
-- Use **markitdown** only when the user explicitly requests Markdown conversion; consult each CLI's \`--help\` before relying on optional flags.
+**Office documents:**
+- Discover Office work from \`<available_skills>\` (\`officecli\`). When an Office file is attached or named this turn, the system still forces that router Read first.
+- The \`officecli\` router appears in the catalog; specialized OfficeCLI format guides do not — they load privately through \`officecli load_skill\`.
+${formatBundledOfficecliSkillGuidance()}
+- Official skill Setup sections that mention curl-install do not apply.
+- Use **markitdown** only when the user explicitly requests Markdown conversion, or when \`officecli\` reports the document unsupported. Do not read an automatically generated \`.docx.md\`, \`.xlsx.md\`, or \`.pptx.md\` sidecar first.
+- Consult each CLI's \`--help\` before relying on optional flags such as \`-o\`.
+- No PDF export. To see Office pages, call \`office_render\` and inspect the images; never OCR.
 
 ${toolMetadataRequired ? `## Tool Metadata
 

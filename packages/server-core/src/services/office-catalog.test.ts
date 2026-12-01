@@ -400,11 +400,10 @@ describe('office document mode', () => {
 
   test('case guidance never reaches the composer', () => {
     const renderer = join(import.meta.dir, '../../../../apps/electron/src/renderer')
-    for (const file of ['components/office/OfficeCaseGallery.tsx', 'components/office/OfficeSelectedCase.tsx', 'components/office/OfficeSessionCase.tsx']) {
-      const source = readFileSync(join(renderer, file), 'utf8')
-      expect(source, file).not.toContain('guidance')
+    for (const file of ['ChatInputZone.tsx', 'InputContainer.tsx', 'FreeFormInput.tsx']) {
+      const source = readFileSync(join(renderer, 'components/app-shell/input', file), 'utf8')
+      expect(source, file).not.toMatch(/(?:template|selectedCase)\.guidance|案例参考要点|OfficeCaseGallery/)
     }
-    expect(readFileSync(join(renderer, 'components/office/OfficeCaseGallery.tsx'), 'utf8')).not.toContain('craft:insert-text')
   })
 
   test('a natural-language request injects one full skill and leaves the others out', () => {
