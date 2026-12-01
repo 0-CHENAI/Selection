@@ -13,6 +13,10 @@ directories:
 
 files:
   - dist/**/*
+  # Keep retired resources out of installers while the cleanup PRs land.
+  - "!dist/resources/skills/{ppt-design,officecli}/**"
+  - "!dist/resources/skills/office-business/**"
+  - "!dist/resources/officecli/**"
   - "!dist/renderer/src/**"
   - "!**/*.map"
   - package.json
@@ -122,6 +126,10 @@ mac:
     # A positive platform filter prevents electron-builder from prepending its
     # default **/* matcher, which would otherwise copy Electron source/tests.
     - dist/**/*
+    # Keep retired resources out of installers while the cleanup PRs land.
+    - "!dist/resources/skills/{ppt-design,officecli}/**"
+    - "!dist/resources/skills/office-business/**"
+    - "!dist/resources/officecli/**"
     - "!**/resources/scripts/tests/**"
     - "!**/__pycache__/**"
     - "!**/resources/bin/win32-*/**"
@@ -167,6 +175,10 @@ win:
   artifactName: "Selection-${arch}.${ext}"
   files:
     - dist/**/*
+    # Keep retired resources out of installers while the cleanup PRs land.
+    - "!dist/resources/skills/{ppt-design,officecli}/**"
+    - "!dist/resources/skills/office-business/**"
+    - "!dist/resources/officecli/**"
     - "!**/resources/scripts/tests/**"
     - "!**/__pycache__/**"
     # Exclude binaries for other platforms
@@ -221,6 +233,10 @@ linux:
   # Exclude binaries for other platforms
   files:
     - dist/**/*
+    # Keep retired resources out of installers while the cleanup PRs land.
+    - "!dist/resources/skills/{ppt-design,officecli}/**"
+    - "!dist/resources/skills/office-business/**"
+    - "!dist/resources/officecli/**"
     - "!**/resources/scripts/tests/**"
     - "!**/__pycache__/**"
     - "!**/resources/bin/darwin-*/**"
