@@ -7,6 +7,7 @@ import { spawn } from "bun";
 import { build } from "esbuild";
 import { existsSync, readFileSync, statSync, mkdirSync } from "fs";
 import { join } from "path";
+import { ELECTRON_MAIN_EXTERNALS } from "./build/electron-main-externals";
 
 const ROOT_DIR = join(import.meta.dir, "..");
 const DIST_DIR = join(ROOT_DIR, "apps/electron/dist");
@@ -291,7 +292,7 @@ async function main(): Promise<void> {
     platform: "node",
     format: "cjs",
     outfile: OUTPUT_FILE,
-    external: ["electron"],
+    external: [...ELECTRON_MAIN_EXTERNALS],
     define: buildDefines,
     absWorkingDir: ROOT_DIR,
   });
@@ -323,6 +324,16 @@ async function main(): Promise<void> {
   }
   if (!/libheif|heic-convert/i.test(mainSource)) {
     console.error("❌ HEIC converter was not bundled into main.cjs");
+    process.exit(1);
+  }
+
+  // @deepseek-ai/libreoffice-kit MUST remain external: it spawns sibling worker
+  // scripts via import.meta.url and loads koffi via createRequire. Inlining it
+  // into main.cjs breaks worker URL resolution at runtime.
+  if (mainSource.includes("libreoffice-font-metadata")) {
+    console.error(
+      "❌ @deepseek-ai/libreoffice-kit was unexpectedly inlined into main.cjs (found 'libreoffice-font-metadata'). Ensure ELECTRON_MAIN_EXTERNALS is passed to esbuild."
+    );
     process.exit(1);
   }
 

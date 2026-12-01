@@ -6,9 +6,10 @@
  */
 
 import { execSync } from 'child_process';
-import { existsSync, mkdirSync, rmSync, readdirSync, statSync, cpSync } from 'fs';
+import { existsSync, mkdirSync, rmSync, readdirSync, readFileSync, statSync, cpSync } from 'fs';
 import { join } from 'path';
 import type { BuildConfig } from './common';
+import { toEsbuildExternalFlags } from './electron-main-externals';
 
 /**
  * Sleep helper (Node.js replacement for Bun.sleep)
@@ -102,7 +103,7 @@ function buildMainProcess(config: BuildConfig): void {
     '--platform=node',
     '--format=cjs',
     '--outfile=apps/electron/dist/main.cjs',
-    '--external:electron',
+    ...toEsbuildExternalFlags(),
   ];
 
   // Add OAuth defines if env vars are set
@@ -122,6 +123,15 @@ function buildMainProcess(config: BuildConfig): void {
 
   // Use node to run esbuild directly
   run(`node ./node_modules/esbuild/bin/esbuild ${mainArgs.join(' ')}`, rootDir);
+
+  // Guard against silently inlining @deepseek-ai/libreoffice-kit into main.cjs.
+  const mainOutput = join(rootDir, 'apps', 'electron', 'dist', 'main.cjs');
+  const mainSource = readFileSync(mainOutput, 'utf8');
+  if (mainSource.includes('libreoffice-font-metadata')) {
+    throw new Error(
+      "@deepseek-ai/libreoffice-kit was unexpectedly inlined into apps/electron/dist/main.cjs (found 'libreoffice-font-metadata')"
+    );
+  }
 }
 
 /**
