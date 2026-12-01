@@ -7,7 +7,7 @@
  *   Windows min/max/close caption controls or macOS traffic lights
  * - Left-edge drag resize sash with comfortable defaults (48% viewport, 440–680px)
  *   and automatic narrow-window overlay fallback (< 900px)
- * - Header Maximize/Restore toggle (`⤢`/`⤡`), Esc to dismiss, compact single-row toolbar
+ * - Header Maximize/Restore toggle (`⤢`/`⤡`), Esc to dismiss, responsive toolbar
  * - Pure read-only: no editing, no selection capsule, no conflict guard, no templates
  */
 
@@ -290,7 +290,6 @@ export function DocumentPreviewDrawer({
           borderBottomRightRadius: RADIUS_EDGE,
         }}
       >
-        {/* Single-row compact header (40px, zero overlap, filename only) */}
         <DocumentPreviewHeader
           filePath={filePath}
           formatLabel={formatLabel}

@@ -1,0 +1,39 @@
+.document-preview-header {
+  container: document-toolbar / inline-size;
+}
+
+.document-preview-header-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "title window"
+    "reading file";
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 12px;
+}
+
+.document-preview-title { grid-area: title; }
+.document-preview-reading { grid-area: reading; }
+.document-preview-file-actions { grid-area: file; }
+.document-preview-window-actions { grid-area: window; }
+
+/* Anchor the font list inside the panel even when its trigger is near the middle. */
+.document-preview-header .document-preview-font-notice { position: static; }
+.document-preview-font-notice [role="region"] {
+  right: 8px;
+  max-width: calc(100cqw - 16px);
+}
+
+@container document-toolbar (min-width: 760px) {
+  .document-preview-header-layout {
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    grid-template-areas: "title reading file window";
+    gap: 12px;
+    padding: 8px 14px;
+  }
+  .document-preview-window-actions {
+    border-inline-start: 1px solid var(--border);
+    padding-inline-start: 8px;
+  }
+}
