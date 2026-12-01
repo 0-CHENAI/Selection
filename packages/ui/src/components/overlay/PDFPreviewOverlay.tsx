@@ -1,53 +1,47 @@
 /**
- * PDFPreviewOverlay - In-app PDF & read-only Office document preview using Mozilla's pdf.js via react-pdf.
+ * PDFPreviewOverlay & DocumentPreviewHeader - Offline PDF & read-only Office document preview.
  *
- * Supports both native `.pdf` files (loaded as Uint8Array) and Office documents
- * (`.pptx/.ppt/.docx/.doc/.xlsx/.xls`) converted to PDF via LibreOfficeKit (`artifacts:officePreview`).
- *
- * Visual & UX details aligned with DeepSeek Harness:
- * - Cool light-gray canvas in light mode (`#F0F1F4`) and matte black canvas in dark mode (`#141416`)
- * - 12px inter-page gap with top breathing room, crisp page framing, and native `renderTextLayer={true}`
- * - Fit-to-width auto-sizing via ResizeObserver + continuous zoom controls (50%–250%)
- * - Compact `FontNotice` triangle warning icon button before Reload (opens non-modal popover;
- *   Escape closes only the popover and returns focus without jumping scroll position)
- * - Always-available Reload and Open in Default App toolbar actions + error fallback CTA
+ * Uses our DeepSeek Harness-aligned `PdfDocumentViewer` (offline worker + local CMaps /
+ * standard fonts / WASM, double-buffered offscreen canvas, serialized render queue,
+ * IntersectionObserver lazy rendering, Fit-to-Width + 50%–300% zoom, selectable text layer)
+ * paired with a compact, single-row, zero-overlap toolbar header (`DocumentPreviewHeader`).
  */
 
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Document, Page, pdfjs } from 'react-pdf'
+import * as Dialog from '@radix-ui/react-dialog'
 import {
   AlertTriangle,
   ExternalLink,
   FileText,
-  Loader2,
+  Maximize2,
+  Minimize2,
   Minus,
   Plus,
   RotateCw,
   X,
 } from 'lucide-react'
-import { PreviewOverlay, type BadgeVariant } from './PreviewOverlay'
-import { CopyButton } from './CopyButton'
 import { ItemNavigator } from './ItemNavigator'
 import { usePlatform } from '../../context/PlatformContext'
 import { cn } from '../../lib/utils'
-import 'react-pdf/dist/Page/AnnotationLayer.css'
-import 'react-pdf/dist/Page/TextLayer.css'
-
-// Configure pdf.js worker using Vite's ?url import for cross-platform dev/prod compatibility
-import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-pdfjs.GlobalWorkerOptions.workerSrc = pdfjsWorker
-
-const MIN_ZOOM = 0.5
-const MAX_ZOOM = 2.5
-const ZOOM_STEP = 0.25
-const DEFAULT_FIT_WIDTH = 820
-const MAX_FIT_WIDTH = 1120
-const MIN_FIT_WIDTH = 320
+import {
+  PdfDocumentViewer,
+  PDF_MIN_ZOOM,
+  PDF_MAX_ZOOM,
+  PDF_ZOOM_STEP,
+} from '../pdf'
 
 interface PreviewItem {
   src: string
   label?: string
+}
+
+/** Extract just the filename from POSIX or Windows paths. */
+export function extractPreviewFileName(filePath: string): string {
+  const trimmed = filePath.trim()
+  if (!trimmed) return ''
+  const parts = trimmed.split(/[/\\]+/).filter(Boolean)
+  return parts[parts.length - 1] ?? trimmed
 }
 
 export interface FontNoticeProps {
@@ -94,16 +88,15 @@ export function FontNotice({ missingFonts, className }: FontNoticeProps) {
   })
   const popoverHint = t('preview.missingFontsHint', {
     defaultValue: isZh
-      ? '以下字体已由系统相近字体替代，版式可能略有差异。如需原始排版请使用本机应用打开。'
+      ? '以下字体已由系统相近字体替代，版式可能略有差异。如需原始排版请使用默认应用打开。'
       : 'These fonts were substituted during PDF conversion. Open in the native app for exact typography.',
   })
 
-  // Close when the font list becomes empty
   useEffect(() => {
     if (count === 0 && open) setOpen(false)
   }, [count, open])
 
-  // Non-modal dismiss: Escape (capture phase so parent dialog stays open) + outside click
+  // Non-modal dismiss: Escape (capture phase so parent drawer/dialog stays open) + outside click
   useEffect(() => {
     if (!open) return
 
@@ -133,7 +126,7 @@ export function FontNotice({ missingFonts, className }: FontNoticeProps) {
   if (count === 0) return null
 
   return (
-    <div ref={containerRef} className={cn('relative inline-flex items-center', className)}>
+    <div ref={containerRef} className={cn('relative inline-flex shrink-0 items-center', className)}>
       <button
         ref={triggerRef}
         type="button"
@@ -142,11 +135,11 @@ export function FontNotice({ missingFonts, className }: FontNoticeProps) {
         aria-label={tooltipLabel}
         aria-expanded={open}
         aria-haspopup="dialog"
-        onClick={() => setOpen(prev => !prev)}
+        onClick={() => setOpen((prev) => !prev)}
         className={cn(
-          'inline-flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors',
-          'bg-background shadow-minimal text-amber-600 dark:text-amber-400',
-          'hover:bg-amber-500/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+          'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] transition-colors',
+          'text-amber-600 dark:text-amber-400',
+          'hover:bg-amber-500/12 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
           open && 'bg-amber-500/15',
         )}
       >
@@ -159,8 +152,8 @@ export function FontNotice({ missingFonts, className }: FontNoticeProps) {
           data-testid="pdf-font-notice-popover"
           aria-label={popoverTitle}
           className={cn(
-            'absolute right-0 top-full mt-2 z-30 w-72 rounded-[10px] border border-foreground/10',
-            'bg-background/95 backdrop-blur-md p-3 shadow-modal-small text-left text-foreground',
+            'absolute right-0 top-full mt-1.5 z-50 w-72 max-w-[calc(100vw-24px)] rounded-[10px] border border-foreground/10',
+            'bg-background/95 backdrop-blur-md p-3 shadow-modal-small text-left text-foreground whitespace-normal',
           )}
         >
           <div className="flex items-start justify-between gap-2">
@@ -175,7 +168,7 @@ export function FontNotice({ missingFonts, className }: FontNoticeProps) {
                 setOpen(false)
                 triggerRef.current?.focus({ preventScroll: true })
               }}
-              className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
               <X className="h-3 w-3" aria-hidden="true" />
             </button>
@@ -203,11 +196,256 @@ export function FontNotice({ missingFonts, className }: FontNoticeProps) {
   )
 }
 
-function resolveBadgeVariant(sourceFormatLabel?: string): BadgeVariant {
-  const upper = sourceFormatLabel?.toUpperCase()
-  if (upper === 'DOCX' || upper === 'DOC') return 'blue'
-  if (upper === 'XLSX' || upper === 'XLS') return 'green'
-  return 'orange'
+function formatBadgeColorClass(formatLabel: string): string {
+  const upper = formatLabel.toUpperCase()
+  if (upper === 'DOCX' || upper === 'DOC') {
+    return 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/20'
+  }
+  if (upper === 'XLSX' || upper === 'XLS') {
+    return 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20'
+  }
+  if (upper === 'PPTX' || upper === 'PPT') {
+    return 'bg-orange-500/10 text-orange-700 dark:text-orange-300 border-orange-500/20'
+  }
+  return 'bg-foreground/[0.06] text-foreground/75 border-foreground/10'
+}
+
+export interface DocumentPreviewHeaderProps {
+  /** Absolute file path (filename is displayed; full path shown in tooltip) */
+  filePath: string
+  /** Short format label such as PPTX, DOCX, XLSX, PDF */
+  formatLabel: string
+  /** Loaded page count (0 while loading) */
+  numPages?: number
+  /** Current zoom scale (1.0 = Fit Width, range 0.5–3.0) */
+  zoomScale: number
+  /** Whether zoom controls are enabled (e.g. PDF loaded) */
+  canZoom: boolean
+  onZoomOut: () => void
+  onZoomReset: () => void
+  onZoomIn: () => void
+  /** Missing font families reported by LibreOfficeKit */
+  missingFonts?: readonly string[]
+  /** Whether reload/conversion is currently running */
+  isBusy?: boolean
+  onReload?: () => void
+  onOpenExternal?: () => void
+  /** Optional maximize/restore toggle (used by right-side drawer) */
+  isMaximized?: boolean
+  onToggleMaximize?: () => void
+  /** Close preview */
+  onClose: () => void
+  /** Optional multi-item navigator (when previewing multiple PDFs) */
+  items?: PreviewItem[]
+  activeIndex?: number
+  onSelectItem?: (index: number) => void
+  /** Optional right padding style (e.g. for Windows caption inset in fullscreen modal) */
+  style?: React.CSSProperties
+  className?: string
+}
+
+/**
+ * Single-row 40px compact document preview toolbar modeled after DeepSeek Harness `PreviewFrame`.
+ *
+ * Layout guarantees zero overlap and zero vertical text wrapping at any width >= 320px:
+ * - Left (`flex-1 min-w-0 overflow-hidden`): short format pill + truncated filename (tooltip = full path)
+ * - Right (`shrink-0 flex items-center gap-1 whitespace-nowrap`): compact zoom + FontNotice + icon actions
+ */
+export function DocumentPreviewHeader({
+  filePath,
+  formatLabel,
+  numPages = 0,
+  zoomScale,
+  canZoom,
+  onZoomOut,
+  onZoomReset,
+  onZoomIn,
+  missingFonts,
+  isBusy = false,
+  onReload,
+  onOpenExternal,
+  isMaximized = false,
+  onToggleMaximize,
+  onClose,
+  items,
+  activeIndex = 0,
+  onSelectItem,
+  style,
+  className,
+}: DocumentPreviewHeaderProps) {
+  const { t, i18n } = useTranslation()
+  const isZh = (i18n.language || '').toLowerCase().startsWith('zh')
+
+  const fileName = extractPreviewFileName(filePath) || formatLabel
+  const badgeText = formatLabel.trim().toUpperCase() || 'PDF'
+  const isFitWidth = Math.abs(zoomScale - 1) < 0.005
+
+  const reloadLabel = t('common.reload', { defaultValue: isZh ? '重新渲染' : 'Reload' })
+  const openExternalLabel = t('chat.artifactDefaultApp', {
+    defaultValue: isZh ? '使用默认应用打开' : 'Open in default app',
+  })
+  const zoomOutLabel = isZh ? '缩小' : 'Zoom out'
+  const zoomInLabel = isZh ? '放大' : 'Zoom in'
+  const zoomResetTitle = t('preview.fitWidth', {
+    defaultValue: isZh ? '适应宽度 (100%)' : 'Fit to width (100%)',
+  })
+  const maximizeLabel = isMaximized
+    ? (isZh ? '还原右侧栏' : 'Restore side panel')
+    : (isZh ? '展开全屏' : 'Expand preview')
+  const closeLabel = t('common.closeEsc', { defaultValue: isZh ? '关闭 (Esc)' : 'Close (Esc)' })
+  const pageCountLabel = numPages > 0 ? (isZh ? `${numPages} 页` : `${numPages}p`) : null
+
+  return (
+    <header
+      data-testid="document-preview-header"
+      className={cn(
+        'h-10 shrink-0 flex items-center justify-between gap-2 px-3 border-b border-foreground/10 bg-background select-none',
+        className,
+      )}
+      style={style}
+    >
+      {/* Left: format pill + filename ONLY (never full Windows path!) */}
+      <div className="flex flex-1 min-w-0 items-center gap-2 overflow-hidden">
+        <span
+          data-testid="document-preview-format-badge"
+          className={cn(
+            'inline-flex h-5 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] font-semibold tracking-wide border whitespace-nowrap',
+            formatBadgeColorClass(badgeText),
+          )}
+        >
+          <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
+          {badgeText}
+        </span>
+
+        <span
+          data-testid="document-preview-filename"
+          title={filePath}
+          className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground"
+        >
+          {fileName}
+        </span>
+
+        {pageCountLabel && (
+          <span
+            data-testid="document-preview-page-count"
+            className="hidden sm:inline shrink-0 whitespace-nowrap text-[11px] tabular-nums text-muted-foreground"
+          >
+            {pageCountLabel}
+          </span>
+        )}
+      </div>
+
+      {/* Right: compact non-wrapping controls */}
+      <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+        {items && items.length > 1 && onSelectItem && (
+          <ItemNavigator items={items} activeIndex={activeIndex} onSelect={onSelectItem} size="sm" />
+        )}
+
+        {/* Compact Zoom Controls */}
+        <div
+          className="inline-flex shrink-0 items-center rounded-[6px] border border-foreground/10 bg-background"
+          role="group"
+          aria-label={isZh ? '缩放控制' : 'Zoom controls'}
+        >
+          <button
+            type="button"
+            data-testid="pdf-zoom-out"
+            onClick={onZoomOut}
+            disabled={!canZoom || zoomScale <= PDF_MIN_ZOOM}
+            title={zoomOutLabel}
+            aria-label={zoomOutLabel}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-l-[5px] text-foreground/75 hover:bg-foreground/[0.06] disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            data-testid="pdf-zoom-reset"
+            onClick={onZoomReset}
+            disabled={!canZoom}
+            title={zoomResetTitle}
+            aria-label={zoomResetTitle}
+            className="inline-flex h-7 shrink-0 items-center justify-center px-1.5 text-[11px] font-medium tabular-nums whitespace-nowrap text-foreground/80 hover:bg-foreground/[0.06] disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            {isFitWidth ? (isZh ? '适应' : 'Fit') : `${Math.round(zoomScale * 100)}%`}
+          </button>
+          <button
+            type="button"
+            data-testid="pdf-zoom-in"
+            onClick={onZoomIn}
+            disabled={!canZoom || zoomScale >= PDF_MAX_ZOOM}
+            title={zoomInLabel}
+            aria-label={zoomInLabel}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-r-[5px] text-foreground/75 hover:bg-foreground/[0.06] disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Compact missing-fonts warning icon button right before Reload */}
+        <FontNotice missingFonts={missingFonts} />
+
+        {/* Reload icon button */}
+        {onReload && (
+          <button
+            type="button"
+            data-testid="pdf-reload-button"
+            onClick={onReload}
+            disabled={isBusy}
+            title={reloadLabel}
+            aria-label={reloadLabel}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-foreground/75 hover:bg-foreground/[0.06] hover:text-foreground disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <RotateCw className={cn('h-3.5 w-3.5', isBusy && 'animate-spin')} aria-hidden="true" />
+          </button>
+        )}
+
+        {/* Open in native default app — pure icon + tooltip (never vertical wrapped text!) */}
+        {onOpenExternal && (
+          <button
+            type="button"
+            data-testid="pdf-open-external-button"
+            onClick={onOpenExternal}
+            title={openExternalLabel}
+            aria-label={openExternalLabel}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-foreground/75 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        )}
+
+        {/* Expand / restore toggle (right-side drawer) */}
+        {onToggleMaximize && (
+          <button
+            type="button"
+            data-testid="pdf-maximize-button"
+            onClick={onToggleMaximize}
+            title={maximizeLabel}
+            aria-label={maximizeLabel}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-foreground/75 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            {isMaximized ? (
+              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+        )}
+
+        {/* Close button */}
+        <button
+          type="button"
+          data-testid="pdf-close-button"
+          onClick={onClose}
+          title={closeLabel}
+          aria-label={closeLabel}
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-foreground/75 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+    </header>
+  )
 }
 
 export interface PDFPreviewOverlayProps {
@@ -238,6 +476,10 @@ export interface PDFPreviewOverlayProps {
   theme?: 'light' | 'dark'
 }
 
+/**
+ * Standalone modal PDF preview overlay (used by `MarkdownPdfBlock` and non-drawer callers).
+ * Shares the exact same `DocumentPreviewHeader` and offline `PdfDocumentViewer`.
+ */
 export function PDFPreviewOverlay({
   isOpen,
   onClose,
@@ -258,7 +500,6 @@ export function PDFPreviewOverlay({
   const platform = usePlatform()
   const isZh = (i18n.language || '').toLowerCase().startsWith('zh')
 
-  // Normalize: items array or single filePath
   const resolvedItems = useMemo<PreviewItem[]>(() => {
     if (items && items.length > 0) return items
     return [{ src: filePath }]
@@ -270,10 +511,6 @@ export function PDFPreviewOverlay({
   const [error, setError] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [reloadToken, setReloadToken] = useState(0)
-
-  // Fit-to-width + continuous zoom state
-  const canvasRef = useRef<HTMLDivElement>(null)
-  const [containerWidth, setContainerWidth] = useState<number>(DEFAULT_FIT_WIDTH)
   const [zoomScale, setZoomScale] = useState<number>(1)
 
   const activeItem = resolvedItems[activeIdx]
@@ -281,7 +518,6 @@ export function PDFPreviewOverlay({
   const isControlledData = controlledPdfData !== undefined
   const activePdfData = isControlledData ? controlledPdfData : internalPdfData
 
-  // Reset index and zoom when overlay opens
   useEffect(() => {
     if (isOpen) {
       setActiveIdx(initialIndex)
@@ -289,23 +525,6 @@ export function PDFPreviewOverlay({
     }
   }, [isOpen, initialIndex])
 
-  // Track canvas container width for fit-to-width page sizing
-  useEffect(() => {
-    if (!isOpen) return
-    const node = canvasRef.current
-    if (!node || typeof ResizeObserver === 'undefined') return
-
-    const updateWidth = () => {
-      const next = Math.max(MIN_FIT_WIDTH, Math.min(node.clientWidth - 48, MAX_FIT_WIDTH))
-      if (Number.isFinite(next) && next > 0) setContainerWidth(next)
-    }
-    updateWidth()
-    const observer = new ResizeObserver(updateWidth)
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [isOpen])
-
-  // Load PDF data via loadPdfData when not controlled externally
   useEffect(() => {
     if (!isOpen || !activePath || isControlledData || !loadPdfData) return
 
@@ -329,23 +548,16 @@ export function PDFPreviewOverlay({
         }
       })
 
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+    }
   }, [isOpen, activePath, isControlledData, loadPdfData, reloadToken])
 
-  // Reset render error & page count when controlled PDF bytes change
   useEffect(() => {
     if (!isControlledData) return
     setError(null)
     if (!controlledPdfData) setNumPages(0)
   }, [isControlledData, controlledPdfData])
-
-  const onDocumentLoadSuccess = useCallback(({ numPages: loadedPages }: { numPages: number }) => {
-    setNumPages(loadedPages)
-  }, [])
-
-  const onDocumentLoadError = useCallback((loadErr: Error) => {
-    setError(`Failed to load PDF: ${loadErr.message}`)
-  }, [])
 
   const handleReload = useCallback(() => {
     setError(null)
@@ -365,212 +577,76 @@ export function PDFPreviewOverlay({
   }, [onOpenExternal, activePath, platform])
 
   const handleZoomOut = useCallback(() => {
-    setZoomScale((prev) => Math.max(MIN_ZOOM, Math.round((prev - ZOOM_STEP) * 100) / 100))
+    setZoomScale((prev) => Math.max(PDF_MIN_ZOOM, Math.round((prev - PDF_ZOOM_STEP) * 100) / 100))
   }, [])
 
   const handleZoomIn = useCallback(() => {
-    setZoomScale((prev) => Math.min(MAX_ZOOM, Math.round((prev + ZOOM_STEP) * 100) / 100))
+    setZoomScale((prev) => Math.min(PDF_MAX_ZOOM, Math.round((prev + PDF_ZOOM_STEP) * 100) / 100))
   }, [])
 
   const handleResetZoom = useCallback(() => {
     setZoomScale(1)
   }, [])
 
-  // Memoize file object to prevent unnecessary re-renders (react-pdf uses === equality)
-  const fileObj = useMemo(
-    () => (activePdfData ? { data: activePdfData } : null),
-    [activePdfData],
-  )
+  if (!isOpen) return null
 
-  const pageWidth = Math.round(containerWidth * zoomScale)
   const busy = isConverting || isLoading
   const effectiveError = convertError || error
   const badgeLabel = sourceFormatLabel?.trim() || 'PDF'
-  const canvasBgClass = theme === 'dark' ? 'bg-[#141416]' : 'bg-[#F0F1F4]'
-
-  const reloadLabel = t('common.reload', { defaultValue: isZh ? '重新加载' : 'Reload' })
-  const openExternalLabel = t('chat.artifactDefaultApp', {
-    defaultValue: isZh ? '用本机应用打开' : 'Open in default app',
-  })
   const convertingLabel = t('preview.convertingOffice', {
     defaultValue: isZh ? '正在生成排版预览…' : 'Rendering document preview…',
   })
-  const zoomResetTitle = t('preview.fitWidth', {
-    defaultValue: isZh ? '适应宽度 (100%)' : 'Fit to width (100%)',
-  })
-
-  // Header actions: item nav + zoom controls + FontNotice (before Reload) + Reload + Open External + Copy
-  const headerActions = (
-    <div className="flex items-center gap-1.5">
-      <ItemNavigator items={resolvedItems} activeIndex={activeIdx} onSelect={setActiveIdx} size="md" />
-
-      {/* Continuous zoom + fit-to-width controls */}
-      <div
-        className="inline-flex items-center rounded-[6px] bg-background shadow-minimal"
-        role="group"
-        aria-label={isZh ? '缩放控制' : 'Zoom controls'}
-      >
-        <button
-          type="button"
-          onClick={handleZoomOut}
-          disabled={zoomScale <= MIN_ZOOM || !fileObj}
-          title={isZh ? '缩小' : 'Zoom out'}
-          aria-label={isZh ? '缩小' : 'Zoom out'}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-l-[6px] text-foreground/80 hover:bg-foreground/5 disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <Minus className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          onClick={handleResetZoom}
-          disabled={!fileObj}
-          title={zoomResetTitle}
-          className="h-7 min-w-[46px] px-1.5 text-[11px] font-medium tabular-nums text-foreground/80 hover:bg-foreground/5 disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          {Math.round(zoomScale * 100)}%
-        </button>
-        <button
-          type="button"
-          onClick={handleZoomIn}
-          disabled={zoomScale >= MAX_ZOOM || !fileObj}
-          title={isZh ? '放大' : 'Zoom in'}
-          aria-label={isZh ? '放大' : 'Zoom in'}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-r-[6px] text-foreground/80 hover:bg-foreground/5 disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-      </div>
-
-      {/* Compact missing-fonts warning icon button right before Reload */}
-      <FontNotice missingFonts={missingFonts} />
-
-      {/* Reload button */}
-      <button
-        type="button"
-        data-testid="pdf-reload-button"
-        onClick={handleReload}
-        disabled={busy}
-        title={reloadLabel}
-        aria-label={reloadLabel}
-        className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] bg-background shadow-minimal text-foreground/80 hover:bg-foreground/5 disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      >
-        <RotateCw className={cn('h-3.5 w-3.5', busy && 'animate-spin')} aria-hidden="true" />
-      </button>
-
-      {/* Open in native default app */}
-      <button
-        type="button"
-        data-testid="pdf-open-external-button"
-        onClick={handleOpenExternal}
-        title={openExternalLabel}
-        aria-label={openExternalLabel}
-        className="inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-background shadow-minimal px-2 text-xs text-foreground/85 hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      >
-        <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span className="hidden sm:inline">{openExternalLabel}</span>
-      </button>
-
-      <CopyButton content={activePath} title={t('common.copyPath')} className="bg-background shadow-minimal" />
-    </div>
-  )
 
   return (
-    <PreviewOverlay
-      isOpen={isOpen}
-      onClose={onClose}
-      theme={theme}
-      className={canvasBgClass}
-      typeBadge={{
-        icon: FileText,
-        label: badgeLabel,
-        variant: resolveBadgeVariant(sourceFormatLabel),
-      }}
-      filePath={activePath}
-      subtitle={numPages > 0 ? (isZh ? `共 ${numPages} 页` : `${numPages} ${numPages === 1 ? 'page' : 'pages'}`) : undefined}
-      headerActions={headerActions}
-    >
-      <div
-        ref={canvasRef}
-        data-testid="pdf-preview-canvas"
-        className={cn(
-          'w-full min-h-full flex flex-col items-center px-4 pt-5 pb-8 select-text',
-          canvasBgClass,
-        )}
-      >
-        {busy && !fileObj && (
-          <div
-            data-testid="pdf-preview-loading"
-            className="my-auto flex flex-col items-center justify-center gap-3 py-16 text-muted-foreground"
-          >
-            <Loader2 className="h-6 w-6 animate-spin" aria-hidden="true" />
-            <div className="text-sm">{isConverting ? convertingLabel : t('preview.loadingPdf')}</div>
-          </div>
-        )}
-
-        {effectiveError && !busy && (
-          <div
-            data-testid="pdf-preview-error"
-            className="my-auto flex max-w-md flex-col items-center gap-3 rounded-xl border border-foreground/10 bg-background p-6 text-center shadow-minimal"
-          >
-            <AlertTriangle className="h-6 w-6 text-amber-500" aria-hidden="true" />
-            <div className="text-sm font-medium text-foreground">
-              {t('preview.failedToRenderPdf', { defaultValue: isZh ? '无法加载文档预览' : 'Failed to load document preview' })}
-            </div>
-            <p className="text-xs leading-relaxed text-muted-foreground break-words">
-              {effectiveError}
-            </p>
-            <div className="mt-1 flex items-center gap-2">
-              <button
-                type="button"
-                data-testid="pdf-error-open-external"
-                onClick={handleOpenExternal}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              >
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                {openExternalLabel}
-              </button>
-              <button
-                type="button"
-                onClick={handleReload}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-foreground/15 bg-background px-3 text-xs font-medium text-foreground hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              >
-                <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
-                {reloadLabel}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {fileObj && !effectiveError && (
-          <Document
-            file={fileObj}
-            onLoadSuccess={onDocumentLoadSuccess}
-            onLoadError={onDocumentLoadError}
-            className="flex flex-col items-center gap-3"
-            loading={
-              <div className="flex items-center gap-2 py-12 text-muted-foreground text-sm">
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                <span>{t('common.rendering')}</span>
-              </div>
-            }
-          >
-            {Array.from({ length: numPages }, (_, i) => (
-              <div
-                key={i + 1}
-                className="overflow-hidden rounded-[3px] bg-white shadow-[0_1px_4px_rgba(0,0,0,0.12),0_4px_16px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.5)]"
-              >
-                <Page
-                  pageNumber={i + 1}
-                  width={pageWidth}
-                  renderTextLayer={true}
-                  renderAnnotationLayer={true}
-                  className="pdf-page"
-                />
-              </div>
-            ))}
-          </Document>
-        )}
-      </div>
-    </PreviewOverlay>
+    <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
+      <Dialog.Portal>
+        <Dialog.Overlay
+          className="fixed inset-0 bg-black/45 backdrop-blur-[2px]"
+          style={{ zIndex: 'var(--z-fullscreen, 350)' }}
+        />
+        <Dialog.Content
+          aria-describedby={undefined}
+          className="fixed inset-6 sm:inset-10 flex flex-col overflow-hidden rounded-xl border border-foreground/10 bg-background shadow-3xl outline-none"
+          style={{
+            zIndex: 'var(--z-fullscreen, 350)',
+            top: 'max(48px, 4vh)',
+          }}
+        >
+          <Dialog.Title className="sr-only">
+            {extractPreviewFileName(activePath) || badgeLabel}
+          </Dialog.Title>
+          <DocumentPreviewHeader
+            filePath={activePath}
+            formatLabel={badgeLabel}
+            numPages={numPages}
+            zoomScale={zoomScale}
+            canZoom={Boolean(activePdfData && activePdfData.byteLength > 0 && !effectiveError)}
+            onZoomOut={handleZoomOut}
+            onZoomReset={handleResetZoom}
+            onZoomIn={handleZoomIn}
+            missingFonts={missingFonts}
+            isBusy={busy}
+            onReload={handleReload}
+            onOpenExternal={handleOpenExternal}
+            onClose={onClose}
+            items={resolvedItems}
+            activeIndex={activeIdx}
+            onSelectItem={setActiveIdx}
+          />
+          <PdfDocumentViewer
+            pdfData={activePdfData}
+            zoomScale={zoomScale}
+            onZoomChange={setZoomScale}
+            onPageCountChange={setNumPages}
+            isLoading={busy}
+            loadingLabel={isConverting ? convertingLabel : undefined}
+            error={effectiveError}
+            onRetry={handleReload}
+            onOpenExternal={handleOpenExternal}
+            theme={theme}
+          />
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }

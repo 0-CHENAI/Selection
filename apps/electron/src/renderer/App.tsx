@@ -25,8 +25,8 @@ import { OnboardingWizard, ReauthScreen } from '@/components/onboarding'
 import { WorkspacePicker } from '@/components/workspace'
 import { ResetConfirmationDialog } from '@/components/ResetConfirmationDialog'
 import { SplashScreen } from '@/components/SplashScreen'
-import { getOfficeFormatLabel, isHeicFilePath, TooltipProvider } from '@craft-agent/ui'
-import { fetchOfficePdfPreview, type OfficePdfPreviewPayload } from './lib/office-pdf-preview'
+import { isHeicFilePath, TooltipProvider } from '@craft-agent/ui'
+import { DocumentPreviewDrawer } from '@/components/app-shell/DocumentPreviewDrawer'
 import { FocusProvider } from '@/context/FocusContext'
 import { ModalProvider } from '@/context/ModalContext'
 import { DismissibleLayerProvider } from '@/context/DismissibleLayerContext'
@@ -80,7 +80,6 @@ import {
   ShikiThemeProvider,
   PlatformProvider,
   ImagePreviewOverlay,
-  PDFPreviewOverlay,
   CodePreviewOverlay,
   DocumentFormattedMarkdownOverlay,
   JSONPreviewOverlay,
@@ -2278,7 +2277,7 @@ export default function App() {
                 onRetry={handleReconnectTransport}
               />
             )}
-            <div className="min-w-0 flex-1 min-h-0 flex">
+            <div className="relative min-w-0 flex-1 min-h-0 flex">
               <div className="min-w-0 flex-1">
               {sessionLoadError ? (
                 <SessionLoadErrorScreen
@@ -2294,6 +2293,19 @@ export default function App() {
                 />
               )}
               </div>
+              {/* Right-side expandable document preview drawer for Office & PDF files (DeepSeek Harness pattern) */}
+              {linkInterceptor.previewState &&
+                (linkInterceptor.previewState.type === 'office' || linkInterceptor.previewState.type === 'pdf') && (
+                  <DocumentPreviewDrawer
+                    previewType={linkInterceptor.previewState.type}
+                    filePath={linkInterceptor.previewState.filePath}
+                    sessionId={sessionSelection.selected ?? undefined}
+                    loadPdfData={linkInterceptor.readFileBinary}
+                    onOpenExternal={linkInterceptor.openFileExternal}
+                    onClose={linkInterceptor.closePreview}
+                    theme={isDark ? 'dark' : 'light'}
+                  />
+                )}
             </div>
             <ResetConfirmationDialog
               open={showResetDialog}
@@ -2316,14 +2328,14 @@ export default function App() {
               await refreshSessionFromServer(sessionId)
               closeManagedArtifact()
             } : undefined} />}
-          {/* File preview overlay — rendered by the link interceptor when a previewable file is clicked */}
-          {linkInterceptor.previewState && (
+          {/* File preview overlay — rendered by the link interceptor for non-drawer preview types */}
+          {linkInterceptor.previewState &&
+            linkInterceptor.previewState.type !== 'office' &&
+            linkInterceptor.previewState.type !== 'pdf' && (
             <FilePreviewRenderer
               state={linkInterceptor.previewState}
-              sessionId={sessionSelection.selected ?? undefined}
               onClose={linkInterceptor.closePreview}
               loadDataUrl={linkInterceptor.readFileDataUrl}
-              loadPdfData={linkInterceptor.readFileBinary}
               onOpenExternal={linkInterceptor.openFileExternal}
               isDark={isDark}
             />
@@ -2349,115 +2361,19 @@ function WindowCloseHandler() {
 }
 
 /**
- * FilePreviewRenderer - Routes file preview state to the correct overlay component.
- *
- * Handles all preview types from the link interceptor:
- * - image → ImagePreviewOverlay (binary, loaded via data URL)
- * - pdf → PDFPreviewOverlay (binary, embedded via Chromium viewer)
- * HTML is opened in the built-in browser before reaching this renderer.
- * - code/text → CodePreviewOverlay (syntax highlighted)
- * - markdown → DocumentFormattedMarkdownOverlay
- * - json → JSONPreviewOverlay
- *
- * File path badges with "Open" / "Reveal in {file manager}" menus are provided
- * automatically by PlatformContext — no per-overlay callback props needed.
+ * FilePreviewRenderer - Routes non-drawer file preview states to the correct overlay component.
+ * (Office and PDF previews are rendered in the right-side `DocumentPreviewDrawer`.)
  */
-/**
- * Lightweight read-only Office -> PDF modal preview wrapper.
- * Calls `artifacts:officePreview` with `{ type: 'render', sessionId, path, knownSha256 }`
- * and hands the rendered PDF + missingFonts directly to `PDFPreviewOverlay`.
- */
-function OfficeFilePreviewOverlay({
-  filePath,
-  sessionId,
-  onClose,
-  onOpenExternal,
-  theme,
-}: {
-  filePath: string
-  sessionId?: string
-  onClose: () => void
-  onOpenExternal?: (path: string) => Promise<void | boolean> | void
-  theme: 'light' | 'dark'
-}) {
-  const [payload, setPayload] = useState<OfficePdfPreviewPayload | null>(null)
-  const [isConverting, setIsConverting] = useState(true)
-  const [convertError, setConvertError] = useState<string | undefined>(undefined)
-  const [reloadNonce, setReloadNonce] = useState(0)
-  const payloadRef = useRef<OfficePdfPreviewPayload | null>(null)
-  payloadRef.current = payload
-
-  useEffect(() => {
-    let cancelled = false
-    const forceFresh = reloadNonce > 0
-    setIsConverting(true)
-    setConvertError(undefined)
-    if (forceFresh) {
-      setPayload(null)
-    }
-
-    fetchOfficePdfPreview(
-      (operation) => window.electronAPI.officePreview(operation),
-      {
-        filePath,
-        sessionId,
-        knownSha256: forceFresh ? undefined : payloadRef.current?.sha256,
-        previous: forceFresh ? null : payloadRef.current,
-      },
-    )
-      .then((next) => {
-        if (cancelled) return
-        setPayload(next)
-        setIsConverting(false)
-      })
-      .catch((err) => {
-        if (cancelled) return
-        setConvertError(err instanceof Error ? err.message : String(err))
-        setIsConverting(false)
-      })
-
-    return () => { cancelled = true }
-  }, [filePath, sessionId, reloadNonce])
-
-  const handleReload = useCallback(() => {
-    setReloadNonce((n) => n + 1)
-  }, [])
-
-  const handleOpenExternal = useCallback(() => {
-    void onOpenExternal?.(filePath)
-  }, [onOpenExternal, filePath])
-
-  return (
-    <PDFPreviewOverlay
-      isOpen
-      onClose={onClose}
-      filePath={filePath}
-      pdfData={payload?.pdfData ?? null}
-      missingFonts={payload?.missingFonts}
-      sourceFormatLabel={getOfficeFormatLabel(filePath) ?? 'OFFICE'}
-      isConverting={isConverting}
-      convertError={convertError}
-      onReload={handleReload}
-      onOpenExternal={handleOpenExternal}
-      theme={theme}
-    />
-  )
-}
-
 function FilePreviewRenderer({
   state,
-  sessionId,
   onClose,
   loadDataUrl,
-  loadPdfData,
   onOpenExternal,
   isDark,
 }: {
   state: FilePreviewState
-  sessionId?: string
   onClose: () => void
   loadDataUrl: (path: string) => Promise<string>
-  loadPdfData: (path: string) => Promise<Uint8Array>
   onOpenExternal?: (path: string) => Promise<void | boolean> | void
   isDark: boolean
 }) {
@@ -2483,27 +2399,8 @@ function FilePreviewRenderer({
       )
 
     case 'pdf':
-      return (
-        <PDFPreviewOverlay
-          isOpen
-          onClose={onClose}
-          filePath={state.filePath}
-          loadPdfData={loadPdfData}
-          onOpenExternal={() => void onOpenExternal?.(state.filePath)}
-          theme={theme}
-        />
-      )
-
     case 'office':
-      return (
-        <OfficeFilePreviewOverlay
-          filePath={state.filePath}
-          sessionId={sessionId}
-          onClose={onClose}
-          onOpenExternal={onOpenExternal}
-          theme={theme}
-        />
-      )
+      return null
 
     case 'code':
     case 'text':

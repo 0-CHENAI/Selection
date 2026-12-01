@@ -1,0 +1,120 @@
+/* Selection offline PDF viewer styles — aligned with DeepSeek Harness PdfBody.module.css */
+
+.selection-pdf-scrollport {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  overflow-anchor: none;
+}
+
+.selection-pdf-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  min-width: 100%;
+  min-height: 100%;
+  padding: 16px 12px 28px;
+}
+
+.selection-pdf-page-slot {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.selection-pdf-placeholder {
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.05);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+.dark .selection-pdf-placeholder,
+[data-pdf-theme='dark'] .selection-pdf-placeholder {
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+}
+
+.selection-pdf-surface {
+  position: relative;
+  overflow: hidden;
+  border-radius: 3px;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12), 0 4px 16px rgba(0, 0, 0, 0.06);
+}
+
+.dark .selection-pdf-surface,
+[data-pdf-theme='dark'] .selection-pdf-surface {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+}
+
+.selection-pdf-surface[hidden] {
+  display: none;
+}
+
+.selection-pdf-canvas {
+  display: block;
+  max-width: none;
+  user-select: none;
+}
+
+.selection-pdf-text-host {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+.selection-pdf-text-host .textLayer {
+  position: absolute;
+  inset: 0;
+  text-align: initial;
+  overflow: clip;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  z-index: 2;
+}
+
+.selection-pdf-text-host .textLayer :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0 0;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.selection-pdf-text-host .textLayer .markedContent {
+  display: contents;
+}
+
+.selection-pdf-text-host .textLayer ::selection {
+  background: rgba(59, 130, 246, 0.28);
+  color: transparent;
+}
+
+.selection-pdf-text-host .textLayer br::selection {
+  background: transparent;
+}
+
+.selection-pdf-text-host .textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
