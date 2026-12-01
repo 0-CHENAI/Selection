@@ -14,7 +14,6 @@ import {
   cpSync,
   lstatSync,
   readdirSync,
-  readFileSync,
 } from 'fs';
 import { join, dirname } from 'path';
 import { createHash } from 'crypto';
@@ -44,36 +43,6 @@ export const BUN_VERSION = 'bun-v1.3.9';
  * Update this when upgrading uv. Check latest at: https://github.com/astral-sh/uv/releases
  */
 export const UV_VERSION = '0.10.6';
-
-interface OfficecliBuildManifest {
-  tag: string;
-  assets: Record<string, { name: string; url: string; sha256: string }>;
-}
-
-/** One reviewed manifest is the source of truth for runtime and build assets. */
-const OFFICECLI_MANIFEST = JSON.parse(readFileSync(
-  join(import.meta.dir, '../../apps/electron/resources/officecli/officecli-manifest.json'),
-  'utf8',
-)) as OfficecliBuildManifest;
-
-export const OFFICECLI_VERSION = OFFICECLI_MANIFEST.tag;
-const OFFICECLI_ASSET: Record<string, string> = Object.fromEntries(
-  Object.entries(OFFICECLI_MANIFEST.assets).map(([key, asset]) => [key, asset.name]),
-);
-const OFFICECLI_ASSET_URL: Record<string, string> = Object.fromEntries(
-  Object.entries(OFFICECLI_MANIFEST.assets).map(([key, asset]) => [key, asset.url]),
-);
-export const OFFICECLI_SHA256: Record<string, string> = Object.fromEntries(
-  Object.entries(OFFICECLI_MANIFEST.assets).map(([key, asset]) => [key, asset.sha256]),
-);
-
-/** Desktop installers that must ship officecli even when built on another host. */
-export const OFFICECLI_DESKTOP_TARGETS: Array<{ platform: Platform; arch: Arch }> = [
-  { platform: 'darwin', arch: 'arm64' },
-  { platform: 'darwin', arch: 'x64' },
-  { platform: 'win32', arch: 'x64' },
-  { platform: 'linux', arch: 'x64' },
-];
 
 /**
  * Get platform key for resources/bin folder naming.
@@ -436,86 +405,6 @@ export async function downloadUv(config: BuildConfig): Promise<void> {
     console.log(`  uv installed to ${targetPath} ✓`);
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
-  }
-}
-
-/**
- * Download and verify the OfficeCLI binary into
- * resources/bin/<platform-arch>/officecli(.exe).
- */
-export async function downloadOfficecli(config: BuildConfig): Promise<void> {
-  const { platform, arch, electronDir } = config;
-  const platformKey = getPlatformKey(platform, arch);
-  const assetName = OFFICECLI_ASSET[platformKey];
-  const releaseUrl = OFFICECLI_ASSET_URL[platformKey];
-  const expectedHash = OFFICECLI_SHA256[platformKey];
-  if (!assetName || !releaseUrl || !expectedHash) {
-    throw new Error(`No OfficeCLI build for ${platformKey}`);
-  }
-
-  const destName = platform === 'win32' ? 'officecli.exe' : 'officecli';
-  const targetDir = join(electronDir, 'resources', 'bin', platformKey);
-  const targetPath = join(targetDir, destName);
-  const stampPath = join(targetDir, 'officecli.version');
-
-  if (existsSync(targetPath) && existsSync(stampPath)) {
-    const stamped = (await Bun.file(stampPath).text()).trim();
-    if (stamped === OFFICECLI_VERSION && await verifySha256(targetPath, expectedHash)) {
-      console.log(`officecli ${OFFICECLI_VERSION} already present at ${targetPath}`);
-      return;
-    }
-    console.warn(`Cached officecli failed version or checksum verification at ${targetPath}; downloading again.`);
-  }
-
-  console.log(`Downloading officecli ${OFFICECLI_VERSION} for ${platformKey}...`);
-  mkdirSync(targetDir, { recursive: true });
-
-  const tempDir = join(electronDir, '.officecli-download-temp');
-  rmSync(tempDir, { recursive: true, force: true });
-  mkdirSync(tempDir, { recursive: true });
-
-  try {
-    const assetPath = join(tempDir, assetName);
-    await curlDownload(assetPath, [
-      releaseUrl,
-      `https://ghproxy.net/${releaseUrl}`,
-    ]);
-    if (!(await verifySha256(assetPath, expectedHash))) {
-      throw new Error(`officecli checksum verification failed for ${assetName}`);
-    }
-
-    copyFileSync(assetPath, targetPath);
-    if (platform !== 'win32') {
-      chmodSync(targetPath, 0o755);
-    }
-    if (process.platform === 'darwin' && platform === 'darwin') {
-      try {
-        await $`xattr -dr com.apple.quarantine ${targetPath}`.quiet();
-      } catch {
-        // No quarantine xattr is fine
-      }
-    }
-    if (process.platform === 'win32') {
-      const escaped = targetPath.replace(/'/g, "''");
-      try {
-        await $`powershell -NoProfile -ExecutionPolicy Bypass -Command "Unblock-File -LiteralPath '${escaped}'"`.quiet();
-      } catch {
-        // Unblock is best-effort; MOTW may already be absent
-      }
-    }
-    await Bun.write(stampPath, `${OFFICECLI_VERSION}\n`);
-    console.log(`  officecli installed to ${targetPath} ✓`);
-  } finally {
-    rmSync(tempDir, { recursive: true, force: true });
-  }
-}
-
-/** Fetch every desktop officecli binary so Mac/Windows installers can be built from either host. */
-export async function downloadOfficecliDesktopTargets(
-  base: Omit<BuildConfig, 'platform' | 'arch'>,
-): Promise<void> {
-  for (const target of OFFICECLI_DESKTOP_TARGETS) {
-    await downloadOfficecli({ ...base, ...target });
   }
 }
 
