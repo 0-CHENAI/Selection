@@ -34,6 +34,7 @@ import {
   shouldInvalidateSkillsCacheForTool,
   skillMutationFromToolEvent,
 } from '../storage.ts';
+import { BUNDLED_OFFICECLI_SKILL_SLUGS, getBundledOfficecliSkillsDir } from '../../utils/officecli.ts';
 
 // ============================================================
 // Temp Directory Setup
@@ -568,18 +569,24 @@ describe('loadAllSkills', () => {
 describe('bundled skills', () => {
   it('keeps bundled skills callable while hiding every one from user-facing lists', () => {
     const dirs = getBundledSkillDirectories();
-    expect(dirs.some(dir => existsSync(join(dir, 'office', 'SKILL.md')))).toBe(true);
+    expect(dirs.some(dir => existsSync(join(dir, 'officecli', 'SKILL.md')))).toBe(true);
 
     const all = loadAllSkills(workspaceRoot);
     expect(filterUserFacingSkills(all).some(item => item.source === 'bundled')).toBe(false);
-    expect(all.some(item => item.slug === 'officecli')).toBe(false);
-    expect(all.some(item => item.slug === 'ppt-design')).toBe(false);
-    expect(all.some(item => item.slug === 'office-business')).toBe(false);
+    for (const slug of BUNDLED_OFFICECLI_SKILL_SLUGS) {
+      expect(all.some(item => item.slug === slug && item.source === 'bundled')).toBe(false);
+    }
 
-    const office = loadSkillBySlug(workspaceRoot, 'office');
-    expect(office).toBeTruthy();
-    expect(office!.source).toBe('bundled');
-    expect(all.find(item => item.slug === 'office')?.source).toBe('bundled');
+    const router = loadSkillBySlug(workspaceRoot, 'officecli');
+    expect(router).toBeTruthy();
+    expect(router!.source).toBe('bundled');
+    expect(all.find(item => item.slug === 'officecli')?.source).toBe('bundled');
+
+    const privateGuidesDir = getBundledOfficecliSkillsDir();
+    expect(privateGuidesDir).toBeTruthy();
+    for (const slug of BUNDLED_OFFICECLI_SKILL_SLUGS) {
+      expect(existsSync(join(privateGuidesDir!, slug, 'SKILL.md'))).toBe(true);
+    }
   });
 });
 

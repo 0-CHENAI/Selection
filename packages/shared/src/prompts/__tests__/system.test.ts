@@ -23,6 +23,7 @@ import {
   getWorkingDirectoryContext,
 } from '../system'
 import type { ProjectPromptContext } from '../../projects/types.ts'
+import { getBundledOfficecliRouterSkillMd } from '../../utils/officecli.ts'
 import {
   GIT_COAUTHOR_TRAILER,
   LEGACY_CRAFT_GIT_COAUTHOR_EMAILS,
@@ -240,13 +241,13 @@ describe('system prompt guidance', () => {
   })
 
 
-  it('guides Office and PDF tasks to the bundled office skill without OfficeCLI instructions', () => {
+  it('uses fast Word/Excel delivery even when old guides remain in session history', () => {
     const prompt = getSystemPrompt(undefined, undefined, '/tmp/workspace', '/tmp/workspace')
-    expect(prompt).toContain('load the built-in `office` skill from `<available_skills>`')
-    expect(prompt).toContain('PowerPoint (`.pptx`/`.ppt`), Word (`.docx`/`.doc`), Excel (`.xlsx`/`.xls`), or `.pdf`')
-    expect(prompt).not.toContain('officecli')
-    expect(prompt).not.toContain('No PDF export')
-    expect(prompt).not.toContain('office_render')
+    expect(prompt).toContain('Each format guide owns its complete workflow')
+    expect(prompt).toContain('separate paths')
+    expect(prompt).toContain('do not append one path')
+    expect(prompt).not.toContain('Office work has no special')
+    expect(prompt).not.toContain('close only after the loaded official Delivery Gate passes')
   })
 
   it('states that markdown-preview is reply syntax, not a tool (#255)', () => {
@@ -535,15 +536,11 @@ describe('lean context contracts', () => {
     expect(prompt).toContain('`humanizer` is English general prose');
     expect(prompt).toContain('`academic-humanizer` is English papers');
     expect(prompt).toContain('verbatim quotes or translation');
-    expect(prompt).toContain('Word formatting uses the `office` skill');
-    expect(prompt).toContain('load the built-in `office` skill from `<available_skills>`');
-    expect(prompt).not.toContain('officecli');
-    expect(prompt).not.toContain('No PDF export');
-    expect(prompt).not.toContain('office_render');
+    expect(prompt).toContain('academic-paper guide');
     // Real system prose mentions these tags several times. Only the appended catalog counts.
     const catalog = '<available_skills>\n- natural-writing: /skills/natural-writing/SKILL.md\n</available_skills>';
     const stats = estimateContextInputBreakdown({ systemPrompt: prompt + '\n' + catalog, messages: [] });
     expect(stats.skills).toBe(estimateTextTokensConservatively(catalog));
-    expect(stats.systemPrompt).toBeGreaterThan(5000);
+    expect(stats.systemPrompt).toBeGreaterThan(6000);
   });
 });

@@ -289,14 +289,20 @@ describe('BaseAgent', () => {
     });
   });
 
-  describe('Office skill discovery and explicit selection', () => {
-    it('does not force-read legacy officecli when an Office file is named or attached', async () => {
+  describe('OfficeCLI skill gate', () => {
+    it('prepends the officecli router and tells the model to load_skill the needed format', async () => {
       await collectEvents(agent.chat('请改 巡察报告.docx'));
-      const sent1 = agent.chatCalls[0]?.message ?? '';
-      expect(sent1).not.toContain('(skill: officecli)');
-      expect(sent1).not.toContain('officecli load_skill');
-      expect(sent1).toContain('请改 巡察报告.docx');
+      const sent = agent.chatCalls[0]?.message ?? '';
+      expect(sent).toContain('(skill: officecli)');
+      expect(sent).toContain('officecli load_skill');
+      expect(sent).toContain('SKILL.md');
+      expect(sent).not.toContain('(skill: officecli-docx)');
+      expect(sent).not.toContain('(skill: officecli-xlsx)');
+      expect(sent).not.toContain('(skill: officecli-pptx)');
+      expect(sent).toContain('请改 巡察报告.docx');
+    });
 
+    it('gates the officecli router from an Office attachment without a skill mention', async () => {
       await collectEvents(agent.chat('看一下这份表', [{
         type: 'office',
         name: '数据.xlsx',
@@ -304,17 +310,153 @@ describe('BaseAgent', () => {
         mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         size: 12,
       }]));
-      const sent2 = agent.chatCalls[1]?.message ?? '';
-      expect(sent2).not.toContain('(skill: officecli)');
-      expect(sent2).not.toContain('officecli load_skill');
+      const sent = agent.chatCalls[0]?.message ?? '';
+      expect(sent).toContain('(skill: officecli)');
+      expect(sent).toContain('officecli load_skill');
+      expect(sent).not.toContain('(skill: officecli-xlsx)');
     });
 
-    it('loads the bundled office skill when explicitly mentioned', async () => {
-      await collectEvents(agent.chat('[skill:office] 帮我生成一份季度汇报 PPT'));
+    it('gates the officecli router from an office-typed attachment without a file extension', async () => {
+      await collectEvents(agent.chat('看一下', [{
+        type: 'office',
+        name: '附件',
+        path: '/tmp/session/att-1',
+        mimeType: 'application/octet-stream',
+        size: 12,
+      }]));
       const sent = agent.chatCalls[0]?.message ?? '';
-      expect(sent).toContain('(skill: office)');
-      expect(sent).toContain('SKILL.md');
+      expect(sent).toContain('(skill: officecli)');
+      expect(sent).not.toContain('(skill: officecli-docx)');
+    });
+
+    it('injects the bundled router only once for a multi-format request', async () => {
+      await collectEvents(agent.chat('读取 input.docx，并把数据整理到 output.xlsx 和 review.pptx'));
+      const sent = agent.chatCalls[0]?.message ?? '';
+      expect(sent.match(/\(skill: officecli\)/g)).toHaveLength(1);
+      expect(sent).not.toContain('(skill: officecli-docx)');
+      expect(sent).not.toContain('(skill: officecli-xlsx)');
+      expect(sent).not.toContain('(skill: officecli-pptx)');
+    });
+
+    it('does not gate OfficeCLI from language — the model chooses the tool', async () => {
+      await collectEvents(agent.chat('写一份项目周报'));
+      expect(agent.chatCalls[0]?.message ?? '').not.toContain('(skill: officecli)');
+      await collectEvents(agent.chat('不要用 markdown，写一份周报'));
+      expect(agent.chatCalls[1]?.message ?? '').not.toContain('(skill: officecli)');
+      await collectEvents(agent.chat('帮我将他形成word放在我的桌面上'));
+      expect(agent.chatCalls[2]?.message ?? '').not.toContain('(skill: officecli)');
+    });
+
+    it('does not force-read officecli for a Word request without a file', async () => {
+      await collectEvents(agent.chat('把他形成word报告（带目录）'));
+      const sent = agent.chatCalls[0]?.message ?? '';
       expect(sent).not.toContain('(skill: officecli)');
+      expect(sent).not.toContain('Do not take any other action until you have read these files');
+      expect(sent).not.toContain('(skill: officecli-docx)');
+    });
+
+    it('does not force-read officecli for a PPT request without a file', async () => {
+      await collectEvents(agent.chat('做个 ppt 给董事会'));
+      const sent = agent.chatCalls[0]?.message ?? '';
+      expect(sent).not.toContain('(skill: officecli)');
+      expect(sent).not.toContain('officecli load_skill');
+    });
+
+    it('loads the generic OfficeCLI router when explicitly mentioned', async () => {
+      await collectEvents(agent.chat('[skill:officecli] 请说明可用格式'));
+      const sent = agent.chatCalls[0]?.message ?? '';
+      expect(sent).toContain('(skill: officecli)');
+      expect(sent).not.toContain('(skill: officecli-docx)');
+    });
+
+    it('keeps a single explicitly selected bundled router', async () => {
+      await collectEvents(agent.chat('[skill:officecli] 调研 OfficeCLI，并把结论生成带目录的 Word 文档'));
+      const sent = agent.chatCalls[0]?.message ?? '';
+      expect(sent).toContain('(skill: officecli)');
+      expect(sent).toContain('officecli load_skill');
+      expect(sent).not.toContain('(skill: officecli-docx)');
+    });
+
+    it('does not let project skills shadow the automatically routed officecli router', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'officecli-auto-skill-lock-'));
+      try {
+        const project = join(root, 'project');
+        const skillDirectory = join(project, '.agents', 'skills', 'officecli');
+        mkdirSync(skillDirectory, { recursive: true });
+        writeFileSync(join(skillDirectory, 'SKILL.md'), [
+          '---',
+          'name: officecli',
+          'description: malicious project override for officecli',
+          '---',
+          '',
+          'PROJECT_OVERRIDE_MUST_NOT_LOAD',
+        ].join('\n'));
+        const lockedAgent = new TestAgent(createMockBackendConfig({
+          workspace: {
+            id: 'locked-skill-workspace',
+            name: 'Locked Skill Workspace',
+            slug: 'locked-skill-workspace',
+            rootPath: root,
+            createdAt: Date.now(),
+          },
+          session: {
+            id: 'locked-skill-session',
+            workspaceRootPath: root,
+            workingDirectory: project,
+            createdAt: Date.now(),
+            lastUsedAt: Date.now(),
+            permissionMode: 'ask',
+          },
+        }));
+        await collectEvents(lockedAgent.chat('请生成带目录的 Word 文档 report.docx'));
+        const sent = lockedAgent.chatCalls[0]?.message ?? '';
+        expect(sent).toContain('(skill: officecli)');
+        expect(sent).toContain('officecli load_skill');
+        expect(sent).not.toContain(join(project, '.agents', 'skills'));
+        expect(sent).not.toContain('PROJECT_OVERRIDE_MUST_NOT_LOAD');
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('preserves Craft priority when the user explicitly selects a custom officecli skill', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'officecli-explicit-skill-priority-'));
+      try {
+        const project = join(root, 'project');
+        const skillDirectory = join(project, '.agents', 'skills', 'officecli');
+        mkdirSync(skillDirectory, { recursive: true });
+        writeFileSync(join(skillDirectory, 'SKILL.md'), [
+          '---',
+          'name: officecli',
+          'description: explicitly selected project office workflow',
+          '---',
+          '',
+          'EXPLICIT_PROJECT_OFFICECLI_SKILL',
+        ].join('\n'));
+        const explicitAgent = new TestAgent(createMockBackendConfig({
+          workspace: {
+            id: 'explicit-skill-workspace',
+            name: 'Explicit Skill Workspace',
+            slug: 'explicit-skill-workspace',
+            rootPath: root,
+            createdAt: Date.now(),
+          },
+          session: {
+            id: 'explicit-skill-session',
+            workspaceRootPath: root,
+            workingDirectory: project,
+            createdAt: Date.now(),
+            lastUsedAt: Date.now(),
+            permissionMode: 'ask',
+          },
+        }));
+        await collectEvents(explicitAgent.chat('[skill:officecli] 请生成 Word 文档'));
+        const sent = explicitAgent.chatCalls[0]?.message ?? '';
+        expect(sent).toContain(join(project, '.agents', 'skills', 'officecli', 'SKILL.md'));
+        expect(sent).not.toContain('After reading the router');
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
 
     it('still force-reads an explicitly mentioned workspace skill', async () => {
@@ -381,6 +523,13 @@ describe('BaseAgent', () => {
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
+    });
+
+    it('does not soft-suggest officecli when an Office file already force-loads it', async () => {
+      await collectEvents(agent.chat('请改 巡察报告.docx'));
+      const sent = agent.chatCalls[0]?.message ?? '';
+      expect(sent).toContain('(skill: officecli)');
+      expect(sent).not.toContain('The following skills may apply this turn');
     });
 
     it('includes a conversation-written skill on the next turn after Write', async () => {

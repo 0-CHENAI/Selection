@@ -1,8 +1,6 @@
-Third-party runtimes and libraries bundled with Selection
-=========================================================
+Third-party runtimes bundled with Selection
+==========================================
 
-Git 2.56.1
-----------
 Git 2.56.1 is licensed under the GNU General Public License v2.
 See git/COPYING in this directory.
 
@@ -15,88 +13,9 @@ See git/COPYING in this directory.
   (https://github.com/git-for-windows/git). MinGit is not used because
   Selection's Windows agent shell requires bash.exe.
 
-CPython 3.12.16
----------------
 CPython 3.12.16 is provided by python-build-standalone
 (https://github.com/astral-sh/python-build-standalone) under the
 Python Software Foundation License. See python/LICENSE in this
-directory. Selection ships CPython 3.12 with preinstalled offline
-Office and data-analysis packages so `CRAFT_OFFICE_PYTHON -s`,
-`uv run --python 3.12`, and `python3` work offline.
-
-@deepseek-ai/libreoffice-kit 0.2.4 (MPL-2.0 Section 3.2(a) Notice)
-------------------------------------------------------------------
-Selection bundles unmodified packages from `@deepseek-ai/libreoffice-kit@0.2.4`
-together with the single target-platform native engine package for the
-installed desktop architecture (`@deepseek-ai/libreoffice-kit-win32-x64`,
-`@deepseek-ai/libreoffice-kit-darwin-arm64`, `@deepseek-ai/libreoffice-kit-darwin-x64`,
-or `@deepseek-ai/libreoffice-kit-linux-x64-glibc`).
-
-  Packaged locations covered by MPL-2.0:
-    resources/app/node_modules/@deepseek-ai/libreoffice-kit
-    resources/app/node_modules/@deepseek-ai/libreoffice-kit-*
-
-  License and Source Code Availability (MPL-2.0 Section 3.2(a)):
-    Portions of `@deepseek-ai/libreoffice-kit` and its native LibreOffice
-    engine are subject to the Mozilla Public License Version 2.0 (MPL-2.0),
-    including `fontdefs.cxx` (MPL-2.0 / Apache-2.0) and the prebuilt
-    LibreOffice Core engine binaries. Selection distributes these files
-    unmodified as external dependencies under `resources/app/node_modules/`.
-
-    Corresponding Source Form is publicly available at:
-      - Adapter & packaging repository:
-        https://github.com/deepseek-ai/dsh-libreoffice-kit (tag 0.2.4)
-      - LibreOffice Core upstream repository & pinned commit:
-        https://github.com/LibreOffice/core.git
-        commit bce0998afefdbc355585ca324285661a2170ba77
-      - Exact build metadata, upstream revision, and patch set retained in
-        the packaged engine directory:
-        resources/app/node_modules/@deepseek-ai/libreoffice-kit-<platform>/sources/core-source.json
-        resources/app/node_modules/@deepseek-ai/libreoffice-kit-<platform>/sources/core-changes.patch
-        resources/app/node_modules/@deepseek-ai/libreoffice-kit-<platform>/sources/core.json
-
-    Full license and third-party attribution texts are retained unmodified in:
-      - resources/app/node_modules/@deepseek-ai/libreoffice-kit/LICENSE
-      - resources/app/node_modules/@deepseek-ai/libreoffice-kit/NOTICE
-      - resources/app/node_modules/@deepseek-ai/libreoffice-kit-<platform>/licenses/LibreOffice-MPL-2.0.txt
-      - resources/app/node_modules/@deepseek-ai/libreoffice-kit-<platform>/licenses/DeepSeek-Harness-MIT.txt
-      - resources/app/node_modules/@deepseek-ai/libreoffice-kit-<platform>/licenses/LibreOffice-third-party.html
-
-  Companion runtime JavaScript / FFI packages bundled alongside LibreOffice Kit:
-    - koffi 3.1.1 (Windows x64 only) - MIT License (https://github.com/Koromix/koffi)
-    - fontkit 2.0.4 - MIT License (https://github.com/foliojs/fontkit)
-    - saxes 6.0.0 - ISC License (https://github.com/lddubeau/saxes)
-    - fflate 0.8.2 - MIT License (https://github.com/101arrowz/fflate)
-
-Preinstalled Python Office & Data-Analysis Libraries
-----------------------------------------------------
-The bundled CPython 3.12 runtime preinstalls the following open-source Python
-packages (along with their transitive dependencies and package `*.dist-info`
-license metadata inside `site-packages`):
-
-  Office Tri-Suite Authoring & XML/Image/PDF Tooling:
-    - python-pptx   - MIT License (https://github.com/scanny/python-pptx)
-    - python-docx   - MIT License (https://github.com/python-openxml/python-docx)
-    - openpyxl      - MIT License (https://foss.heptapod.net/openpyxl/openpyxl)
-    - XlsxWriter    - BSD-2-Clause License (https://github.com/jmcnamara/XlsxWriter)
-    - lxml          - BSD-3-Clause License (https://github.com/lxml/lxml)
-    - Pillow        - MIT-CMU / HPND License (https://github.com/python-pillow/Pillow)
-    - pypdf         - BSD-3-Clause License (https://github.com/py-pdf/pypdf)
-    - defusedxml    - Python Software Foundation License 2.0 (https://github.com/tiran/defusedxml)
-    - pypdfium2     - Apache-2.0 / BSD-3-Clause License (bundles PDFium under BSD-3-Clause / Apache-2.0; https://github.com/pypdfium2-team/pypdfium2)
-    - markitdown    - MIT License (https://github.com/microsoft/markitdown)
-
-  Numerical Computing, Data Analysis & Charting:
-    - numpy         - BSD-3-Clause License (https://github.com/numpy/numpy)
-    - pandas        - BSD-3-Clause License (https://github.com/pandas-dev/pandas)
-    - matplotlib    - Matplotlib License (PSF-based; https://github.com/matplotlib/matplotlib)
-
-  Bundled Document-Tool & Transitive Support Libraries:
-    - et-xmlfile    - MIT License
-    - fonttools     - MIT License
-    - img2pdf       - LGPL-3.0-or-later License
-    - click         - BSD-3-Clause License
-    - diff-match-patch - Apache-2.0 License
-    - icalendar     - BSD-2-Clause License
-    - python-dateutil - Apache-2.0 / BSD-3-Clause License
-    - tzdata        - Apache-2.0 License
+directory. This is the same CPython distribution uv uses; Selection
+ships it inside the installer so `uv run --python 3.12` and `python3`
+work offline.
