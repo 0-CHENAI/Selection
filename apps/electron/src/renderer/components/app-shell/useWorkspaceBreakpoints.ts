@@ -14,7 +14,6 @@ export function useWorkspaceBreakpoints(
   const isAutoCompact = useContainerBreakpoint(workspaceFrame, 768)
   const isDesktopSplit = hasTrailingPanel && !isAutoCompact
   const navigatorAndChat = PANEL_EDGE_INSET + navigatorWidth + PANEL_GAP + DRAWER_MIN_CHAT_WIDTH
-  const hideSplitSidebar = useContainerBreakpoint(shell, isDesktopSplit ? navigatorAndChat + sidebarWidth : null)
-  const hideSplitNavigator = useContainerBreakpoint(shell, isDesktopSplit ? navigatorAndChat : null)
-  return { isAutoCompact, hideSplitSidebar, hideSplitNavigator }
+  const hideSplitNavigation = useContainerBreakpoint(shell, isDesktopSplit ? navigatorAndChat + sidebarWidth : null)
+  return { isAutoCompact, hideSplitNavigation }
 }

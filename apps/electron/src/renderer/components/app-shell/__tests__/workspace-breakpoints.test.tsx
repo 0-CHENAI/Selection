@@ -25,24 +25,24 @@ it('collapses desktop columns independently of the window-level mobile controls'
     last = useWorkspaceBreakpoints(frame, shell, preview, 220, 300)
     return null
   }
-  function check(windowWidth: number, shellWidth: number, mobile: boolean, hideSidebar: boolean, hideNavigator: boolean) {
+  function check(windowWidth: number, shellWidth: number, mobile: boolean, hideSplitNavigation: boolean) {
     act(() => {
       widths.set(frame.current, windowWidth)
       widths.set(shell.current, shellWidth)
       for (const notify of callbacks) notify()
     })
-    expect(last).toEqual({ isAutoCompact: mobile, hideSplitSidebar: hideSidebar, hideSplitNavigator: hideNavigator })
+    expect(last).toEqual({ isAutoCompact: mobile, hideSplitNavigation })
   }
   try {
     act(() => { tree = create(<Probe preview />) })
-    check(1562, 1140, false, false, false)
-    check(1562, 767, false, true, false)
-    check(1562, 668, false, true, true)
-    check(1562, 420, false, true, true)
-    check(1562, 1140, false, false, false)
-    check(732, 732, true, false, false)
+    check(1562, 1140, false, false)
+    check(1562, 767, false, true)
+    check(1562, 668, false, true)
+    check(1562, 420, false, true)
+    check(1562, 1140, false, false)
+    check(732, 732, true, false)
     act(() => { tree!.update(<Probe preview={false} />) })
-    check(1562, 1562, false, false, false)
+    check(1562, 1562, false, false)
   } finally {
     act(() => tree?.unmount())
     if (original) Object.defineProperty(globalThis, 'ResizeObserver', original)

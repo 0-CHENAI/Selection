@@ -22,6 +22,8 @@
  * feel rather than a CSS reflow.
  */
 
+import { useTranslation } from 'react-i18next'
+import { PopoverContent } from '@/components/ui/popover'
 import { useRef, useEffect } from 'react'
 import { useAtomValue } from 'jotai'
 import { motion, useReducedMotion } from 'motion/react'
@@ -49,6 +51,7 @@ const COMPACT_PANEL_TOP_GAP = 8
 interface PanelStackContainerProps {
   sidebarSlot: React.ReactNode
   sidebarWidth: number
+  floatingNavigation?: { sidebarWidth: number; navigatorWidth: number }
   navigatorSlot: React.ReactNode
   navigatorWidth: number
   isSidebarAndNavigatorHidden: boolean
@@ -62,6 +65,7 @@ interface PanelStackContainerProps {
 
 export function PanelStackContainer({
   sidebarSlot,
+  floatingNavigation,
   sidebarWidth,
   navigatorSlot,
   navigatorWidth,
@@ -71,6 +75,7 @@ export function PanelStackContainer({
   isResizing,
   immersive = false,
 }: PanelStackContainerProps) {
+  const { t } = useTranslation()
   const panelStack = useAtomValue(panelStackAtom)
   const focusedPanelId = useAtomValue(focusedPanelIdAtom)
   const focusedRoute = useAtomValue(focusedPanelRouteAtom)
@@ -226,7 +231,7 @@ export function PanelStackContainer({
           style={{ overflowX: 'clip', overflowY: 'visible' }}
         >
           <div className="h-full" style={{ width: sidebarWidth }}>
-            {sidebarSlot}
+            {!floatingNavigation && sidebarSlot}
           </div>
         </motion.div>
 
@@ -252,7 +257,7 @@ export function PanelStackContainer({
           }}
         >
           <div className="h-full" style={{ width: navigatorWidth }}>
-            {navigatorSlot}
+            {!floatingNavigation && navigatorSlot}
           </div>
         </motion.div>
 
@@ -282,6 +287,22 @@ export function PanelStackContainer({
           ))
         )}
       </motion.div>
+      {floatingNavigation && (
+        <PopoverContent
+          align="start"
+          sideOffset={8}
+          aria-label={t('shortcuts.category.navigation')}
+          data-floating-navigation=""
+          className="flex overflow-hidden rounded-xl bg-background p-0"
+          style={{
+            width: floatingNavigation.sidebarWidth + floatingNavigation.navigatorWidth,
+            height: 'min(640px, var(--radix-popover-content-available-height))',
+          }}
+        >
+          <div className="shrink-0 border-r border-border py-2">{sidebarSlot}</div>
+          <div className="min-w-0 flex-1">{navigatorSlot}</div>
+        </PopoverContent>
+      )}
     </div>
   )
 }

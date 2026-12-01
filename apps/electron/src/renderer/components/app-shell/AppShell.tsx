@@ -29,6 +29,7 @@ import {
 } from "lucide-react"
 // SessionStatusIcons no longer used - icons come from dynamic sessionStatuses
 import { SourceAvatar } from "@/components/ui/source-avatar"
+import { Popover } from "@/components/ui/popover"
 import { TopBar } from "./TopBar"
 import { SquarePenRounded } from "../icons/SquarePenRounded"
 import { McpIcon } from "../icons/McpIcon"
@@ -280,10 +281,10 @@ function AppShellContent({
   })
 
   const shellRef = useRef<HTMLDivElement>(null)
-  const { isAutoCompact, hideSplitSidebar, hideSplitNavigator } = useWorkspaceBreakpoints(
+  const { isAutoCompact, hideSplitNavigation } = useWorkspaceBreakpoints(
     workspaceFrameRef, shellRef, hasTrailingPanel, sidebarWidth, sessionListWidth,
   )
-  const effectiveSidebarAndNavigatorHidden = isSidebarAndNavigatorHidden || isAutoCompact || hideSplitNavigator
+  const effectiveSidebarAndNavigatorHidden = isSidebarAndNavigatorHidden || isAutoCompact || hideSplitNavigation
 
   const [isResizing, setIsResizing] = React.useState<'sidebar' | 'session-list' | null>(null)
   const [sidebarHandleY, setSidebarHandleY] = React.useState<number | null>(null)
@@ -310,14 +311,18 @@ function AppShellContent({
     isMultiSelect: isMultiSelectActive,
   })
   const chromeHidden = effectiveSidebarAndNavigatorHidden || immersiveLayout
+  const [navigationOpen, setNavigationOpen] = useState(false)
+  useEffect(() => {
+    if (!hideSplitNavigation) setNavigationOpen(false)
+  }, [hideSplitNavigation])
   const collapsedWidths = immersiveDisplayWidths(
     {
       sidebar: isSidebarVisible ? sidebarWidth : 0,
       navigator: sessionListWidth,
     },
-    immersiveLayout || isSidebarAndNavigatorHidden,
+    chromeHidden,
   )
-  const displayedSidebarWidth = isAutoCompact || hideSplitSidebar ? 0 : collapsedWidths.sidebar
+  const displayedSidebarWidth = collapsedWidths.sidebar
   const store = useStore()
   const panelStack = useAtomValue(panelStackAtom)
   const panelCount = useAtomValue(panelCountAtom)
@@ -349,6 +354,12 @@ function AppShellContent({
     navigateToSession(sessionId)
   }, [store, setFocusedPanel, navigateToSession])
 
+  const selectListedSession = useCallback((sessionId: string) => {
+    setNavigationOpen(false)
+    if (panelCount > 1) navigateToSessionInPanel(sessionId)
+    else navigateToSession(sessionId)
+  }, [panelCount, navigateToSessionInPanel, navigateToSession])
+
   const sessionsContext = React.useMemo(() => {
     if (isSessionsNavigation(navState)) {
       return {
@@ -360,7 +371,7 @@ function AppShellContent({
   }, [navState])
 
   const sessionFilter = sessionsContext?.filter ?? null
-  const displayedNavigatorWidth = isAutoCompact ? sessionListWidth : hideSplitNavigator ? 0 : collapsedWidths.navigator
+  const displayedNavigatorWidth = isAutoCompact ? sessionListWidth : collapsedWidths.navigator
   // Redirect any legacy persisted/deep-linked `ppt` or `office/*` routes into the unified session list.
   useEffect(() => {
     if (!isSessionsNavigation(navState)) return
@@ -1972,6 +1983,7 @@ function AppShellContent({
 
   return (
     <AppShellProvider value={appShellContextValue}>
+      <Popover open={hideSplitNavigation && navigationOpen} onOpenChange={setNavigationOpen}>
         {/* === TOP BAR === */}
         <CreationJobsHost
           workspaceId={activeWorkspaceId}
@@ -1998,6 +2010,7 @@ function AppShellContent({
           canGoForward={canGoForward}
           onToggleSidebar={handleToggleImmersiveMode}
           onToggleFocusMode={handleToggleImmersiveMode}
+          showNavigationTrigger={hideSplitNavigation}
           immersive={immersivePressed}
           afterWorkspace={isSessionsNavigation(navState) ? (
             <BoardListToggle className={isAutoCompact ? '[&_svg]:hidden' : undefined} value={workModeView} onChange={mode => { void switchWorkModeView(mode) }} />
@@ -2249,7 +2262,7 @@ function AppShellContent({
           navigatorSlot={
             <div
               data-work-mode-transition="list"
-              style={{ width: isAutoCompact ? '100%' : sessionListWidth }}
+              style={{ width: isAutoCompact || hideSplitNavigation ? '100%' : sessionListWidth }}
               className="h-full flex flex-col min-w-0 relative z-panel"
             >
             <PanelHeader
@@ -2481,7 +2494,7 @@ function AppShellContent({
                   labelFilterMap={labelFilter}
                   projectFilter={projectFilter}
                   focusedSessionId={focusedSessionId}
-                  onNavigateToSession={panelCount > 1 ? navigateToSessionInPanel : undefined}
+                  onNavigateToSession={selectListedSession}
                   hasPendingPrompt={hasPendingPrompt}
                   activeChatMatchInfo={chatMatchInfo}
                 />
@@ -2495,6 +2508,7 @@ function AppShellContent({
             )}
             </div>
           }
+          floatingNavigation={hideSplitNavigation ? { sidebarWidth, navigatorWidth: sessionListWidth } : undefined}
           navigatorWidth={displayedNavigatorWidth}
           isSidebarAndNavigatorHidden={effectiveSidebarAndNavigatorHidden}
           immersive={immersiveLayout}
@@ -2828,6 +2842,7 @@ function AppShellContent({
 
       <MessagingDialogHost workspaceId={remoteWorkspaceId ?? activeWorkspaceId} />
 
+      </Popover>
     </AppShellProvider>
   )
 }

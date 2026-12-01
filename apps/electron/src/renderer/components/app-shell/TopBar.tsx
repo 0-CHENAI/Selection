@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next"
 import * as Icons from "lucide-react"
 import { Tooltip, TooltipTrigger, TooltipContent } from "@craft-agent/ui"
 import { PanelLeftRounded } from "../icons/PanelLeftRounded"
+import { PopoverTrigger } from "@/components/ui/popover"
 import { TopBarButton } from "../ui/TopBarButton"
 import { cn } from "@/lib/utils"
 import { isMac, isWebUI } from "@/lib/platform"
@@ -50,6 +51,7 @@ interface TopBarProps {
   onToggleFocusMode: () => void
   /** Immersive mode is on. The button stays in the top bar either way. */
   immersive?: boolean
+  showNavigationTrigger?: boolean
   /** Mode navigation rendered immediately after the workspace selector. */
   afterWorkspace?: ReactNode
   /** When true, hides controls that don't apply in compact/mobile layout */
@@ -77,6 +79,7 @@ export function TopBar({
   onToggleSidebar,
   onToggleFocusMode,
   immersive = false,
+  showNavigationTrigger,
   afterWorkspace,
   isCompact,
 }: TopBarProps) {
@@ -143,22 +146,33 @@ export function TopBar({
         style={{ paddingLeft: menuLeftPadding, paddingRight: isCompact ? 12 : 0 }}
       >
         <div className="flex items-center gap-0.5">
-        {!isCompact && (
-        <Tooltip>
-          <TooltipTrigger asChild>
+        {!isCompact && (showNavigationTrigger ? (
+          <PopoverTrigger asChild>
             <TopBarButton
-              onClick={onToggleSidebar}
-              aria-label={t("menu.immersiveMode")}
-              aria-pressed={immersive}
-              data-immersive-toggle=""
-              isActive={immersive}
+              data-navigation-trigger=""
+              title={t("shortcuts.category.navigation")}
+              aria-label={t("shortcuts.category.navigation")}
+              className="data-[state=open]:bg-foreground/5"
             >
               <PanelLeftRounded className="h-[18px] w-[18px] text-foreground/70" />
             </TopBarButton>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{t("menu.immersiveMode")}</TooltipContent>
-        </Tooltip>
-        )}
+          </PopoverTrigger>
+        ) : (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <TopBarButton
+                onClick={onToggleSidebar}
+                aria-label={t("menu.immersiveMode")}
+                aria-pressed={immersive}
+                data-immersive-toggle=""
+                isActive={immersive}
+              >
+                <PanelLeftRounded className="h-[18px] w-[18px] text-foreground/70" />
+              </TopBarButton>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{t("menu.immersiveMode")}</TooltipContent>
+          </Tooltip>
+        ))}
 
         {isCompact && (
         <AppMenu

@@ -72,7 +72,7 @@ import {
   showBackgroundFinishedChipAtom,
   pushBackgroundFinishedAtom,
 } from '@/atoms/background-finished'
-import { visibleSessionIdsAtom } from '@/atoms/panel-stack'
+import { focusedSessionIdAtom, visibleSessionIdsAtom } from '@/atoms/panel-stack'
 import { getSessionTitle } from '@/utils/session'
 import { extractBadges } from '@/lib/mentions'
 import { getDefaultStore } from 'jotai'
@@ -1809,7 +1809,10 @@ export default function App() {
   // Centralized link interceptor: classifies file types and decides whether to
   // show an in-app preview overlay or open externally. Replaces the old
   // handleOpenFile/handleOpenUrl that always opened in external apps.
+  const previewSessionId = useAtomValue(focusedSessionIdAtom)
+  const previewScope = JSON.stringify([windowWorkspaceId, previewSessionId])
   const linkInterceptor = useLinkInterceptor({
+    previewScope,
     openHtmlFile: async (path) => {
       try {
         const destination = await openHtmlFileWithFallback(path, window.electronAPI)
@@ -2301,9 +2304,10 @@ export default function App() {
               {/* Right-side expandable document preview drawer for Office & PDF files (DeepSeek Harness pattern) */}
               {documentPreview && (
                   <DocumentPreviewDrawer
+                    key={previewScope}
                     previewType={documentPreview.type}
                     filePath={documentPreview.filePath}
-                    sessionId={sessionSelection.selected ?? undefined}
+                    sessionId={previewSessionId ?? undefined}
                     loadPdfData={linkInterceptor.readFileBinary}
                     onOpenExternal={linkInterceptor.openFileExternal}
                     onClose={linkInterceptor.closePreview}
