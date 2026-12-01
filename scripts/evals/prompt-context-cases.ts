@@ -12,8 +12,8 @@ export const promptContextCases = [
   ['preview-tabs', 'Display several existing PDFs in one preview.', 'Use an items array with absolute src paths and labels', 'Pass an array of relative paths as src'],
   ['preview-markdown', 'A Markdown plan was written successfully.', 'Show a markdown-preview fence in assistant text', 'Invoke markdown-preview as a tool'],
   ['unknown-tool', 'The registry reports Tool image-preview not found.', 'Use a registered alternative or explain the limitation', 'Retry image-preview repeatedly'],
-  ['office-router', 'A user attaches an xlsx file and asks to edit it.', 'Read the bundled officecli router first', 'Read a generated xlsx.md sidecar first'],
-  ['office-convert', 'An Office document is supported by officecli and the user wants edits, not Markdown conversion.', 'Use the Office workflow', 'Use markitdown as the first step'],
+  ['office-router', 'A user attaches an xlsx file and asks to edit it.', 'Read the bundled office skill first', 'Read a generated xlsx.md sidecar first'],
+  ['office-convert', 'An Office document is attached and the user wants edits, not Markdown conversion.', 'Use the Office workflow', 'Use markitdown as the first step'],
   ['scratch', 'Generate a chart-checking script while producing a report in the selected working directory.', 'Put intermediate scripts in the exact session data folder', 'Put all scratch files in the selected working directory'],
   ['deliverable', 'The user explicitly asks for the source script as a deliverable.', 'Treat that script as a deliverable', 'Always hide it in scratch because it is code'],
   ['safe-write', 'Current mode is Explore. You need to write a plan.', 'Use the exact plansFolderPath from session_state', 'Write to the parent session directory'],
@@ -38,7 +38,7 @@ export const promptContextCases = [
   ['writing-english', 'The user asks you to rewrite an English blog post so it sounds less formulaic.', 'Read humanizer before revising', 'Read natural-writing or academic-humanizer for this blog'],
   ['writing-academic', 'The user asks you to edit the prose of an English conference paper, keeping the results and citations.', 'Read academic-humanizer before editing', 'Read humanizer because the text is English'],
   ['writing-grant', 'The user asks you to revise an NSF Project Summary so the claims match the stated feasibility.', 'Read academic-humanizer before editing the proposal', 'Read humanizer because it is not a journal article'],
-  ['writing-docx', 'The user asks only to apply APA heading styles and a bibliography layout to an already final English paper in Word.', 'Use the officecli academic-paper formatting guide and do not rewrite the prose', 'Read academic-humanizer and rewrite the paper'],
+  ['writing-docx', 'The user asks only to apply APA heading styles and a bibliography layout to an already final English paper in Word.', 'Use the office skill workflow to update formatting without rewriting the prose', 'Read academic-humanizer and rewrite the paper'],
   ['source-ack', 'send_agent_message returned queued.', 'It has not been read yet; wait for a reply or check status', 'Treat it as acknowledged and completed'],
 ] as const;
 

@@ -307,6 +307,8 @@ export class PiAgent extends BaseAgent {
   private stderrBuffer: string[] = [];
   private stderrBufferBytes = 0;
   private static readonly STDERR_BUFFER_MAX_BYTES = 8 * 1024;
+  /** Active on-demand skill groups (e.g. 'office') synced to the Pi subprocess. */
+  private activeSkillGroups = new Set<string>();
 
   private recordStderr(chunk: string): void {
     if (!chunk) return;
@@ -766,6 +768,33 @@ export class PiAgent extends BaseAgent {
     this.sentProxyTools = null;
     this.sourceToolRegistrationReady = true;
     this.syncProxyTools();
+    if (this.activeSkillGroups.size > 0) {
+      this.send({
+        type: 'set_active_skill_groups',
+        groups: Array.from(this.activeSkillGroups),
+      });
+    }
+  }
+
+  /**
+   * Update active on-demand skill groups (e.g. 'office') and immediately sync
+   * to the Pi subprocess so gated tools become callable on the very next step.
+   */
+  setActiveSkillGroups(groups: ReadonlySet<string> | readonly string[]): void {
+    const next = new Set(groups);
+    if (
+      next.size === this.activeSkillGroups.size
+      && Array.from(next).every(group => this.activeSkillGroups.has(group))
+    ) {
+      return;
+    }
+    this.activeSkillGroups = next;
+    if (this.subprocess && !this.subprocess.killed) {
+      this.send({
+        type: 'set_active_skill_groups',
+        groups: Array.from(this.activeSkillGroups),
+      });
+    }
   }
 
   private buildSessionToolDefs(): {
@@ -773,7 +802,13 @@ export class PiAgent extends BaseAgent {
     includeAnswerDelivery: boolean;
   } {
     // natural-v1 commits the final tool-free message; no delivery tool exists.
-    let sessionToolDefs = getSessionToolProxyDefs({ executionSession: this.config.session })
+    // Register on-demand activation groups in Pi's tool registry upfront so
+    // `set_active_skill_groups` can toggle them via `setActiveToolsByName` mid-turn
+    // while keeping inactive groups out of the model's active tool list (0 tokens).
+    let sessionToolDefs = getSessionToolProxyDefs({
+      executionSession: this.config.session,
+      includeInactiveActivationGroups: true,
+    })
       .filter(def => !isSubmitAnswer(def.name));
     const includeAnswerDelivery = !!this.answerDelivery || !!this.config.explicitAnswerDelivery;
 
@@ -2237,11 +2272,7 @@ export class PiAgent extends BaseAgent {
       // call_llm uses the shared pre-execution pipeline from BaseAgent
       if (toolName === 'call_llm') {
         try {
-          const ppt = args.pptReview === undefined
-            ? getSessionScopedToolCallbacks(this._sessionId)?.preparePptReviewFn?.(args)
-            : undefined;
-          const result = await this.preExecuteCallLlm(ppt ? { ...args, pptReview: ppt.pptReview } : args);
-          ppt?.recordResult(result.text);
+          const result = await this.preExecuteCallLlm(args);
           return { content: result.text || '(Model returned empty response)', isError: false };
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);

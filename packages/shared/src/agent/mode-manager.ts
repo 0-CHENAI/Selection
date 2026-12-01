@@ -2020,6 +2020,7 @@ export function shouldAllowToolInMode(
   if (SESSION_TOOL_NAMES.has(toolName)) {
     const safeAllowedSessionTools = getSessionSafeAllowedToolNames({
       includeDeveloperFeedback: FEATURE_FLAGS.developerFeedback,
+      includeInactiveActivationGroups: true,
     });
 
     if (safeAllowedSessionTools.has(toolName)) {
@@ -2044,6 +2045,7 @@ export function shouldAllowToolInMode(
       const safeAllowedSessionTools = getSessionSafeAllowedToolNames({
         prefix: 'mcp__session__',
         includeDeveloperFeedback: FEATURE_FLAGS.developerFeedback,
+        includeInactiveActivationGroups: true,
       });
 
       if (safeAllowedSessionTools.has(toolName)) {

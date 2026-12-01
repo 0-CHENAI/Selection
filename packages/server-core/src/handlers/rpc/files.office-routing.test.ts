@@ -8,7 +8,7 @@ describe('Office attachment storage routing', () => {
     expect(source).not.toContain("from 'markitdown-js'");
     expect(source).not.toContain('new MarkItDown()');
     expect(source).not.toContain('Converted Office file to markdown');
-    expect(source).toContain('agent can invoke markitdown against storedPath on demand');
+    expect(source).toContain('bundled Python libraries or markitdown on demand');
     expect(source).toContain("if (attachment.type === 'image') {");
     expect(source).toContain('PDFs and Office files use');
   });

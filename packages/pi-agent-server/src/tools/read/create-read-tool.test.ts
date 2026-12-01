@@ -188,7 +188,7 @@ describe('Selection Pi read tool', () => {
     const mismatch = text?.type === 'text' ? text.text : ''
     expect(mismatch).toContain('image_capability_mismatch')
     expect(mismatch).toContain('Do not OCR')
-    expect(mismatch).toContain('leave G4 blocked')
+    expect(mismatch).toContain('visual inspection')
   })
 
   it('uses the same pixel budget for a full original attachment and a crop', async () => {

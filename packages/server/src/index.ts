@@ -43,7 +43,13 @@ import type { WsRpcTlsOptions } from '@craft-agent/server-core/transport'
 import { registerCoreRpcHandlers, cleanupSessionFileWatchForClient } from '@craft-agent/server-core/handlers/rpc'
 import { SessionManager, setSessionPlatform, setSessionRuntimeHooks } from '@craft-agent/server-core/sessions'
 import { initModelRefreshService, setFetcherPlatform } from '@craft-agent/server-core/model-fetchers'
-import { setSearchPlatform, setImageProcessor } from '@craft-agent/server-core/services'
+import {
+  setSearchPlatform,
+  setImageProcessor,
+  createOfficeKitService,
+  getOfficeKitService,
+  setOfficeKitService,
+} from '@craft-agent/server-core/services'
 import type { HandlerDeps } from '@craft-agent/server-core/handlers'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { applyHostTools, ensureUserPythonVenv, resolveHostTools } from '@craft-agent/server-core/runtime'
@@ -204,6 +210,11 @@ const instance = await (async () => {
         })
         setSearchPlatform(platform)
         setImageProcessor(platform.imageProcessor)
+        setOfficeKitService(createOfficeKitService({
+          cacheDir: join(CONFIG_DIR, 'cache', 'office-kit'),
+          fontMetadataCacheDirectory: join(CONFIG_DIR, 'cache', 'libreoffice-font-meta'),
+          extraSearchRoots: [bundledAssetsRoot, process.cwd()],
+        }))
       },
       initModelRefreshService: () => initModelRefreshService(async (slug, connection) => {
         const manager = getCredentialManager()
@@ -344,6 +355,16 @@ if (!isLocalBind && instance.protocol === 'ws') {
       '     1. Set CRAFT_RPC_TLS_CERT and CRAFT_RPC_TLS_KEY to enable wss://\n' +
       '     2. Pass --allow-insecure-bind to override (NOT recommended for production)\n'
     )
+    const officeKit = getOfficeKitService()
+    if (officeKit) {
+      try {
+        await officeKit.dispose()
+      } catch (error) {
+        console.error('[office-kit] dispose failed:', error)
+      } finally {
+        setOfficeKitService(null)
+      }
+    }
     await instance.stop()
     process.exit(1)
   }
@@ -357,6 +378,16 @@ const shutdown = async () => {
       await messagingHandle.dispose()
     } catch (error) {
       console.error('[messaging] dispose failed:', error)
+    }
+  }
+  const officeKit = getOfficeKitService()
+  if (officeKit) {
+    try {
+      await officeKit.dispose()
+    } catch (error) {
+      console.error('[office-kit] dispose failed:', error)
+    } finally {
+      setOfficeKitService(null)
     }
   }
   await instance.stop()

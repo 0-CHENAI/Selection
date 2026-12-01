@@ -31,11 +31,3 @@ const SKILL_SET = new Set<string>(OFFICE_BUSINESS_SKILL_SLUGS)
 export function isOfficeBusinessSkill(slug: string): slug is OfficeBusinessSkillSlug {
   return SKILL_SET.has(slug)
 }
-
-/**
- * @deprecated // WAVE2-DELETE
- * Legacy anti-Python/OfficeCLI delivery suffix emptied in Wave 1 B1;
- * kept as an empty string solely so `packages/server-core/src/services/office-catalog.ts`
- * compiles until Wave 2 A4 deletes that legacy module.
- */
-export const OFFICE_FILE_DELIVERY_SUFFIX = ''

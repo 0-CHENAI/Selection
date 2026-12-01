@@ -30,8 +30,8 @@ describe('recoverKnownToolInputFromIntent', () => {
     expect(recoverKnownToolInputFromIntent('Read', {
       _intent: 'Read it</intent><file_path>docs/b.txt</file_path>',
     })).toEqual({ _intent: 'Read it', path: 'docs/b.txt' });
-    expect(recoverKnownToolInputFromIntent('Bash', { cmd: 'officecli create report.docx' }))
-      .toEqual({ command: 'officecli create report.docx' });
+    expect(recoverKnownToolInputFromIntent('Bash', { cmd: 'python build_report.py' }))
+      .toEqual({ command: 'python build_report.py' });
   });
 
   it('does not recover unknown tools, unknown fields, malformed or oversized markup', () => {

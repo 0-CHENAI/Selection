@@ -52,8 +52,8 @@ export function createIsolatedShell(directory: string, options: { denyExternalBr
       '/bin/bash', '--noprofile', '--norc', '-c')
   } else { dispose(); return undefined }
   if (process.platform === 'darwin' && options.denyExternalBrowsers) {
-    // Applies to descendants too, including browsers spawned inside OfficeCLI
-    // or Python. Deny before exec, so Chrome never starts and cannot crash.
+    // Applies to descendants too, including browsers spawned inside document
+    // tools or Python. Deny before exec, so Chrome never starts and cannot crash.
     prefix[1] += ' (deny process-exec (regex #".*/([Gg]oogle [Cc]hrome[^/]*|[Cc]hrome[^/]*|[Cc]hromium[^/]*|[Ff]irefox[^/]*|[Mm]icrosoft [Ee]dge[^/]*|[Ss]afari[^/]*|[Mm][Ss][Ee]dge[^/]*)(/.*)?$"))'
   }
   const environment = (env?: NodeJS.ProcessEnv) => ({

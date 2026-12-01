@@ -21,7 +21,7 @@ const prose: ChartSkillCandidate = {
 }
 
 const bundled: ChartSkillCandidate = {
-  slug: 'officecli-data-dashboard',
+  slug: 'office-data-dashboard',
   source: 'bundled',
   metadata: { name: 'Dashboard', description: 'CSV to dashboard and data visualization.' },
 }

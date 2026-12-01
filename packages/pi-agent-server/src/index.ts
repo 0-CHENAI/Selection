@@ -152,7 +152,6 @@ import { resolveImageSendPolicy } from '../../shared/src/utils/image-send-size.t
 import { resolveModelImageProcessingOptions } from './tools/read/image-processing.ts';
 import { fitToolResultImages } from './tool-result-images.ts';
 import { describePromptImages } from '../../shared/src/utils/image-input.ts';
-import { isBundledOfficecliLoadSkillCommand } from '../../shared/src/utils/officecli.ts';
 import { getSourceSlugForTool } from '../../shared/src/sources/guide-content.ts';
 import {
   formatSourceGuidePreparationResult,
@@ -253,6 +252,7 @@ type InboundMessage =
   | InitMessage
   | { type: 'prompt'; presentationProtocol?: 'native' | 'marker-v1' | 'legacy'; answerRunId?: string; answerRecovery?: boolean; answerCoordinationOnly?: boolean; id: string; message: string; userTextOffset?: number; systemPrompt: string; images?: Array<{ type: 'image'; data: string; mimeType: string }> }
   | { type: 'register_tools'; tools: ProxyToolDef[] }
+  | { type: 'set_active_skill_groups'; groups: string[] }
   | { type: 'tool_execute_response'; requestId: string; result: ProxyToolExecutionResult }
   | { type: 'model_request_granted'; requestId: string; error?: string }
   | {
@@ -505,6 +505,34 @@ let activeSpawnTools: ToolDefinition<any, any>[] = [];
 
 // Proxy tool definitions from main process
 let proxyToolDefs: ProxyToolDef[] = [];
+let registeredToolNames: string[] = [];
+let activeSkillGroups = new Set<string>();
+let currentAnswerCoordinationOnly: boolean | undefined;
+
+function computeActiveToolNames(allNames: readonly string[]): string[] {
+  const gatedGroups = new Map<string, string>();
+  for (const def of proxyToolDefs) {
+    if (def.activationGroup) {
+      gatedGroups.set(def.name, def.activationGroup);
+    }
+  }
+  return allNames.filter(name => {
+    const group = gatedGroups.get(name);
+    return !group || activeSkillGroups.has(group);
+  });
+}
+
+function applyActiveSkillGroupsToSession(): void {
+  if (!piSession) return;
+  const sourceNames = registeredToolNames.length > 0 ? registeredToolNames : piSession.getActiveToolNames();
+  const baseTools = computeActiveToolNames(sourceNames);
+  unscopedToolNames = baseTools;
+  piSession.setActiveToolsByName(answerTurnToolNames(baseTools, {
+    runId: answerRunId,
+    recovery: answerRecovery,
+    coordinationOnly: currentAnswerCoordinationOnly,
+  }));
+}
 
 // Flag: proxy tools changed since last session creation — session needs recreation
 let toolsChanged = false;
@@ -935,8 +963,8 @@ async function ensureSession(): Promise<AgentSession> {
     spawnHook: context => ({ ...context, env: githubShellEnvironment(context.env) }),
   }), 'unknown');
   if (isolatedShell && process.platform === 'win32') {
-    bashTool.description = 'Execute a Windows cmd.exe command in the current working directory. Use cmd.exe syntax, not Bash: use && for sequencing, double quotes for paths, and %NAME% for environment variables. Do not use export, source, POSIX quoting, printf, or heredocs. For complex scripts or OfficeCLI batch JSON, write a file first and invoke it with python, node, or officecli batch --input. Returns stdout and stderr.';
-    bashTool.promptSnippet = 'Execute Windows cmd.exe commands (python, officecli, node, bun)';
+    bashTool.description = 'Execute a Windows cmd.exe command in the current working directory. Use cmd.exe syntax, not Bash: use && for sequencing, double quotes for paths, and %NAME% for environment variables. Do not use export, source, POSIX quoting, printf, or heredocs. For complex scripts, write a file first and invoke it with python -s, node, or bun. Returns stdout and stderr.';
+    bashTool.promptSnippet = 'Execute Windows cmd.exe commands (python, node, bun)';
     bashTool.promptGuidelines = ['Use cmd.exe syntax in this isolated worker. You can inspect PI_* environment variables for current model and session details.'];
   }
   if (process.platform === 'win32') {
@@ -1066,6 +1094,8 @@ async function ensureSession(): Promise<AgentSession> {
   installGoogleToolSchemaSanitizer(session);
   applyCompactionPolicy(session.model, true);
   piSession = session;
+  registeredToolNames = toolAllowlist;
+  session.setActiveToolsByName(computeActiveToolNames(registeredToolNames));
 
   toolsChanged = false;
   debugLog(`Created Pi session: ${session.sessionId} (${wrappedAll.length} tools)`);
@@ -1280,11 +1310,8 @@ function wrapSingleTool(
       const result = withExecutionOutcome(executed, failed && !screenshot ? 'unknown' : 'completed');
 
       // Preserve full source guides and explicit history access contracts.
-      const command = typeof inputObj.command === 'string' ? inputObj.command : '';
-      const preserveBundledOfficecliGuide = /bash/i.test(sdkToolName)
-        && isBundledOfficecliLoadSkillCommand(command);
       const preserveContextSource = tool.name === 'session_history' || tool.name === 'task_context';
-      if (!preserveContextSource && !preserveBundledOfficecliGuide && initConfig) {
+      if (!preserveContextSource && initConfig) {
         try {
           return await compactToolResult(result, {
             toolName: sdkToolName, input: inputObj, intent, userRequest: currentUserMessage,
@@ -1400,15 +1427,15 @@ function buildProxyTools(): ToolDefinition<any, any>[] {
         }));
 
         if (acceptsTurnCompletion(executionName, result)) answerAccepted = true;
-        const officeRender = executionName === 'mcp__session__office_render';
+        const documentRender = executionName === 'mcp__session__document_render';
         const { content, blockedImages } = await fitToolResultImages(
           normalizeProxyToolContent(result.content),
           currentImageProcessingOptions(),
           {
             signal,
-            // Bundled Bun on Windows can stall starting a Worker after an Office render reply.
-            preferInProcess: process.platform === 'win32' && officeRender,
-            enforceModelLimits: officeRender,
+            // Bundled Bun on Windows can stall starting a Worker after a document render reply.
+            preferInProcess: process.platform === 'win32' && documentRender,
+            enforceModelLimits: documentRender,
           },
         );
         return {
@@ -2176,12 +2203,12 @@ async function handlePrompt(msg: Extract<InboundMessage, { type: 'prompt' }>): P
     }
 
     const session = await ensureSession();
-    if (unscopedToolNames) {
-      session.setActiveToolsByName(unscopedToolNames);
-      unscopedToolNames = undefined;
-    }
-    unscopedToolNames = session.getActiveToolNames();
-    session.setActiveToolsByName(answerTurnToolNames(unscopedToolNames, {
+    currentAnswerCoordinationOnly = msg.answerCoordinationOnly;
+    const baseToolNames = computeActiveToolNames(
+      registeredToolNames.length > 0 ? registeredToolNames : session.getActiveToolNames(),
+    );
+    unscopedToolNames = baseToolNames;
+    session.setActiveToolsByName(answerTurnToolNames(baseToolNames, {
       runId: answerRunId, recovery: answerRecovery, coordinationOnly: msg.answerCoordinationOnly,
     }));
     // Force the Craft-built system prompt onto the Pi session. Direct assignment
@@ -2307,6 +2334,12 @@ function handleRegisterTools(msg: Extract<InboundMessage, { type: 'register_tool
     toolsChanged = true;
     debugLog('Proxy tools changed — session will be recreated on next prompt');
   }
+}
+
+function handleSetActiveSkillGroups(msg: Extract<InboundMessage, { type: 'set_active_skill_groups' }>): void {
+  activeSkillGroups = new Set(Array.isArray(msg.groups) ? msg.groups.filter((g): g is string => typeof g === 'string' && g.length > 0) : []);
+  debugLog(`Active skill groups updated: [${Array.from(activeSkillGroups).join(', ')}]`);
+  applyActiveSkillGroupsToSession();
 }
 
 function handleToolExecuteResponse(msg: Extract<InboundMessage, { type: 'tool_execute_response' }>): void {
@@ -2672,6 +2705,10 @@ async function processMessage(msg: InboundMessage): Promise<void> {
 
     case 'register_tools':
       handleRegisterTools(msg);
+      break;
+
+    case 'set_active_skill_groups':
+      handleSetActiveSkillGroups(msg);
       break;
 
     case 'tool_execute_response':

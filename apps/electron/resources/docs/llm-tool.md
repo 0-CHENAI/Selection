@@ -55,9 +55,9 @@ attachments: [{ path: "/logs/app.log", startLine: 1000, endLine: 1500 }]
 attachments: ["/src/component.tsx", "/designs/mockup.png"]
 ```
 
-Slide and page screenshots for PowerPoint visual QA use this path only when `imageInput` in `<session_state>` is `enabled` (or this call accepts the image). Put the PNG, JPEG, or WebP in `attachments`. If image input is unavailable, the call reports the image capability error and G4 stays blocked.
+Slide and page screenshots for document visual inspection use this path only when `imageInput` in `<session_state>` is `enabled` (or this call accepts the image). Put the PNG, JPEG, or WebP in `attachments`. If image input is unavailable, the call reports `image_capability_mismatch`.
 
-Do not OCR or run a Swift/Vision/tesseract script in place of image input. For slide visual QA, report image_capability_mismatch and leave G4 blocked.
+Do not OCR or run a Swift/Vision/tesseract script in place of image input when visual inspection is required; report `image_capability_mismatch` instead.
 
 ### Line Ranges
 
