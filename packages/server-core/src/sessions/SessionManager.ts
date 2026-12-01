@@ -7809,6 +7809,9 @@ export class SessionManager implements ISessionManager {
     managed.streamingTurnId = undefined
     managed.streamingPhase = undefined
     managed.streamingStartedAt = undefined
+    if (!isUserTaskContinuation && !options?.hidden) {
+      managed.answerDelivery = undefined
+    }
     managed.processingGeneration++
     this.prepareSpawnQualificationCredentials(
       managed,
@@ -8016,6 +8019,12 @@ export class SessionManager implements ISessionManager {
     } else {
       managed.answerDelivery = undefined
       agent.configureAnswerDelivery?.(undefined)
+      if (!isUserTaskContinuation && !options?.hidden) {
+        delete userMessage.answerProtocol
+        delete userMessage.answerRunId
+        delete userMessage.answerRoutingVersion
+        delete userMessage.answerRecoveryAttempted
+      }
     }
     sendSpan.mark('agent.ready')
 
@@ -11063,6 +11072,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
 
     if (reason === 'complete' && hasNonEmptyFinalResponse) {
       this.commitRegenerateTransaction(managed)
+      this.persistSession(managed)
       return { reason, rolledBack: false }
     }
 
@@ -11076,6 +11086,7 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     managed.streamingTurnId = undefined
     managed.streamingPhase = undefined
     managed.streamingStartedAt = undefined
+    managed.answerDelivery = undefined
     managed.sdkSessionId = transaction.originalSdkSessionId
     managed.branchContextStrategy = transaction.originalBranchContextStrategy
     managed.branchFromSdkSessionId = transaction.originalBranchFromSdkSessionId
@@ -11344,6 +11355,9 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
 
     try {
       if (completionReason === 'complete' && didReceiveNewFinalMessage && !regenerateOutcome.rolledBack) {
+        // Flush any queued post-commit snapshot before metadata helpers read-modify-write session.jsonl.
+        await this.flushSession(sessionId)
+        if (!ownsCompletion()) return
         if (isViewing) {
           // User is watching - mark as read immediately
           await this.markSessionRead(sessionId)
@@ -11455,6 +11469,9 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
         // real `task_completed` will arrive when the agent actually finishes.
         backgroundTasksAlive: this.keepBackgroundTasksAlive,
       }, managed.workspace.id)
+      if (managed.answerDelivery?.generation === generation) {
+        managed.answerDelivery = undefined
+      }
 
       // Tasks Conductor seam: signal true completion (queue empty) with the stop
       // reason + this turn's final assistant message, so the Conductor can advance
@@ -15438,8 +15455,9 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
 
   private sendEvent(event: SessionEvent, workspaceId?: string): void {
     if (event.type === 'complete' || event.type === 'text_delta' || event.type === 'tool_start' || event.type === 'tool_result' || event.type === 'answer_preview' || event.type === 'text_complete') {
-      const state = this.sessions.get(event.sessionId)?.answerDelivery
-      if (state && (!event.answerRunId || event.answerRunId === state.runId)) {
+      const managed = this.sessions.get(event.sessionId)
+      const state = managed?.answerDelivery
+      if (state && state.generation === managed.processingGeneration && (!event.answerRunId || event.answerRunId === state.runId)) {
         event = { ...event, answerRunId: state.runId, answerRoutingVersion: state.answerRoutingVersion,
           ...(event.type !== 'answer_preview' && event.type !== 'complete' ? { answerProtocol: 'explicit-v1' as const } : {}) }
       }

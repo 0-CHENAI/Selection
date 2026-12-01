@@ -83,9 +83,23 @@ export function handleComplete(
   if (event.answerRoutingVersion === 1 && event.answerRunId) {
     const ownerIndex = session.messages.findLastIndex(m => m.role === 'user' && !m.hidden && !m.isQueued)
     const owner = session.messages[ownerIndex]
-    const latestRun = session.messages.slice(ownerIndex).findLast(m => m.answerRunId)?.answerRunId
-    const belongsToEarlierTurn = session.messages.slice(0, ownerIndex).some(m => m.answerRunId === event.answerRunId)
-    if (owner && !belongsToEarlierTurn && (!latestRun || latestRun === event.answerRunId)) {
+    const turnSlice = ownerIndex >= 0 ? session.messages.slice(ownerIndex) : []
+    const latestRun = turnSlice.findLast(m => m.answerRunId)?.answerRunId
+    const belongsToEarlierTurn = ownerIndex > 0 && session.messages.slice(0, ownerIndex).some(m => m.answerRunId === event.answerRunId)
+    // Do not tag a turn that already completed with a non-explicit-v1 (streaming)
+    // final answer — e.g., when a stale completion arrives after a rollback.
+    const hasNonExplicitFinal = turnSlice.slice(1).some(m =>
+      m.role === 'assistant'
+      && !m.hidden
+      && m.isIntermediate === false
+      && !m.isStreaming
+      && !m.isPending
+      && !m.answerProtocol
+      && !m.answerRunId
+      && !m.answerCommitted
+      && !m.answerPreview,
+    )
+    if (owner && !belongsToEarlierTurn && !hasNonExplicitFinal && (!latestRun || latestRun === event.answerRunId)) {
       updatedMessages = updatedMessages.map(m => m.id === owner.id
         ? { ...m, answerProtocol: 'explicit-v1' as const, answerRoutingVersion: 1 as const, answerRunId: event.answerRunId } : m)
     }
@@ -1260,11 +1274,24 @@ export function handleMessagesTruncated(
     return { state, effects: [] }
   }
 
+  const keptMessages = session.messages.slice(0, keepIdx + 1)
+  const keptOwner = keptMessages[keepIdx]
+  // Any explicit-v1 routing metadata on the target user message belongs to the
+  // replaced attempt. Clear it so a regenerated streaming turn (or a new
+  // explicit-v1 run) cannot inherit a stale answerRunId/answerRoutingVersion.
+  if (
+    keptOwner?.role === 'user'
+    && (keptOwner.answerProtocol || keptOwner.answerRunId || keptOwner.answerRoutingVersion !== undefined)
+  ) {
+    const { answerProtocol: _protocol, answerRunId: _runId, answerRoutingVersion: _version, ...cleanOwner } = keptOwner
+    keptMessages[keepIdx] = cleanOwner
+  }
+
   return {
     state: {
       session: {
         ...session,
-        messages: session.messages.slice(0, keepIdx + 1),
+        messages: keptMessages,
         // Regenerating reuses the existing user prompt and skips `user_message`,
         // which is the event that normally sets isProcessing. Enter the same
         // running state as a fresh send so the input shows Stop immediately.

@@ -1018,27 +1018,71 @@ export function groupMessagesByTurn(messages: Message[], options: GroupTurnsOpti
   const deliveredRuns = new Set<string>()
   const submittedRuns = new Set<string>()
   let activeRunId: string | undefined
-  const structuredRuns = new Set(messages.filter(m => m.answerRoutingVersion === 1 && m.answerRunId).map(m => m.answerRunId))
+  const sortedInput = [...messages].sort((a, b) => a.timestamp - b.timestamp)
+  // A regenerated streaming/legacy answer may follow a stored user message that
+  // still carries an explicit-v1 run ID from a superseded attempt. When no
+  // non-user message in that turn belongs to that explicit-v1 run and a
+  // non-explicit final assistant response exists, do not inherit the stale run.
+  const supersededUsers = new Set<Message>()
+  for (let i = 0; i < sortedInput.length; i++) {
+    const owner = sortedInput[i]
+    if (!owner || owner.role !== 'user' || owner.hidden || owner.isQueued || !owner.answerRunId) continue
+    const runId = owner.answerRunId
+    let hasRunActivity = false
+    let hasNonExplicitFinal = false
+    for (let j = i + 1; j < sortedInput.length; j++) {
+      const candidate = sortedInput[j]!
+      if (candidate.role === 'user' && !candidate.hidden && !candidate.isQueued) break
+      if (candidate.hidden) continue
+      if (
+        candidate.answerRunId === runId
+        || candidate.answerProtocol === 'explicit-v1'
+        || candidate.answerCommitted
+        || candidate.answerPreview
+      ) {
+        hasRunActivity = true
+        break
+      }
+      if (
+        candidate.role === 'assistant'
+        && !isThinkingText(candidate)
+        && candidate.isIntermediate === false
+        && !candidate.answerProtocol
+        && !candidate.answerRunId
+        && !candidate.answerCommitted
+        && !candidate.answerPreview
+      ) {
+        hasNonExplicitFinal = true
+      }
+    }
+    if (!hasRunActivity && hasNonExplicitFinal) supersededUsers.add(owner)
+  }
+  const structuredRuns = new Set(
+    sortedInput
+      .filter(m => !supersededUsers.has(m) && m.answerRoutingVersion === 1 && m.answerRunId)
+      .map(m => m.answerRunId),
+  )
   // Committed answer text per run, so commentary that turns out to be the
   // drafted opening of the final answer can be folded into the final card.
   const committedAnswerByRun = new Map<string, string>()
   const committedHeadingByRun = new Map<string, string>()
-  for (const message of messages) {
+  for (const message of sortedInput) {
     if (!message.hidden && !message.isQueued && isAuthoritativeCommit(message)) {
       committedAnswerByRun.set(message.answerRunId, message.content.trim())
       const heading = messageHeadings(message)[0]
       if (heading) committedHeadingByRun.set(message.answerRunId, heading)
     }
   }
-  const protocolMessages = [...messages].sort((a, b) => a.timestamp - b.timestamp).flatMap(message => {
+  const protocolMessages = sortedInput.flatMap(message => {
     if (message.answerPreview && options.isSessionProcessing === false) return []
     if (message.hidden && message.role !== 'user') return []
     if (message.role === 'user' && !message.hidden && !message.isQueued) activeRunId = undefined
     // A regenerated answer may use marker-v1 while the stored user message
     // still carries an explicit-v1 run ID from its previous generation.
     if (message.presentationProtocol === 'marker-v1') activeRunId = undefined
-    if (message.answerRunId) activeRunId = message.answerRunId
-    const runId = message.answerRunId ?? activeRunId
+    const effectiveAnswerRunId = supersededUsers.has(message) ? undefined : message.answerRunId
+    if (effectiveAnswerRunId) activeRunId = effectiveAnswerRunId
+    const runId = effectiveAnswerRunId ?? activeRunId
     // A historical commit may contain only the tool's receipt. It cannot
     // replace the draft or close the run, even when marked answerCommitted.
     if (message.role === 'assistant' && message.answerProtocol === 'explicit-v1'
