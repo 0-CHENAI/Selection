@@ -31,7 +31,6 @@ import { useAtomValue, useSetAtom } from 'jotai'
 import { openMessagingPairingAtom } from '@/atoms/messaging'
 import { handoverReviewSessionAtom } from '@/atoms/handover'
 import { navigate, routes } from '@/lib/navigate'
-import { officeSessionRoute, officeSessionSection } from '@/components/office/office-home'
 import { extractLabelId, toggleLabelInList } from '@craft-agent/shared/labels'
 import { sessionMetaMapAtom, type SessionMeta } from '@/atoms/sessions'
 
@@ -151,9 +150,8 @@ export function useSessionMenuActions({
   }, [sessionId, t])
 
   const openInNewPanel = React.useCallback(() => {
-    // Office sessions stay on their PPT / Word / Excel route. Ordinary sessions stay on All Sessions.
-    navigate(officeSessionSection(item) ? officeSessionRoute(item) : routes.view.allSessions(sessionId), { newPanel: true })
-  }, [item, sessionId])
+    navigate(routes.view.allSessions(sessionId), { newPanel: true })
+  }, [sessionId])
 
   const viewHandover = () => {
     navigate(routes.view.allSessions(sessionId))

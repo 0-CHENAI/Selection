@@ -143,6 +143,7 @@ import { useAnnotationCancelRestore } from '../annotations/use-annotation-cancel
 import { AcceptPlanDropdown } from './AcceptPlanDropdown'
 import { CompactAcceptPlanDrawer } from './CompactAcceptPlanDrawer'
 import { parseSkillUsedMarkers } from './skill-used-markers'
+import { formatOfficeToolSummary, isOfficeDocumentTool, stripLegacyPptG4Blocks } from './office-tool-summary'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -558,6 +559,10 @@ function getToolDisplayName(name: string): string {
     'list_background_tasks': 'List Background Tasks',
     'send_agent_message': 'Send Agent Message',
     'spawn_session': 'Spawn Session',
+    'document_render': 'Document Render',
+    'document_convert': 'Document Convert',
+    'document_recalculate': 'Document Recalculate',
+    'load_workspace_dependencies': 'Load Office Tools',
   }
 
   return localizedToolLabel(stripped) || displayNames[stripped] || stripped
@@ -1677,11 +1682,13 @@ function ActivityRow({ activity, onOpenDetails, isLastChild, sessionFolderPath, 
 
   // Intent for MCP tools, description for Bash commands
   const intentOrDescription = activity.intent || (activity.toolInput?.description as string | undefined)
-  const inputSummary = formatToolInput(activity.toolInput, activity.toolName, sessionFolderPath)
+  const officeSummary = formatOfficeToolSummary(activity.toolName, activity.content, activity.toolInput)
+  const inputSummary = officeSummary ? '' : formatToolInput(activity.toolInput, activity.toolName, sessionFolderPath)
   const diffStats = computeEditWriteDiffStats(activity.toolName, activity.toolInput)
   const isComplete = activity.status === 'completed' || activity.status === 'error'
   const isBackgrounded = activity.status === 'backgrounded'
   const orchestrationSummary = formatOrchestrationToolSummary(activity.toolName, activity.content)
+  const toolResultSummary = orchestrationSummary ?? officeSummary
 
   // For backgrounded tasks, show task/shell ID and elapsed time
   const backgroundInfo = isBackgrounded
@@ -1739,10 +1746,13 @@ function ActivityRow({ activity, onOpenDetails, isLastChild, sessionFolderPath, 
                 )}
               </span>
             )}
-            {orchestrationSummary && (
-              <span className="truncate min-w-0 max-w-[420px]">
+            {toolResultSummary && (
+              <span
+                className="truncate min-w-0 max-w-[420px]"
+                data-testid={isOfficeDocumentTool(activity.toolName) ? 'office-tool-summary' : undefined}
+              >
                 <span className="opacity-60"> · </span>
-                <span>{orchestrationSummary}</span>
+                <span>{toolResultSummary}</span>
               </span>
             )}
           </>
@@ -1822,10 +1832,13 @@ function ActivityRow({ activity, onOpenDetails, isLastChild, sessionFolderPath, 
             )}
           </span>
         )}
-        {!isMcpOrApiTool && orchestrationSummary && (
-          <span className="truncate min-w-0 max-w-[420px]">
+        {!isMcpOrApiTool && toolResultSummary && (
+          <span
+            className="truncate min-w-0 max-w-[420px]"
+            data-testid={isOfficeDocumentTool(activity.toolName) ? 'office-tool-summary' : undefined}
+          >
             <span className="opacity-60"> · </span>
-            <span>{orchestrationSummary}</span>
+            <span>{toolResultSummary}</span>
           </span>
         )}
         {/* Background task info (task/shell ID + elapsed time) */}
@@ -2269,9 +2282,12 @@ export function ResponseCard({
     }
     return [...merged.values()]
   }, [turnSources, sourceSummary.sources])
-  // Keep the model's answer verbatim. Source-section detection may enrich the
-  // source panel, but it must never erase text from the visible reply.
-  const responseText = parsedSkillUsage.content
+  // Keep the model's answer verbatim (stripping only legacy persisted <ppt_g4> gate tags).
+  // Source-section detection may enrich the source panel, but must never erase visible prose.
+  const responseText = useMemo(
+    () => stripLegacyPptG4Blocks(parsedSkillUsage.content),
+    [parsedSkillUsage.content],
+  )
   const deliveredArtifacts = useMemo(
     () => extractDeliveredResponseArtifacts(artifactVersions),
     [artifactVersions],
