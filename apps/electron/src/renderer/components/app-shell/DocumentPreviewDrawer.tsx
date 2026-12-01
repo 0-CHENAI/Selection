@@ -24,6 +24,8 @@ import {
 } from '@craft-agent/ui'
 import { fetchOfficePdfPreview, type OfficePdfPreviewPayload } from '@/lib/office-pdf-preview'
 import { cn } from '@/lib/utils'
+import { PanelResizeHandle } from './PanelResizeHandle'
+import { PANEL_EDGE_INSET, RADIUS_EDGE, RADIUS_INNER } from './panel-constants'
 import {
   computeDocumentDrawerLayout,
   DRAWER_MIN_WIDTH,
@@ -251,73 +253,76 @@ export function DocumentPreviewDrawer({
   const isOverlay = layout.mode === 'overlay'
 
   return (
-    <aside
-      data-testid="document-preview-drawer"
-      data-preview-mode={layout.mode}
-      aria-label={isZh ? '文档预览' : 'Document preview'}
+    <div
       className={cn(
-        'flex flex-col min-w-0 min-h-0 bg-background overflow-hidden',
-        isOverlay
-          ? 'absolute inset-0 z-modal border-t border-foreground/10 shadow-strong'
-          : 'relative shrink-0 h-full border-l border-foreground/10 shadow-middle',
+        'flex min-w-0 min-h-0',
+        isOverlay ? 'absolute inset-0 z-modal' : 'relative shrink-0',
         !isResizing && !isOverlay && 'transition-[width] duration-150 ease-out',
       )}
-      style={isOverlay ? undefined : { width: layout.width }}
+      style={isOverlay ? undefined : {
+        width: layout.width,
+        paddingRight: PANEL_EDGE_INSET,
+        paddingBottom: PANEL_EDGE_INSET,
+      }}
     >
-      {/* Left-edge drag resize handle (docked side-by-side mode only) */}
       {!isOverlay && (
-        <div
+        <PanelResizeHandle
+          standalone
+          className="z-panel"
           role="separator"
           aria-orientation="vertical"
           aria-label={isZh ? '调整预览栏宽度' : 'Resize preview panel'}
           data-testid="document-preview-resize-handle"
           onMouseDown={handleResizePointerDown}
           onDoubleClick={handleResizeDoubleClick}
-          className="group absolute inset-y-0 left-0 z-20 w-2 -translate-x-1/2 cursor-col-resize flex items-center justify-center"
-        >
-          <div
-            className={cn(
-              'h-full w-[2px] transition-colors',
-              isResizing
-                ? 'bg-accent/70'
-                : 'bg-transparent group-hover:bg-foreground/20',
-            )}
-          />
-        </div>
+        />
       )}
+      <aside
+        data-testid="document-preview-drawer"
+        data-preview-mode={layout.mode}
+        aria-label={isZh ? '文档预览' : 'Document preview'}
+        className={cn(
+          'flex flex-1 flex-col min-w-0 min-h-0 bg-background overflow-hidden',
+          isOverlay ? 'border-t border-foreground/10 shadow-strong' : 'shadow-middle',
+        )}
+        style={isOverlay ? undefined : {
+          borderRadius: RADIUS_INNER,
+          borderBottomRightRadius: RADIUS_EDGE,
+        }}
+      >
+        {/* Single-row compact header (40px, zero overlap, filename only) */}
+        <DocumentPreviewHeader
+          filePath={filePath}
+          formatLabel={formatLabel}
+          numPages={numPages}
+          zoomScale={zoomScale}
+          canZoom={Boolean(activePdfData && activePdfData.byteLength > 0 && !loadError)}
+          onZoomOut={handleZoomOut}
+          onZoomReset={handleZoomReset}
+          onZoomIn={handleZoomIn}
+          missingFonts={missingFonts}
+          isBusy={isBusy}
+          onReload={handleReload}
+          onOpenExternal={handleOpenExternal}
+          isMaximized={isMaximized}
+          onToggleMaximize={handleToggleMaximize}
+          onClose={onClose}
+        />
 
-      {/* Single-row compact header (40px, zero overlap, filename only) */}
-      <DocumentPreviewHeader
-        filePath={filePath}
-        formatLabel={formatLabel}
-        numPages={numPages}
-        zoomScale={zoomScale}
-        canZoom={Boolean(activePdfData && activePdfData.byteLength > 0 && !loadError)}
-        onZoomOut={handleZoomOut}
-        onZoomReset={handleZoomReset}
-        onZoomIn={handleZoomIn}
-        missingFonts={missingFonts}
-        isBusy={isBusy}
-        onReload={handleReload}
-        onOpenExternal={handleOpenExternal}
-        isMaximized={isMaximized}
-        onToggleMaximize={handleToggleMaximize}
-        onClose={onClose}
-      />
-
-      {/* Offline double-buffered PDF renderer */}
-      <PdfDocumentViewer
-        pdfData={activePdfData}
-        zoomScale={zoomScale}
-        onZoomChange={setZoomScale}
-        onPageCountChange={setNumPages}
-        isLoading={isBusy}
-        loadingLabel={previewType === 'office' ? convertingLabel : undefined}
-        error={loadError}
-        onRetry={handleReload}
-        onOpenExternal={handleOpenExternal}
-        theme={theme}
-      />
-    </aside>
+        {/* Offline double-buffered PDF renderer */}
+        <PdfDocumentViewer
+          pdfData={activePdfData}
+          zoomScale={zoomScale}
+          onZoomChange={setZoomScale}
+          onPageCountChange={setNumPages}
+          isLoading={isBusy}
+          loadingLabel={previewType === 'office' ? convertingLabel : undefined}
+          error={loadError}
+          onRetry={handleReload}
+          onOpenExternal={handleOpenExternal}
+          theme={theme}
+        />
+      </aside>
+    </div>
   )
 }

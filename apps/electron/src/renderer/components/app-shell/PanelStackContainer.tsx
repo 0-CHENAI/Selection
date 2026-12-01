@@ -133,7 +133,7 @@ export function PanelStackContainer({
           marginBlock: -PANEL_STACK_VERTICAL_OVERFLOW,
           marginBottom: isRightSidebarVisible ? 0 : -PANEL_EDGE_INSET,
           paddingBottom: isRightSidebarVisible ? 0 : PANEL_EDGE_INSET,
-          '--compact-panel-stack-top': `${PANEL_STACK_VERTICAL_OVERFLOW + COMPACT_PANEL_TOP_GAP}px`,
+          '--compact-panel-stack-top': `${PANEL_STACK_VERTICAL_OVERFLOW + (isRightSidebarVisible ? 0 : COMPACT_PANEL_TOP_GAP)}px`,
         } as React.CSSProperties}
       >
         {/* Navigator slot — full width, slides left to -30% when detail focused. */}
@@ -193,8 +193,8 @@ export function PanelStackContainer({
         overflowY: 'hidden',
         paddingBlock: PANEL_STACK_VERTICAL_OVERFLOW,
         marginBlock: -PANEL_STACK_VERTICAL_OVERFLOW,
-        marginBottom: -6,
-        paddingBottom: 6,
+        marginBottom: -PANEL_EDGE_INSET,
+        paddingBottom: isRightSidebarVisible ? 0 : PANEL_EDGE_INSET,
         paddingRight: 8,
         marginRight: -8,
       }}
@@ -204,7 +204,13 @@ export function PanelStackContainer({
         initial={false}
         animate={{ paddingLeft: !hasSidebar ? PANEL_EDGE_INSET : 0 }}
         transition={transition}
-        style={{ gap: PANEL_GAP, flexGrow: 1, minWidth: 0 }}
+        style={{
+          gap: PANEL_GAP,
+          flexGrow: 1,
+          minWidth: 0,
+          // Keep the horizontal scrollbar in the bottom inset of the split view.
+          height: isRightSidebarVisible ? '100cqh' : undefined,
+        }}
       >
         {/* === SIDEBAR SLOT === */}
         <motion.div

@@ -182,6 +182,7 @@ interface AppShellProps {
   menuNewChatTrigger?: number
   /** Focused mode - hides sidebars, shows only the chat content */
   isFocusedMode?: boolean
+  hasTrailingPanel?: boolean
 }
 
 /**
@@ -211,6 +212,7 @@ function AppShellContent({
   defaultCollapsed = false,
   menuNewChatTrigger,
   isFocusedMode = false,
+  hasTrailingPanel = false,
 }: AppShellProps) {
   // Destructure commonly used values from context
   // Note: sessions is NOT destructured here - we use sessionMetaMapAtom instead
@@ -2012,8 +2014,9 @@ function AppShellContent({
         data-immersive-layout={immersiveLayout ? 'on' : 'off'}
         style={{
           height: '100%',
-          paddingRight: isAutoCompact ? 0 : PANEL_EDGE_INSET,
-          paddingBottom: isAutoCompact ? 0 : PANEL_EDGE_INSET,
+          containerType: hasTrailingPanel && !isAutoCompact ? 'size' : undefined,
+          paddingRight: isAutoCompact || hasTrailingPanel ? 0 : PANEL_EDGE_INSET,
+          paddingBottom: isAutoCompact && !hasTrailingPanel ? 0 : PANEL_EDGE_INSET,
           paddingLeft: 0,
           gap: PANEL_GAP,
         }}
@@ -2496,7 +2499,7 @@ function AppShellContent({
           navigatorWidth={displayedNavigatorWidth}
           isSidebarAndNavigatorHidden={effectiveSidebarAndNavigatorHidden}
           immersive={immersiveLayout}
-          isRightSidebarVisible={false}
+          isRightSidebarVisible={hasTrailingPanel}
           isCompact={isAutoCompact}
           isResizing={!!isResizing}
         />

@@ -2233,6 +2233,8 @@ export default function App() {
 
   // Show splash until exit animation completes
   const showSplash = !splashHidden
+  const preview = linkInterceptor.previewState
+  const documentPreview = preview?.type === 'office' || preview?.type === 'pdf' ? preview : null
 
   // Ready state - main app with splash overlay during data loading
     return (
@@ -2287,6 +2289,7 @@ export default function App() {
               ) : (
                 <AppShell
                   contextValue={appShellContextValue}
+                  hasTrailingPanel={Boolean(documentPreview)}
                   defaultLayout={[20, 32, 48]}
                   menuNewChatTrigger={menuNewChatTrigger}
                   isFocusedMode={isFocusedMode}
@@ -2294,11 +2297,10 @@ export default function App() {
               )}
               </div>
               {/* Right-side expandable document preview drawer for Office & PDF files (DeepSeek Harness pattern) */}
-              {linkInterceptor.previewState &&
-                (linkInterceptor.previewState.type === 'office' || linkInterceptor.previewState.type === 'pdf') && (
+              {documentPreview && (
                   <DocumentPreviewDrawer
-                    previewType={linkInterceptor.previewState.type}
-                    filePath={linkInterceptor.previewState.filePath}
+                    previewType={documentPreview.type}
+                    filePath={documentPreview.filePath}
                     sessionId={sessionSelection.selected ?? undefined}
                     loadPdfData={linkInterceptor.readFileBinary}
                     onOpenExternal={linkInterceptor.openFileExternal}
