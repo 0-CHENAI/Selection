@@ -3,14 +3,9 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createIsolatedShell } from '../../shared/src/utils/isolated-shell'
-import { resolveOfficecliBinary } from '../../shared/src/utils/officecli'
 import { createBashToolDefinition } from '@earendil-works/pi-coding-agent'
 import { assertIsolatedTool, prepareIsolatedWorkspace } from '../../server-core/src/reliability/isolated-workspace'
 import { execFileSync } from 'node:child_process'
-import { unzipSync } from 'fflate'
-
-const binary = resolveOfficecliBinary({ env: { ...process.env, CRAFT_OFFICECLI: undefined } })
-const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`
 
 test.skipIf(process.platform !== 'darwin')('native Shell writes candidates but cannot modify originals, metadata, or linked files', async () => {
   const root = mkdtempSync(join(tmpdir(), 'selection-shell-'))
@@ -195,63 +190,6 @@ test.skipIf(process.platform !== 'win32')('Windows native Shell restores securit
     rmSync(root, { recursive: true, force: true })
   }
 }, 240_000)
-
-test.skipIf(!binary || process.platform !== 'win32')('Windows Office candidate edits reach disk without a model save', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'selection-office-win-'))
-  const file = join(root, '候选 文档.docx')
-  const cli = (...args: string[]) => execFileSync(binary!, args, { env: { ...process.env, OFFICECLI_SKIP_UPDATE: '1' }, timeout: 30_000 })
-  cli('create', file); cli('close', file)
-  const shell = createIsolatedShell(root, { officeDocument: { path: file, binary: binary! }, denyExternalBrowsers: true })
-  const quote = (value: string) => `"${value}"`
-  const wrapper = join(binary!, '..', '..', 'officecli.cmd')
-  try {
-    expect(shell).toBeDefined()
-    let output = ''
-    const run = (command: string) => shell!.operations.exec(command, root, { onData: bytes => { output += bytes.toString() }, timeout: 30 })
-    expect((await run(`${quote(wrapper)} open ${quote(file)} && ${quote(wrapper)} add ${quote(file)} /body --type p --prop text=Changed`)).exitCode).toBe(0)
-    expect(output).toContain('Direct file mode')
-    const xml = Object.entries(unzipSync(readFileSync(file))).filter(([name]) => name.endsWith('.xml'))
-      .map(([, bytes]) => new TextDecoder().decode(bytes)).join('\n')
-    expect(xml).toContain('Changed')
-    expect((await run('exit 7')).exitCode).toBe(7)
-  } finally { shell?.dispose(); cli('close', file); rmSync(root, { recursive: true, force: true }) }
-}, 120_000)
-
-for (const kind of ['docx', 'xlsx', 'pptx']) test.skipIf(!binary || !['darwin', 'linux'].includes(process.platform))(`isolated ${kind} edits reach disk between separate calls without a model save`, async () => {
-  const root = mkdtempSync(join(tmpdir(), 'selection-office-transaction-'))
-  const file = join(root, `含 空格 ' $() \u0060文档.${kind}`)
-  const cli = (...args: string[]) => execFileSync(binary!, args, { env: { ...process.env, OFFICECLI_SKIP_UPDATE: '1' }, timeout: 30_000 })
-  cli('create', file)
-  if (kind === 'docx') cli('add', file, '/body', '--type', 'p', '--prop', 'text=Original')
-  if (kind === 'xlsx') cli('set', file, '/Sheet1/A1', '--prop', 'value=Original')
-  if (kind === 'pptx') {
-    cli('add', file, '/', '--type', 'slide')
-    cli('add', file, '/slide[1]', '--type', 'shape', '--prop', 'text=Original')
-  }
-  cli('close', file)
-  const shell = createIsolatedShell(root, { officeDocument: { path: file, binary: binary! }, denyExternalBrowsers: true })
-  try {
-    if (!shell && process.platform === 'linux') return
-    expect(shell).toBeDefined()
-    let output = ''
-    const run = (command: string) => shell!.operations.exec(command, root, { onData: bytes => { output += bytes.toString() }, timeout: 30 })
-    expect((await run(`${quote(binary!)} open ${quote(file)}`)).exitCode).toBe(0)
-    const path = kind === 'docx' ? '/body/p[1]' : kind === 'xlsx' ? '/Sheet1/A1' : '/slide[1]/shape[1]'
-    const prop = kind === 'xlsx' ? 'value=Changed' : 'text=Changed'
-    // exec replaces the model's inner shell; the trusted supervisor still closes.
-    expect((await run(`exec ${quote(binary!)} set ${quote(file)} ${quote(path)} --prop ${quote(prop)}`)).exitCode).toBe(0)
-    const xml = Object.entries(unzipSync(readFileSync(file))).filter(([name]) => name.endsWith('.xml'))
-      .map(([, bytes]) => new TextDecoder().decode(bytes)).join('\n')
-    expect(xml).toContain('Changed')
-    expect(xml).not.toContain('Original')
-    output = ''
-    expect((await run(`${quote(binary!)} get ${quote(file)} ${quote(path)} --json`)).exitCode).toBe(0)
-    expect(output).toContain('Changed')
-    expect(output).not.toContain('previous session ended')
-    // Saving must not turn a failed command into a successful tool result.
-    expect((await run('exit 7')).exitCode).toBe(7)
-  } finally { shell?.dispose(); cli('close', file); rmSync(root, { recursive: true, force: true }) }
-}, 60_000)
 
 test.skipIf(process.platform !== 'darwin')('Office flush failure is visible and its candidate cannot escape confinement', async () => {
   const root = mkdtempSync(join(tmpdir(), 'selection-office-flush-'))

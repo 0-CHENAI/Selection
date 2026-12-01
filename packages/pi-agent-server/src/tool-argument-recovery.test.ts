@@ -12,7 +12,7 @@ import { createRecoveringArgumentPreparer } from './tool-argument-recovery.ts';
 describe('Pi pre-validation tool argument recovery', () => {
   it('normalizes Bash aliases before the SDK validates required fields', () => {
     const prepareArguments = createRecoveringArgumentPreparer('Bash');
-    const args = prepareArguments({ cmd: 'officecli create report.docx' });
+    const args = prepareArguments({ cmd: 'python build_report.py' });
     const tool = {
       name: 'bash',
       description: 'test',
@@ -24,7 +24,7 @@ describe('Pi pre-validation tool argument recovery', () => {
       name: 'bash',
       arguments: args as Record<string, unknown>,
     });
-    expect(validated).toEqual({ command: 'officecli create report.docx' });
+    expect(validated).toEqual({ command: 'python build_report.py' });
   });
 
   it('strips provider metadata after recovering strict Read and Bash inputs', () => {
@@ -33,12 +33,12 @@ describe('Pi pre-validation tool argument recovery', () => {
       _displayName: 'Read a file',
     }) as Record<string, unknown>;
     const bash = createRecoveringArgumentPreparer('Bash', undefined, false)({
-      _intent: 'Run it</intent><command>officecli --version</command>',
-      _displayName: 'Check OfficeCLI',
+      _intent: 'Run it</intent><command>python --version</command>',
+      _displayName: 'Check Python',
     }) as Record<string, unknown>;
 
     expect(read).toEqual({ path: 'docs/a.txt' });
-    expect(bash).toEqual({ command: 'officecli --version' });
+    expect(bash).toEqual({ command: 'python --version' });
 
     for (const [name, args, field] of [
       ['read', read, 'path'],

@@ -41,7 +41,7 @@ describe('hasRenderableAssistantText (#81)', () => {
   it('accepts real commentary, tables, and Read line-number dumps', () => {
     expect(hasRenderableAssistantText('先读 skill 文件。')).toBe(true)
     expect(hasRenderableAssistantText('| name | value |\n| --- | --- |\n| a | 1 |')).toBe(true)
-    expect(hasRenderableAssistantText('     1|---\n     2|name: officecli')).toBe(true)
+    expect(hasRenderableAssistantText('     1|---\n     2|name: office')).toBe(true)
   })
 
   it('detects the submit_answer tool receipt without treating it as empty text', () => {

@@ -8,6 +8,7 @@
  */
 
 import type { ClarificationAsk, ClarificationGate } from './clarification.ts';
+import type { OfficeToolHandlers } from './office-tool-contracts.ts';
 import type {
   AuthRequest,
   ToolResult,
@@ -155,7 +156,7 @@ export interface ValidatorInterface {
  * - Claude: createClaudeContext() with direct access to Electron internals
  * - Codex: createCodexContext() with callback IPC and limited capabilities
  */
-export interface SessionToolContext {
+export interface SessionToolContext extends OfficeToolHandlers {
   updateTaskList?: (items: import('./handlers/update-task-list.ts').TaskListItem[]) => Promise<void>;
   /** Host-validated terminal answer delivery; never trust a subprocess-only callback. */
   submitAnswer?: (markdown: string, artifactVersionTitle?: string) => Promise<void>;
@@ -164,21 +165,10 @@ export interface SessionToolContext {
     action: 'list' | 'restore'; path?: string; artifactId?: string;
     versionId?: string; expectedVersion?: string;
   }) => Promise<unknown>;
-  /** Host-side Word / Excel template tools (#711): office_template, office_template_write, xlsx_recalculate. */
-  officeTools?: (name: import('./handlers/office-template.ts').OfficeToolName, args: Record<string, unknown>) => Promise<unknown>;
-  /** Personal PPT template projects and slot images (#714, #715). */
-  pptTools?: (name: import('./handlers/ppt-tools.ts').PptToolName, args: Record<string, unknown>) => Promise<unknown>;
   /** Cancellation for this invocation, never shared across concurrent calls. */
   signal?: AbortSignal;
-  /** In-process office calculations (#717): metrics, quick ratio, unit economics, data quality, infographic, minutes check. */
   githubRepository?: (args: import('./github-repository-protocol.ts').GitHubRepositoryInput) => Promise<unknown>;
   githubIssue?: (args: import('./handlers/github-issue.ts').GitHubIssueInput) => Promise<unknown>;
-  officeBusiness?: (args: import('./handlers/office-business.ts').OfficeBusinessArgs) => Promise<unknown>;
-  /** Render Office pages to PNG through the host's Office preview pipeline (desktop only). */
-  officeRender?: (
-    request: import('./handlers/office-render.ts').OfficeRenderArgs,
-    signal?: AbortSignal,
-  ) => Promise<import('./handlers/office-render.ts').OfficeRenderOutcome>;
   /** Refresh host and current agent skill catalogs after a committed install. */
   refreshSkills?: () => void | Promise<void>;
   // ============================================================

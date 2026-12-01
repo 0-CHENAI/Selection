@@ -97,8 +97,13 @@ import { bootstrapServer, releaseServerLock } from '@craft-agent/server-core/boo
 import { createMessagingBootstrap, type MessagingBootstrapHandle } from '@craft-agent/messaging-gateway'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { initModelRefreshService, getModelRefreshService, setFetcherPlatform } from '@craft-agent/server-core/model-fetchers'
-import { setSearchPlatform, setImageProcessor, setOfficePageCaptureHost } from '@craft-agent/server-core/services'
-import { createElectronOfficeCaptureHost } from './office-render-host'
+import {
+  setSearchPlatform,
+  setImageProcessor,
+  createOfficeKitService,
+  getOfficeKitService,
+  setOfficeKitService,
+} from '@craft-agent/server-core/services'
 import { createApplicationMenu } from './menu'
 import { WindowManager } from './window-manager'
 import { loadWindowState, saveWindowState } from './window-state'
@@ -197,38 +202,9 @@ if (isDebugMode) {
   process.env.CRAFT_CLI_DOC_PATH = process.env.CRAFT_COMMANDS_DOC_PATH
   process.env.CRAFT_AGENT_VERSION = app.getVersion()
   // Prepend both generic wrappers dir and platform uv dir:
-  // - binDir exposes non-Office wrapper commands (pdf-tool, img-tool, ...)
+  // - binDir exposes wrapper commands (pdf-tool, img-tool, markitdown, ...)
   // - uvPlatformDir exposes raw `uv` for direct shell usage / debugging
   process.env.PATH = `${binDir}${delimiter}${uvPlatformDir}${delimiter}${process.env.PATH}`
-
-  const officecliBinary = join(uvPlatformDir, process.platform === 'win32' ? 'officecli.exe' : 'officecli')
-  const officecliWrapper = join(binDir, process.platform === 'win32' ? 'officecli.cmd' : 'officecli')
-  if (existsSync(officecliBinary) && existsSync(officecliWrapper)) {
-    process.env.CRAFT_OFFICECLI = officecliWrapper
-  } else {
-    delete process.env.CRAFT_OFFICECLI
-    mainLog.warn('Bundled officecli runtime or trusted wrapper missing; Word/Excel/PowerPoint edits via officecli will fail.', {
-      expectedOfficecliPath: officecliBinary,
-      expectedOfficecliWrapper: officecliWrapper,
-    })
-  }
-
-  const officecliResourceCandidates = [
-    join(resourcesBase, 'dist', 'resources', 'officecli'),
-    join(resourcesBase, 'resources', 'officecli'),
-  ]
-  const officecliResources = officecliResourceCandidates.find(candidate =>
-    existsSync(join(candidate, 'officecli-manifest.json')),
-  )
-  if (officecliResources) {
-    process.env.CRAFT_OFFICECLI_RESOURCES = officecliResources
-  } else {
-    delete process.env.CRAFT_OFFICECLI_RESOURCES
-    mainLog.warn('Bundled officecli resources missing; built-in OfficeCLI skills will not load.', {
-      kind: app.isPackaged ? 'packaging_misconfigured' : 'resources_missing',
-      expectedOfficecliResourcePaths: officecliResourceCandidates,
-    })
-  }
 
   if (!bundledUvExists) {
     mainLog.warn('Bundled uv binary missing, CLI document tools may fail unless uv is available on PATH.', {
@@ -756,8 +732,19 @@ app.whenReady().then(async () => {
         createSessionManager: () => {
           const sm = new SessionManager()
           sm.setBrowserPaneManager(browserPaneManager!)
-          // office_render: same OfficeCLI HTML as the Office preview panel, captured offscreen.
-          setOfficePageCaptureHost(createElectronOfficeCaptureHost())
+          const userDataDir = app.getPath('userData')
+          setOfficeKitService(createOfficeKitService({
+            cacheDir: join(userDataDir, 'cache', 'office-kit'),
+            fontMetadataCacheDirectory: join(userDataDir, 'cache', 'libreoffice-font-meta'),
+            ...(app.isPackaged
+              ? {
+                  resourcesPath: process.resourcesPath,
+                  extraSearchRoots: [join(process.resourcesPath, 'app')],
+                }
+              : {
+                  extraSearchRoots: [process.cwd(), join(__dirname, '..')],
+                }),
+          }))
           return sm
         },
         bindRpcServer: (sm, server) => sm.setRpcServer(server),
@@ -1356,6 +1343,18 @@ async function performQuitCleanup(): Promise<void> {
   // Clean up OAuth flow store (stop periodic cleanup timer)
   if (oauthFlowStore) {
     oauthFlowStore.dispose()
+  }
+
+  // Dispose LibreOfficeKit office service & worker pools
+  const officeKit = getOfficeKitService()
+  if (officeKit) {
+    try {
+      await officeKit.dispose()
+    } catch (err) {
+      mainLog.error('[office-kit] dispose failed:', err)
+    } finally {
+      setOfficeKitService(null)
+    }
   }
 
   // Stop all model refresh timers

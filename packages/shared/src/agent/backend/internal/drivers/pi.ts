@@ -265,15 +265,11 @@ async function testAnthropicCompatible(
 
 export const piDriver: ProviderDriver = {
   provider: 'pi',
-  buildRuntime: ({ context, providerOptions, resolvedPaths, hostRuntime }) => ({
+  buildRuntime: ({ context, providerOptions, resolvedPaths }) => ({
     paths: {
       piServer: resolvedPaths.piServerPath,
       interceptor: resolvedPaths.interceptorBundlePath,
       node: resolvedPaths.nodeRuntimePath,
-    },
-    officecliHost: {
-      appRootPath: hostRuntime.appRootPath,
-      resourcesPath: hostRuntime.resourcesPath,
     },
     piAuthProvider: providerOptions?.piAuthProvider || context.connection?.piAuthProvider,
     baseUrl: context.connection?.baseUrl,

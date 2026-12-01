@@ -16,7 +16,6 @@
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 export interface EngineResolverOptions {
   /** Override `process.resourcesPath` (Electron packaged app resources dir). */
@@ -103,12 +102,8 @@ function collectCandidatePackageJsonPaths(name: string, options: EngineResolverO
   const startDirs: string[] = []
   if (options.baseDir) {
     startDirs.push(resolve(options.baseDir))
-  } else {
-    try {
-      startDirs.push(dirname(fileURLToPath(import.meta.url)))
-    } catch {
-      // Ignore if import.meta.url is not a file URL
-    }
+  } else if (typeof __dirname === 'string' && __dirname.length > 0) {
+    startDirs.push(__dirname)
   }
   try {
     startDirs.push(process.cwd())
@@ -153,7 +148,11 @@ export function resolveEnginePackage(name: string, options: EngineResolverOption
 
   // Fallback to Node module resolution from this file
   try {
-    const req = createRequire(import.meta.url)
+    const requireBase =
+      typeof __filename === 'string' && __filename.length > 0
+        ? __filename
+        : join(process.cwd(), 'package.json')
+    const req = createRequire(requireBase)
     const resolved = req.resolve(`${name}/package.json`)
     const preferred = preferUnpackedAsarPath(resolved)
     if (isAbsolute(preferred) && existsSync(preferred)) {

@@ -64,6 +64,15 @@ it.each(['oauth', 'api_key'] as const)('sends Kimi Code %s as Chat Completions B
         description: 'Read a file',
         parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
       }, {
+        name: 'mcp__session__union_metrics', description: 'Discriminated union schema test',
+        parameters: {
+          type: 'object',
+          anyOf: [
+            { type: 'object', properties: { command: { const: 'metrics' } }, required: ['command'], additionalProperties: false },
+            { type: 'object', properties: { command: { const: 'summary' } }, required: ['command'], additionalProperties: false },
+          ],
+        },
+      }, {
         name: 'mcp__session__nested_variant', description: 'Nested object constraint',
         parameters: { type: 'object', allOf: [{ anyOf: [{ type: 'object', additionalProperties: false }] }] },
       }, ...getSessionToolProxyDefs({ executionSession: { workMode: 'PRO' } }).map(def => ({
@@ -161,13 +170,13 @@ it.each(['oauth', 'api_key'] as const)('sends Kimi Code %s as Chat Completions B
     expect(body.messages?.some(message => message.role === 'system')).toBe(true)
     expect(body.messages?.some(message => message.role === 'user')).toBe(true)
     expect(body.tools?.[0]?.function?.name).toBe('read')
-    const office = body.tools?.find(tool => tool.function?.name === 'mcp__session__office_business')?.function?.parameters
-    expect(office?.type).toBe('object')
-    expect(office?.anyOf).toContainEqual(expect.objectContaining({
+    const unionTool = body.tools?.find(tool => tool.function?.name === 'mcp__session__union_metrics')?.function?.parameters
+    expect(unionTool?.type).toBe('object')
+    expect(unionTool?.anyOf).toContainEqual(expect.objectContaining({
       properties: expect.objectContaining({ command: expect.objectContaining({ const: 'metrics' }) }),
       additionalProperties: false,
     }))
-    expect(office?.required ?? []).not.toContain('_intent')
+    expect(unionTool?.required ?? []).not.toContain('_intent')
     const nested = body.tools?.find(tool => tool.function?.name === 'mcp__session__nested_variant')?.function?.parameters
     expect(nested?.type).toBe('object')
     expect(nested?.required ?? []).not.toContain('_intent')

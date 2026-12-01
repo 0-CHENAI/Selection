@@ -398,6 +398,8 @@ export interface AgentBackend {
   queryLlm?(request: import('../llm-tool').LLMQueryRequest, signal?: AbortSignal): Promise<import('../llm-tool').LLMQueryResult>;
   /** Current model image capability, when this backend can resolve it. */
   currentModelSupportsImages?(): boolean;
+  /** Update active on-demand skill groups (e.g. 'office') so gated tools activate immediately. */
+  setActiveSkillGroups?(groups: ReadonlySet<string> | readonly string[]): void;
   /** Interrupt only the current model request; resolves after SDK abort drains. */
   interruptForProgress?(): Promise<void>;
   // ============================================================

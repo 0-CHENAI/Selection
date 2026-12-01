@@ -74,7 +74,7 @@ test('conversation edits retain old bytes, publish stable version identities and
     const link = '[报告](<中文 报告.html>)'
     await turn.track(link)
     const first = store.findByPath(file)!
-    writeFileSync(file, 'revised') // OfficeCLI/Shell can modify the file without a native Write event.
+    writeFileSync(file, 'revised') // Python/Shell can modify the file without a native Write event.
     const answer = `已调整报告配色并保留布局。\n\n${link}`
     const refs = await turn.capture(answer, 'session/user-2')
     expect(refs).toEqual([{ path: '中文 报告.html', artifactId: first.id, versionId: store.read(first.id).currentVersion, ordinal: 2, change: 'modified' }])

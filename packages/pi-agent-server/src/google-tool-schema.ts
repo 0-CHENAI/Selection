@@ -140,8 +140,8 @@ function collectObjectUnionBranches(schema: JsonRecord): JsonRecord[] | null {
 
 /**
  * Gemini 3/4 rejects function declarations whose root schema is a bare
- * `anyOf` / `oneOf` object union (e.g. Zod `z.discriminatedUnion` tools like
- * `office_business`) with HTTP 400 INVALID_ARGUMENT when Pi enables
+ * `anyOf` / `oneOf` object union (e.g. Zod `z.discriminatedUnion` tools)
+ * with HTTP 400 INVALID_ARGUMENT when Pi enables
  * `FunctionCallingConfigMode.VALIDATED`.
  *
  * Flattening root object unions into a single object schema with merged

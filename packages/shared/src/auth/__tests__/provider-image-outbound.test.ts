@@ -288,7 +288,7 @@ describe('provider outbound image payloads', () => {
       NORM: [{ name: 'read', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } }],
       PRO: [
         { name: 'read', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } },
-        { name: 'mcp__session__office_business', description: 'Office business', parameters: { type: 'object', properties: { command: { type: 'string' } } } },
+        { name: 'mcp__session__document_render', description: 'Render Office pages', parameters: { type: 'object', properties: { path: { type: 'string' } } } },
       ],
     }
 

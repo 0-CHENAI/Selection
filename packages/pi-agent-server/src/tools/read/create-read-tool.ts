@@ -4,8 +4,9 @@ import { createHash } from 'node:crypto'
 import { extname } from 'node:path'
 import { createReadToolDefinition, truncateHead } from '@earendil-works/pi-coding-agent'
 import type { ReadOperations, ToolDefinition } from '@earendil-works/pi-coding-agent'
-import { PPT_VISUAL_QA_NO_OCR_NOTE } from '../../../../shared/src/agent/ppt-visual-qa-policy.ts'
 import { detectReadImageMimeType } from './image-mime.ts'
+
+const IMAGE_CAPABILITY_NO_OCR_NOTE = 'Do not OCR or substitute text extraction when visual inspection is required.'
 import { readLegacyWord } from './read-legacy-word.ts'
 import {
   processReadImage,
@@ -136,7 +137,7 @@ export function createSelectionReadToolDefinition(
               processed.message,
               visionSupported
                 ? undefined
-                : `image_capability_mismatch: Current model does not accept image input. The image was not included in this request.\n${PPT_VISUAL_QA_NO_OCR_NOTE}`,
+                : `image_capability_mismatch: Current model does not accept image input. The image was not included in this request.\n${IMAGE_CAPABILITY_NO_OCR_NOTE}`,
             ].filter(Boolean).join('\n'),
           }],
           details: undefined,
@@ -149,7 +150,7 @@ export function createSelectionReadToolDefinition(
             type: 'text',
             text: [
               `Read image file [${processed.mimeType}]`,
-              `image_capability_mismatch: Current model does not accept image input. The image was not included in this request.\n${PPT_VISUAL_QA_NO_OCR_NOTE}`,
+              `image_capability_mismatch: Current model does not accept image input. The image was not included in this request.\n${IMAGE_CAPABILITY_NO_OCR_NOTE}`,
               ...processed.hints,
             ].join('\n'),
           }],

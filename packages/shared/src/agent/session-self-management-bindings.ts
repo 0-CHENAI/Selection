@@ -41,16 +41,30 @@ export function attachSessionSelfManagementBindings(
     configurable: true,
     enumerable: true,
   });
-  Object.defineProperty(context, 'officeTools', {
+  Object.defineProperty(context, 'loadWorkspaceDependencies', {
     get() {
-      return getSessionScopedToolCallbacks(sessionId)?.officeToolsFn;
+      return getSessionScopedToolCallbacks(sessionId)?.loadWorkspaceDependenciesFn;
     },
     configurable: true,
     enumerable: true,
   });
-  Object.defineProperty(context, 'pptTools', {
+  Object.defineProperty(context, 'documentRender', {
     get() {
-      return getSessionScopedToolCallbacks(sessionId)?.pptToolsFn;
+      return getSessionScopedToolCallbacks(sessionId)?.documentRenderFn;
+    },
+    configurable: true,
+    enumerable: true,
+  });
+  Object.defineProperty(context, 'documentConvert', {
+    get() {
+      return getSessionScopedToolCallbacks(sessionId)?.documentConvertFn;
+    },
+    configurable: true,
+    enumerable: true,
+  });
+  Object.defineProperty(context, 'documentRecalculate', {
+    get() {
+      return getSessionScopedToolCallbacks(sessionId)?.documentRecalculateFn;
     },
     configurable: true,
     enumerable: true,
@@ -62,20 +76,6 @@ export function attachSessionSelfManagementBindings(
   });
   Object.defineProperty(context, 'githubIssue', {
     get: () => getSessionScopedToolCallbacks(sessionId)?.githubIssueFn,
-    configurable: true,
-    enumerable: true,
-  });
-  Object.defineProperty(context, 'officeBusiness', {
-    get() {
-      return getSessionScopedToolCallbacks(sessionId)?.officeBusinessFn;
-    },
-    configurable: true,
-    enumerable: true,
-  });
-  Object.defineProperty(context, 'officeRender', {
-    get() {
-      return getSessionScopedToolCallbacks(sessionId)?.officeRenderFn;
-    },
     configurable: true,
     enumerable: true,
   });

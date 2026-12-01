@@ -14,9 +14,8 @@
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline'
-import { fileURLToPath } from 'node:url'
 import {
   mapLibreOfficeError,
   type AdapterConvertRequest,
@@ -53,7 +52,9 @@ interface BridgeResponseFrame {
 }
 
 function resolveBridgeWorkerPath(): string {
-  const dir = dirname(fileURLToPath(import.meta.url))
+  // Both Bun (ESM/TS) and CJS bundles provide `__dirname`, avoiding esbuild's
+  // `empty-import-meta` warning when bundling Electron's CJS main entry.
+  const dir = typeof __dirname === 'string' ? __dirname : process.cwd()
   const localPath = join(dir, 'bridge-worker.mjs')
   if (existsSync(localPath)) return localPath
   throw new OfficeKitError(

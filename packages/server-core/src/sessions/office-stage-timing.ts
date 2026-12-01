@@ -1,7 +1,6 @@
 import { lstatSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
-import { extractSimpleCommandsStrict, inspectSimpleCommands, type AgentEvent } from '@craft-agent/shared/agent'
-import { isOfficecliShellCommand } from '@craft-agent/shared/utils/officecli'
+import type { AgentEvent } from '@craft-agent/shared/agent'
 
 type Phase = 'model_wait' | 'tool' | 'validation' | 'readback_render' | 'recompute' | 'delivery_gate'
 type FileChanged = boolean | null
@@ -16,52 +15,15 @@ interface OfficeStage {
 
 type ClassifiedTool = Pick<OfficeStage, 'phase' | 'type' | 'commandTypes'> & { file?: unknown }
 
-const cliPhases = new Map<string, Phase>([
-  ...['create', 'add', 'set', 'remove', 'move', 'swap', 'copy', 'batch', 'raw-set', 'add-part',
-    'open', 'save', 'close', 'load_skill', 'help', 'watch'].map(verb => [verb, 'tool'] as const),
-  ...['get', 'query', 'view', 'outline', 'raw', 'screenshot'].map(verb => [verb, 'readback_render'] as const),
-  ['validate', 'validation'], ['recalc', 'recompute'],
-])
-
 const tools = new Map<string, Phase>([
-  ['office_template', 'tool'], ['office_template_write', 'tool'], ['xlsx_recalculate', 'recompute'],
-  ['office_render', 'readback_render'], ['office_business', 'tool'], ['ppt_template_create_project', 'tool'],
+  ['load_workspace_dependencies', 'tool'],
+  ['document_render', 'readback_render'],
+  ['document_convert', 'tool'],
+  ['document_recalculate', 'recompute'],
 ])
-
-const officeCliExecutable = /(?:^|[/\\])officecli(?:\.exe|\.cmd)?$/i
-const shellReadbackHelpers = new Set(['cat', 'cd', 'echo', 'export', 'grep', 'head', 'ls', 'printf', 'pwd', 'sleep', 'tail'])
-
-function isDeckScreenshot([runner, script, command]: string[]): boolean {
-  return /(?:^|[/\\])(?:bun|node)(?:\.exe)?$/i.test(runner ?? '')
-    && /(?:^|[/\\])deck-cli\.mjs$/.test(script ?? '') && command === 'screenshot'
-}
-
-function isReadbackCommand(command: string[]): boolean {
-  const [exe, verb, script, ...files] = command
-  if (exe === 'sed') return verb === '-n' && /^(?:\d+(?:,\d+)?)?p$/.test(script ?? '')
-    && files.every(file => !file.startsWith('-'))
-  return isDeckScreenshot(command)
-    || shellReadbackHelpers.has(exe ?? '')
-    || (officeCliExecutable.test(exe ?? '') && cliPhases.get(verb?.toLowerCase()) === 'readback_render')
-}
-
-function classifyDeckScreenshot(shell: string, simple: string[][] | null): ClassifiedTool | undefined {
-  if (!shell.includes('deck-cli.mjs')) return
-  const normalized = shell
-    .replace(/(^|[;&|\s])OFFICECLI_SKIP_UPDATE=1[ \t]+(?=[^;&|\s])/g, '$1')
-    .replace(/\$(?:\{CRAFT_BUN\}|CRAFT_BUN\b)/g, 'bun')
-    .replace(/\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*|\?)/g, 'shell-variable')
-  const inspection = simple ? { commands: simple, hasNonReadOnlyRedirect: false } : inspectSimpleCommands(normalized)
-  const commands = inspection?.commands
-  const prefix = !commands && /^([^\r\n]*?)<<-?[ \t]*(?:'\w+'|"\w+"|\w+)[ \t]*\r?\n/.exec(normalized)?.[1]
-  if (!commands?.some(isDeckScreenshot) && !(prefix && extractSimpleCommandsStrict(prefix)?.some(isDeckScreenshot))) return
-  if (simple?.length === 1) return { phase: 'readback_render', type: 'deck-cli:screenshot', file: simple[0]?.[3] }
-  const readback = inspection && !inspection.hasNonReadOnlyRedirect && inspection.commands.every(isReadbackCommand)
-  return { phase: readback ? 'readback_render' : 'tool', type: 'deck-cli:shell', commandTypes: ['screenshot'] }
-}
 
 export function isTimedOfficeFile(path: string): boolean {
-  return /\.(?:docx|docm|xlsx|xlsm|pptx|pptm)$/i.test(path)
+  return /\.(?:docx|docm|xlsx|xlsm|pptx|pptm|pdf)$/i.test(path)
 }
 
 function fingerprint(path: string): string | null | undefined {
@@ -88,39 +50,12 @@ function fileObserver(root: string, raw: unknown): () => FileChanged {
 function classify(event: Extract<AgentEvent, { type: 'tool_start' }>): ClassifiedTool | undefined {
   const tool = event.toolName.replace(/^(?:mcp__session__|session__)/, '')
   const phase = tools.get(tool)
-  if (phase) return {
-    phase: tool === 'office_business' && event.input.command === 'validate-minutes' ? 'validation' : phase,
+  if (!phase) return undefined
+  return {
+    phase,
     type: tool,
-    file: tool === 'office_template_write' ? event.input.output_path : event.input.path,
+    file: tool === 'document_convert' ? event.input.output_path ?? event.input.path : event.input.path,
   }
-  if (tool !== 'Bash' || typeof event.input.command !== 'string') return
-  const shell = event.input.command
-  const directCli = isOfficecliShellCommand(shell)
-  if (!directCli && !/\bofficecli(?:\.exe|\.cmd)?\b/i.test(shell) && !shell.includes('deck-cli.mjs')) return
-  const simple = extractSimpleCommandsStrict(shell)
-  const screenshot = classifyDeckScreenshot(shell, simple)
-  if (screenshot) return screenshot
-  const cli = simple?.filter(([exe]) => officeCliExecutable.test(exe ?? '')) ?? []
-  if (!cli.length && (simple || !directCli)) return
-  const knownVerb = (raw?: string) => {
-    const verb = raw?.toLowerCase() ?? ''
-    return cliPhases.has(verb) ? verb : 'other'
-  }
-  const commandTypes = cli.map(([, verb]) => knownVerb(verb))
-  if (!simple) {
-    // The guides use variable-expanded arguments. Keep the leading verb as a
-    // hint, without attributing the entire shell duration to that invocation.
-    const leading = /^\s*(?:officecli(?:\.exe|\.cmd)?|["']?\$\{?CRAFT_OFFICECLI\}?["']?|%CRAFT_OFFICECLI%)\s+([\w-]+)/i.exec(shell)
-    if (leading) commandTypes.push(knownVerb(leading[1]))
-  }
-  if (simple?.length === 1 && commandTypes.length === 1) {
-    const verb = commandTypes[0]!
-    return { phase: cliPhases.get(verb) ?? 'tool', type: `officecli:${verb}`, file: cli[0]?.[2] }
-  }
-  // One shell tool can contain multiple commands; its elapsed time cannot be split across them.
-  const firstFile = cli[0]?.[2]
-  const file = simple?.length === cli.length && cli.every(args => args[2] === firstFile) ? firstFile : undefined
-  return { phase: 'tool', type: 'officecli:shell', commandTypes: [...new Set(commandTypes)], file }
 }
 
 export class OfficeTurnTiming {
@@ -184,8 +119,7 @@ export class OfficeTurnTiming {
         this.closeModel()
         const tool = classify(event)
         if (tool && !this.tools.has(event.toolUseId)) {
-          const root = event.toolName === 'Bash' || tool.type === 'office_render' || tool.type === 'office_business'
-            ? this.shellRoot : this.toolRoot
+          const root = tool.type === 'document_render' ? this.shellRoot : this.toolRoot
           this.tools.set(event.toolUseId, this.start(tool.phase, tool.type, fileObserver(root, tool.file), tool.commandTypes))
         }
         break

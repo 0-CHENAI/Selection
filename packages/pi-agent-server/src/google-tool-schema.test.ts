@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'bun:test'
-import { getToolDefsAsJsonSchema } from '../../session-tools-core/src/tool-defs.ts'
 import { convertTools } from '@earendil-works/pi-ai/api/google-shared'
 import {
   flattenGoogleRootUnionSchema,
@@ -8,13 +7,32 @@ import {
 } from './google-tool-schema.ts'
 
 describe('google-tool-schema', () => {
-  it('flattens office_business root anyOf union for Gemini VALIDATED tool calling', () => {
-    const defs = getToolDefsAsJsonSchema({ prefix: 'mcp__session__' })
-    const officeDef = defs.find((d) => d.name === 'mcp__session__office_business')
-    expect(officeDef).toBeDefined()
+  it('flattens root anyOf discriminated union schemas for Gemini VALIDATED tool calling', () => {
+    const unionToolSchema = {
+      type: 'object',
+      anyOf: [
+        {
+          type: 'object',
+          properties: {
+            command: { type: 'string', const: 'validate' },
+            path: { type: 'string', description: 'Path to .md or CSV document' },
+          },
+          required: ['command', 'path'],
+        },
+        {
+          type: 'object',
+          properties: {
+            command: { type: 'string', const: 'metrics' },
+            mrr: { type: 'number' },
+            config: { type: 'object', properties: { currency: { type: 'string' } } },
+          },
+          required: ['command'],
+        },
+      ],
+    }
 
     const converted = convertTools(
-      [{ name: officeDef!.name, description: officeDef!.description, parameters: officeDef!.inputSchema as any }],
+      [{ name: 'mcp__session__union_example', description: 'Discriminated union tool', parameters: unionToolSchema as any }],
       false,
       true,
     )
@@ -38,7 +56,7 @@ describe('google-tool-schema', () => {
     expect(schema.required).toEqual(['command'])
     expect(schema.properties.command).toEqual({
       type: 'string',
-      enum: ['validate-minutes', 'metrics', 'quick-ratio', 'unit-economics', 'data-quality', 'infographic'],
+      enum: ['validate', 'metrics'],
     })
     expect(schema.properties.path.type).toBe('string')
     expect(schema.properties.path.description).toContain('.md')

@@ -49,7 +49,7 @@ function resolveSkillMdPath(
     return { path: workspacePath, tier: 'workspace' };
   }
 
-  // 3. Bundled (overrides global for shipped slugs, including OfficeCLI)
+  // 3. Bundled (overrides global for shipped slugs, including office)
   const bundledPath = resolveBundledSkillMdPath(slug);
   if (bundledPath && ctx.fs.exists(bundledPath)) {
     return { path: bundledPath, tier: 'bundled' };

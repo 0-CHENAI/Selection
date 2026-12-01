@@ -1,4 +1,5 @@
 import { ArtifactVersions } from '../../reliability/artifact-versions'
+import { OfficePreviewService } from '../../reliability/office-preview'
 import { sessionArtifactRecord, withHistoricalAnswerTitles } from '../../reliability/conversation-artifact-versions'
 import { fileFingerprint } from '../../../../shared/src/agent/backend/pi/file-operation-receipts'
 import { existsSync } from 'node:fs'
@@ -8,7 +9,7 @@ import { isAbsolute, join, resolve, dirname, parse as parsePath } from 'path'
 import { homedir } from 'os'
 import { validatePathFormat } from '../../utils/path-validation'
 import { randomUUID } from 'crypto'
-import { OFFICE_CASE_PREVIEW_SESSION, RPC_CHANNELS, type FileAttachment, type DirectoryListingResult, type FilePathStat } from '@craft-agent/shared/protocol'
+import { RPC_CHANNELS, type FileAttachment, type DirectoryListingResult, type FilePathStat } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { HeicPreviewUnavailableError, heicCacheKey, isHeicImage, readFileAttachment, resolveImageSendPolicy, tryConvertHeicToJpeg } from '@craft-agent/shared/utils'
 import { getSessionAttachmentsPath, loadSession as loadStoredSession, validateSessionId } from '@craft-agent/shared/sessions'
@@ -53,14 +54,22 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   })
   server.handle(RPC_CHANNELS.artifacts.OFFICE_PREVIEW, async (ctx, operation: import('@craft-agent/shared/protocol').OfficePreviewOperation) => {
     const workspaceId = resolveWorkspaceIdForFileAccess(ctx, deps.windowManager)
-    if (operation?.sessionId === OFFICE_CASE_PREVIEW_SESSION) {
-      // Empty Office home: no chat yet, so only bundled case samples, scoped to this workspace.
-      if (!workspaceId) throw new Error('Workspace required')
-      if (!deps.sessionManager.officeHomePreview) throw new Error('Office preview is unavailable')
-      return deps.sessionManager.officeHomePreview(operation, workspaceId, ctx.clientId)
+    if (!workspaceId) throw new Error('Workspace required')
+    if (operation?.type === 'render') {
+      if (operation.sessionId) {
+        const session = await deps.sessionManager.getSession(operation.sessionId)
+        if (!session || session.workspaceId !== workspaceId) throw new Error('Session does not belong to this workspace')
+        if (!deps.sessionManager.officePreview) throw new Error('Office preview is unavailable')
+        return deps.sessionManager.officePreview(operation, ctx.clientId)
+      }
+      const safePath = await validateWorkspaceFilePath(operation.path, workspaceId)
+      return new OfficePreviewService().render({
+        path: safePath,
+        ...(operation.knownSha256 ? { knownSha256: operation.knownSha256 } : {}),
+      })
     }
     const session = operation && await deps.sessionManager.getSession(operation.sessionId)
-    if (!workspaceId || !session || session.workspaceId !== workspaceId) throw new Error('Session does not belong to this workspace')
+    if (!session || session.workspaceId !== workspaceId) throw new Error('Session does not belong to this workspace')
     if (!deps.sessionManager.officePreview) throw new Error('Office preview is unavailable')
     return deps.sessionManager.officePreview(operation, ctx.clientId)
   })
@@ -544,9 +553,8 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       }
 
       // Office documents stay as the original binary. Do not eagerly generate a
-      // Markdown sidecar here: it adds upload latency and previously caused the
-      // model to bypass officecli. If officecli reports the document
-      // unsupported, the agent can invoke markitdown against storedPath on demand.
+      // Markdown sidecar here: it adds upload latency. The agent can read Office
+      // files directly with bundled Python libraries or markitdown on demand.
 
       // Return StoredAttachment metadata
       // Include wasResized flag so UI can show notification

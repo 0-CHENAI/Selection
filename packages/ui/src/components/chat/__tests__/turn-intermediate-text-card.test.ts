@@ -342,11 +342,11 @@ describe('issue #81 — false-final `|` must not break the work chain', () => {
   it('does not promote Read line-number dumps as empty cards', () => {
     const turn = assistantTurn(groupMessagesByTurn([
       user('继续'),
-      completeIntermediate(pendingAssistant('msg-read', '     1|---\n     2|name: officecli', 10)),
+      completeIntermediate(pendingAssistant('msg-read', '     1|---\n     2|name: office', 10)),
       tool('running', 20),
     ]))
     expect(turn.response).toBeUndefined()
-    expect(turn.activities.find(activity => activity.id === 'msg-read')?.content).toContain('name: officecli')
+    expect(turn.activities.find(activity => activity.id === 'msg-read')?.content).toContain('name: office')
     expect(isVisibleCommentaryCard(turn.response, turn.isComplete, true)).toBe(false)
   })
 })

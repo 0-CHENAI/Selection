@@ -21,13 +21,32 @@ import type { ToolResult } from './types.ts';
 import { handleCreateTask } from './handlers/create-task.ts';
 import { SubmitAnswerSchema, handleSubmitAnswer } from './handlers/submit-answer.ts';
 import { handleArtifactVersions } from './handlers/artifact-versions.ts';
-import { handleOfficeTemplate, handleOfficeTemplateWrite, handleXlsxRecalculate, OfficeTemplateSchema, OfficeTemplateWriteSchema, XlsxRecalculateSchema } from './handlers/office-template.ts';
-import { OFFICE_RENDER_DESCRIPTION, OfficeRenderSchema, handleOfficeRender } from './handlers/office-render.ts';
+import {
+  OFFICE_ACTIVATION_GROUP,
+  LoadWorkspaceDependenciesSchema,
+  DocumentRenderSchema,
+  DocumentConvertSchema,
+  DocumentRecalculateSchema,
+} from './office-tool-contracts.ts';
+import {
+  LOAD_WORKSPACE_DEPENDENCIES_DESCRIPTION,
+  handleLoadWorkspaceDependencies,
+} from './handlers/load-workspace-dependencies.ts';
+import {
+  DOCUMENT_RENDER_DESCRIPTION,
+  handleDocumentRender,
+} from './handlers/document-render.ts';
+import {
+  DOCUMENT_CONVERT_DESCRIPTION,
+  handleDocumentConvert,
+} from './handlers/document-convert.ts';
+import {
+  DOCUMENT_RECALCULATE_DESCRIPTION,
+  handleDocumentRecalculate,
+} from './handlers/document-recalculate.ts';
 import { GitHubRepositorySchema } from './github-repository-protocol.ts';
 import { handleGitHubRepository } from './handlers/github-repository.ts';
 import { GitHubIssueSchema, handleGitHubIssue } from './handlers/github-issue.ts';
-import { OFFICE_BUSINESS_DESCRIPTION, OfficeBusinessSchema, handleOfficeBusiness } from './handlers/office-business.ts';
-import { IMAGE_GENERATE_DESCRIPTION, ImageGenerateSchema, PPT_TEMPLATE_CREATE_DESCRIPTION, PptTemplateCreateProjectSchema, handleImageGenerate, handlePptTemplateCreateProject } from './handlers/ppt-tools.ts';
 import { handleSubmitPlan } from './handlers/submit-plan.ts';
 import { handleConfigValidate } from './handlers/config-validate.ts';
 import { handleSkillInstall, handleSkillInspect } from './handlers/skill-install.ts';
@@ -148,10 +167,6 @@ export const CallLlmSchema = z.object({
     }),
   ])).optional().describe('File paths on disk to attach (max 20). Text is inlined. png/jpg/gif/webp are sent as images only when the model running this call has vision enabled; otherwise the call fails. NOT for inline text — put text in prompt instead. Use {path, startLine, endLine} for large files.'),
   model: z.string().optional().describe('Model ID or short name. Omit to inherit the current session model.'),
-  pptReview: z.object({
-    path: z.string().describe('Absolute path of the saved PPTX being visually reviewed'),
-    pages: z.array(z.number().int().positive()).min(1).max(20).describe('Slide numbers in the same order as the attached screenshots'),
-  }).optional().describe('Record this existing visual review as the PowerPoint G4 verdict. Attach the corresponding Office-rendered screenshots.'),
   systemPrompt: z.string().optional().describe('Optional system prompt'),
   maxTokens: z.number().optional().describe('Max output tokens (1-64000). Defaults to 4096'),
   temperature: z.number().optional().describe('Sampling temperature 0-1'),
@@ -776,6 +791,9 @@ export type SessionToolExecutionMode = 'registry' | 'backend';
 /** Safe/Explore mode behavior for a session tool. */
 export type SessionToolSafeMode = 'allow' | 'block';
 
+/** Optional on-demand skill activation group for a session tool. */
+export type SessionToolActivationGroup = typeof OFFICE_ACTIVATION_GROUP;
+
 interface SessionToolDefBase {
   name: string;
   description: string;
@@ -784,6 +802,8 @@ interface SessionToolDefBase {
   safeMode: SessionToolSafeMode;
   /** Whether this tool only reads data (no side effects). Enables parallel execution in backends that support it. */
   readOnly?: boolean;
+  /** When set, this tool is hidden (0 tokens) until the matching skill group is activated. */
+  activationGroup?: SessionToolActivationGroup;
 }
 
 /** Tool executed from the canonical registry (requires a concrete handler). */
@@ -808,9 +828,10 @@ export type SessionToolDef = RegistrySessionToolDef | BackendSessionToolDef;
 export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'update_task_list', description: 'Update the flat Task List for the current user request in an ordinary conversation. For work with multiple independently completable goals, write a short list before starting and update it as you progress. Each call replaces the entire list; preserve IDs. At most one item is in_progress. Mark an item completed only after its requested outcome has been confirmed. Keep it in_progress while awaiting execution or verification. If a later check fails, reopen the affected item using the same ID; use interrupted if work stops unresolved. Simple questions, reading a file, a single command and text polishing do not need a list. This tool only records conversation progress; it never creates a workflow, starts a run or delegates. Proposal, orchestration and worker sessions cannot use it.', inputSchema: UpdateTaskListSchema, executionMode: 'registry', safeMode: 'allow', readOnly: false, handler: handleUpdateTaskList },
   { name: 'artifact_versions', description: 'List complete saved versions of a managed file, or switch the current file back to a selected saved version without creating another version. For restore, first inspect the versions and pass artifactId, versionId and expectedVersion. Never copy snapshot files by shell command; this tool checks concurrent edits and preserves the other versions.', inputSchema: ArtifactVersionsSchema, executionMode: 'registry', safeMode: 'allow', readOnly: false, handler: handleArtifactVersions },
-  { name: 'office_template', description: 'For Word, choose content_mode=verbatim with source_text_path for unchanged .txt conversion, or authored for new/rewritten prose. Preparation binds source and template versions; return preparation_id on writes. Prepare the selected Word/Excel case, or a style-* Word template from the concise guide for ordinary chat: copy it into a session-private reference folder (sha256-verified; the bundled original is never touched). For Word it returns editable_paragraphs with paragraph / run IDs for office_template_write; for Excel it writes an editable workbook into the workspace (with the case page-setup extension, if any) for OfficeCLI and xlsx_recalculate.', inputSchema: OfficeTemplateSchema, executionMode: 'registry', safeMode: 'block', readOnly: false, handler: handleOfficeTemplate },
-  { name: 'office_template_write', description: 'Write a new .docx from the selected Word case or prepared style template (pass template_id) using paragraph / run IDs from office_template. replacements fill example facts, additions insert before or after an anchor and clone an existing style (style_from); preparation_id inherits the bound source across retries; source_text_path verifies verbatim .txt source coverage; row_additions clone a table row, removals delete can_remove=true paragraphs only. The host keeps fonts, page geometry, borders, tables, header/footer and verifies the 7-item layout check; a failing plan writes nothing and returns diagnostics. Success returns verified/unverified scope, paragraph and table counts, and the artifact digest; identical retries reuse that receipt. After success deliver directly; do not repeat validation, rendering or model visual review.', inputSchema: OfficeTemplateWriteSchema, executionMode: 'registry', safeMode: 'block', readOnly: false, handler: handleOfficeTemplateWrite },
-  { name: 'xlsx_recalculate', description: 'Recalculate a workspace .xlsx before delivery: OfficeCLI computedValue is written back to the formula caches, Excel CalculateFull runs only when the host explicitly enables native Excel recalculation, and the TypeScript evaluator fills only cells left unevaluated. Then checks.json (if the case has one) or a dual read of key_cells decides ready. Excel deliveries with formulas are blocked until this returns ready for the current bytes.', inputSchema: XlsxRecalculateSchema, executionMode: 'registry', safeMode: 'block', readOnly: false, handler: handleXlsxRecalculate },
+  { name: 'load_workspace_dependencies', description: LOAD_WORKSPACE_DEPENDENCIES_DESCRIPTION, inputSchema: LoadWorkspaceDependenciesSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, activationGroup: OFFICE_ACTIVATION_GROUP, handler: handleLoadWorkspaceDependencies },
+  { name: 'document_render', description: DOCUMENT_RENDER_DESCRIPTION, inputSchema: DocumentRenderSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, activationGroup: OFFICE_ACTIVATION_GROUP, handler: handleDocumentRender },
+  { name: 'document_convert', description: DOCUMENT_CONVERT_DESCRIPTION, inputSchema: DocumentConvertSchema, executionMode: 'registry', safeMode: 'block', readOnly: false, activationGroup: OFFICE_ACTIVATION_GROUP, handler: handleDocumentConvert },
+  { name: 'document_recalculate', description: DOCUMENT_RECALCULATE_DESCRIPTION, inputSchema: DocumentRecalculateSchema, executionMode: 'registry', safeMode: 'block', readOnly: false, activationGroup: OFFICE_ACTIVATION_GROUP, handler: handleDocumentRecalculate },
   { name: 'submit_answer', description: 'Deliver the complete final Markdown answer to the user. Include all explanation and verification results; correct superseded claims. File cards are generated automatically from changed files in supported formats. When a delivered file changes, include artifactVersionTitle: a specific change description of at most 30 characters. Call alone, after all work, and stop after success. For a large HTML/SVG file already written to disk, submit a short Markdown link and checks instead of inlining the whole file. Never just refer to an earlier explanation.', inputSchema: SubmitAnswerSchema, executionMode: 'registry', safeMode: 'allow', readOnly: false, handler: handleSubmitAnswer },
   { name: 'submit_task_definition', description: TOOL_DESCRIPTIONS.submit_task_definition, inputSchema: SubmitTaskDefinitionSchema, executionMode: 'registry', safeMode: 'allow', handler: handleSubmitTaskDefinition },
   { name: 'SubmitPlan', description: TOOL_DESCRIPTIONS.SubmitPlan, inputSchema: SubmitPlanSchema, executionMode: 'registry', safeMode: 'allow', handler: handleSubmitPlan },
@@ -819,12 +840,8 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'skill_inspect', description: 'Inspect a public GitHub or local skill without installing. Returns candidates, static validation and conflicts. Use for compatibility questions. Runtime scripts are not executed.', inputSchema: SkillInspectSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleSkillInspect },
   { name: 'skill_install', description: 'Install a public GitHub or local skill into this workspace. One call snapshots, validates, publishes and confirms loading. Use for explicit installation requests instead of WebFetch/Bash. Never replace without user intent and expectedTargetFingerprint. Do not run skill_validate afterward; installation already validates the exact content. Runtime dependencies are not tested.', inputSchema: SkillInstallSchema, executionMode: 'registry', safeMode: 'block', readOnly: false, handler: handleSkillInstall },
   { name: 'skill_validate', description: TOOL_DESCRIPTIONS.skill_validate, inputSchema: SkillValidateSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleSkillValidate },
-  { name: 'office_render', description: OFFICE_RENDER_DESCRIPTION, inputSchema: OfficeRenderSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleOfficeRender },
   { name: 'github_repository', description: 'Use the connected GitHub App to commit staged changes locally, publish the current branch without force, or open a same-repository pull request. Commit does not push. Push and create_pr require explicit user intent.', inputSchema: GitHubRepositorySchema, executionMode: 'registry', safeMode: 'block', readOnly: false, handler: handleGitHubRepository },
   { name: 'github_issue', description: 'Create, comment on, or close a GitHub issue as the connected GitHub App. Always use this tool for these actions. If unavailable, direct the user to Settings → External connections.', inputSchema: GitHubIssueSchema, executionMode: 'registry', safeMode: 'block', readOnly: false, handler: handleGitHubIssue },
-  { name: 'office_business', description: OFFICE_BUSINESS_DESCRIPTION, inputSchema: OfficeBusinessSchema, executionMode: 'registry', safeMode: 'allow', readOnly: false, handler: handleOfficeBusiness },
-  { name: 'ppt_template_create_project', description: PPT_TEMPLATE_CREATE_DESCRIPTION, inputSchema: PptTemplateCreateProjectSchema, executionMode: 'registry', safeMode: 'block', readOnly: false, handler: handlePptTemplateCreateProject },
-  { name: 'image_generate', description: IMAGE_GENERATE_DESCRIPTION, inputSchema: ImageGenerateSchema, executionMode: 'registry', safeMode: 'block', readOnly: false, handler: handleImageGenerate },
   { name: 'mermaid_validate', description: TOOL_DESCRIPTIONS.mermaid_validate, inputSchema: MermaidValidateSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleMermaidValidate },
   { name: 'source_test', description: TOOL_DESCRIPTIONS.source_test, inputSchema: SourceTestSchema, executionMode: 'registry', safeMode: 'allow', handler: handleSourceTest },
   { name: 'source_oauth_trigger', description: TOOL_DESCRIPTIONS.source_oauth_trigger, inputSchema: SourceOAuthTriggerSchema, executionMode: 'registry', safeMode: 'block', handler: handleSourceOAuthTrigger },
@@ -871,20 +888,31 @@ export interface SessionToolFilterOptions {
   /** Include the experimental send_developer_feedback tool. */
   includeDeveloperFeedback?: boolean;
   includeAnswerDelivery?: boolean;
+  /** Active on-demand skill groups (e.g. `new Set(['office'])`). Tools with `activationGroup` are hidden until active. */
+  activeSkillGroups?: ReadonlySet<string> | readonly string[];
+  /** Include all on-demand activation groups regardless of `activeSkillGroups` (for registries controlling visibility separately). */
+  includeInactiveActivationGroups?: boolean;
 }
 
 /**
  * Return session tools with optional feature filtering.
  *
  * Callers should use this helper instead of filtering ad hoc so tool visibility
- * stays consistent across Claude, Pi, and session-mcp-server backends.
+ * stays consistent across Pi and session-mcp-server backends.
  */
 export function getSessionToolDefs(options?: SessionToolFilterOptions): SessionToolDef[] {
   const includeDeveloperFeedback = options?.includeDeveloperFeedback ?? true;
+  const includeInactive = options?.includeInactiveActivationGroups === true;
+  const activeGroups = options?.activeSkillGroups
+    ? (options.activeSkillGroups instanceof Set ? options.activeSkillGroups : new Set(options.activeSkillGroups))
+    : undefined;
 
   return SESSION_TOOL_DEFS.filter(def => {
     if (def.name === 'submit_answer' && options?.includeAnswerDelivery === false) return false;
     if (!includeDeveloperFeedback && def.name === 'send_developer_feedback') {
+      return false;
+    }
+    if (def.activationGroup && !includeInactive && !activeGroups?.has(def.activationGroup)) {
       return false;
     }
     return true;
@@ -987,6 +1015,7 @@ export interface JsonSchemaToolDef {
   description: string;
   inputSchema: Record<string, unknown>;
   annotations?: { readOnlyHint: true };
+  activationGroup?: SessionToolActivationGroup;
 }
 
 /**
@@ -1000,19 +1029,21 @@ export function getToolDefsAsJsonSchema(opts?: {
   prefix?: string;
   includeDeveloperFeedback?: boolean;
   includeAnswerDelivery?: boolean;
+  activeSkillGroups?: ReadonlySet<string> | readonly string[];
+  includeInactiveActivationGroups?: boolean;
 }): JsonSchemaToolDef[] {
   const prefix = opts?.prefix || '';
   const defs = getSessionToolDefs({
     includeDeveloperFeedback: opts?.includeDeveloperFeedback,
     includeAnswerDelivery: opts?.includeAnswerDelivery,
+    activeSkillGroups: opts?.activeSkillGroups,
+    includeInactiveActivationGroups: opts?.includeInactiveActivationGroups,
   });
 
   return defs.map(def => {
     // Explicit `as any` avoids TS2589 ("type instantiation is excessively deep")
     // caused by zodToJsonSchema inferring deep generic chains from union schemas.
     const jsonSchema = zodToJsonSchema(def.inputSchema as any, { $refStrategy: 'none' }) as Record<string, unknown>;
-    // Zod emits object unions (e.g. office_business) as a bare anyOf.
-    // Function tools need an explicit object root even when every branch implies it.
     if (!jsonSchema.type && Array.isArray(jsonSchema.anyOf) && jsonSchema.anyOf.length > 0
       && jsonSchema.anyOf.every(branch => branch?.type === 'object')) {
       jsonSchema.type = 'object';
@@ -1025,6 +1056,7 @@ export function getToolDefsAsJsonSchema(opts?: {
       description: def.description,
       inputSchema: jsonSchema,
       ...(def.readOnly ? { annotations: { readOnlyHint: true as const } } : {}),
+      ...(def.activationGroup ? { activationGroup: def.activationGroup } : {}),
     };
   });
 }
