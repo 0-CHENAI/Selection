@@ -1457,15 +1457,18 @@ export function FreeFormInput({
 
     const mimeType = file.type || 'application/octet-stream'
 
-    // Capture the absolute OS path at attach time. Works for <input type="file"> and
-    // OS drag-drop; returns null for clipboard paste and web-drag (no disk origin).
-    // When null, the draft layer falls back to persisting content inline (Track C).
-    const realPath = hasElectronAPI ? window.electronAPI.getFilePath?.(file) ?? null : null
+    // Capture the absolute OS path at attach time for local workspaces only.
+    // Works for <input type="file"> and OS drag-drop; returns null for clipboard
+    // paste, web-drag, and remote workspaces (so remote drafts never reference
+    // local desktop paths and always fall back to inline bytes / Track C).
+    const realPath = hasElectronAPI && !isRemoteWorkspace
+      ? window.electronAPI.getFilePath?.(file) ?? null
+      : null
 
     // For path-backed local desktop non-image files (Office, PDF, audio, text, etc.),
     // skip reading up to 200MB into renderer RAM / base64 — STORE_ATTACHMENT copies
-    // directly from disk when sending. Remote workspaces must still read and upload bytes.
-    if (realPath && !isRemoteWorkspace && type !== 'image') {
+    // directly from disk when sending. Remote workspaces always have realPath === null.
+    if (realPath && type !== 'image') {
       return {
         type,
         path: realPath,

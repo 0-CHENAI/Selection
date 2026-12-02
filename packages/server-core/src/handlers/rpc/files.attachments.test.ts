@@ -114,52 +114,41 @@ describe('attachment RPC security and large-file round-trip', () => {
     }
   })
 
-  test('remote draft hydration includes full bytes so remote STORE_ATTACHMENT stores PDF and large text files intact', async () => {
-    const localDir = mkdtempSync(join(tmpdir(), 'attachment-rpc-client-fs-'))
+  test('remote STORE_ATTACHMENT stores base64-backed PDF and large text files intact without local windowManager', async () => {
     const remoteRoot = mkdtempSync(join(tmpdir(), 'attachment-rpc-remote-ws-'))
     const remoteWorkspace = { id: 'ws-remote-2', rootPath: remoteRoot, name: 'Remote Workspace 2' }
     const lookup = spyOn(config, 'getWorkspaceByNameOrId').mockReturnValue(remoteWorkspace as never)
     try {
-      const pdfPath = join(localDir, 'report.pdf')
       const pdfBytes = Buffer.from('%PDF-1.7\nfake-binary-pdf-payload-1234567890')
-      writeFileSync(pdfPath, pdfBytes)
-
-      const textPath = join(localDir, 'build.txt')
       const largeText = `${'line-of-log-output\n'.repeat(7000)}FINAL-LINE\n`
-      writeFileSync(textPath, largeText, 'utf-8')
+      const largeTextBytes = Buffer.from(largeText, 'utf-8')
 
-      // Local Electron server hydrates drafts from the desktop filesystem with includeFullBytes=true
-      const localRpc = setupFilesRpc()
       // Remote headless server stores attachments without local windowManager
       const remoteRpc = setupFilesRpc()
       const remoteCtx: RequestContext = { clientId: 'remote-electron', workspaceId: remoteWorkspace.id, webContentsId: null }
 
-      const hydratedPdf = (await localRpc.readUserAttachment(
-        { clientId: 'local-electron', workspaceId: null, webContentsId: 1 } as RequestContext,
-        pdfPath,
-        { includeFullBytes: true },
-      )) as FileAttachment | null
-      expect(hydratedPdf).not.toBeNull()
-      expect(hydratedPdf!.base64).toBe(pdfBytes.toString('base64'))
-
-      const storedPdf = (await remoteRpc.storeAttachment(remoteCtx, 'session-remote', hydratedPdf!)) as StoredAttachment
+      const storedPdf = (await remoteRpc.storeAttachment(remoteCtx, 'session-remote', {
+        type: 'pdf',
+        path: 'report.pdf',
+        name: 'report.pdf',
+        mimeType: 'application/pdf',
+        size: pdfBytes.byteLength,
+        base64: pdfBytes.toString('base64'),
+      })) as StoredAttachment
       expect(readFileSync(storedPdf.storedPath)).toEqual(pdfBytes)
 
-      const hydratedText = (await localRpc.readUserAttachment(
-        { clientId: 'local-electron', workspaceId: null, webContentsId: 1 } as RequestContext,
-        textPath,
-        { includeFullBytes: true },
-      )) as FileAttachment | null
-      expect(hydratedText).not.toBeNull()
-      expect(hydratedText!.text).toBeUndefined()
-      expect(hydratedText!.base64).toBe(Buffer.from(largeText, 'utf-8').toString('base64'))
-
-      const storedText = (await remoteRpc.storeAttachment(remoteCtx, 'session-remote', hydratedText!)) as StoredAttachment
-      expect(storedText.size).toBe(Buffer.byteLength(largeText, 'utf-8'))
+      const storedText = (await remoteRpc.storeAttachment(remoteCtx, 'session-remote', {
+        type: 'text',
+        path: 'build.txt',
+        name: 'build.txt',
+        mimeType: 'text/plain',
+        size: largeTextBytes.byteLength,
+        base64: largeTextBytes.toString('base64'),
+      })) as StoredAttachment
+      expect(storedText.size).toBe(largeTextBytes.byteLength)
       expect(readFileSync(storedText.storedPath, 'utf-8')).toBe(largeText)
     } finally {
       lookup.mockRestore()
-      rmSync(localDir, { recursive: true, force: true })
       rmSync(remoteRoot, { recursive: true, force: true })
     }
   })

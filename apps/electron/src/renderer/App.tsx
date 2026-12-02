@@ -1663,10 +1663,15 @@ export default function App() {
         if (ref.content) {
           return attachmentFromContentRef(ref)
         }
+        // SECURITY: Drafts are fetched from the workspace server (REMOTE_ELIGIBLE).
+        // Never allow a remote workspace's draft to read arbitrary local desktop paths
+        // via the LOCAL_ONLY readUserAttachment RPC; remote drafts must use Track C bytes.
+        if (isRemoteWindowWorkspaceRef.current) {
+          console.warn('[drafts] Ignoring path-only draft attachment in remote workspace:', ref.name)
+          return null
+        }
         try {
-          const attachment = await window.electronAPI.readUserAttachment(ref.path, {
-            includeFullBytes: isRemoteWindowWorkspaceRef.current,
-          })
+          const attachment = await window.electronAPI.readUserAttachment(ref.path)
           if (!attachment) {
             console.warn('[drafts] Attachment missing on restore, dropping:', ref.path)
             return null

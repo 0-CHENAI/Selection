@@ -392,49 +392,40 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // NOT exposed to agent code — no equivalent MCP tool. Kept separate from readFileAttachment
   // on purpose to preserve the agent-facing read's narrow trust boundary.
   const USER_ATTACHMENT_MAX_BYTES = MAX_ATTACHMENT_BYTES
-  server.handle(
-    RPC_CHANNELS.file.READ_USER_ATTACHMENT,
-    async (_ctx, path: string, options?: { includeFullBytes?: boolean }) => {
-      try {
-        if (!path || typeof path !== 'string' || !isAbsolute(path)) return null
-        const info = await stat(path).catch(() => null)
-        if (!info || !info.isFile()) return null
-        if (info.size > USER_ATTACHMENT_MAX_BYTES) {
-          deps.platform.logger.warn(`[readUserAttachment] file exceeds ${USER_ATTACHMENT_MAX_BYTES} bytes, skipping: ${path}`)
-          return null
-        }
-        const includeFullBytes = options?.includeFullBytes === true
-        // Local desktop drafts keep non-image attachments (including large text files)
-        // path-backed so STORE_ATTACHMENT copies exact bytes directly from disk without
-        // 100KB text truncation or huge renderer base64 strings. Remote workspaces must
-        // receive full bytes because the remote server cannot read desktop filesystem paths.
-        const attachment = readFileAttachment(path, {
-          includeBinaryBase64: includeFullBytes,
-          includeTextContent: false,
-        })
-        if (!attachment) return null
-        if (includeFullBytes && attachment.type !== 'image' && !attachment.base64) {
-          const rawBytes = await readFile(path)
-          attachment.base64 = rawBytes.toString('base64')
-        }
-        if (attachment.type === 'image') {
-          try {
-            const thumbBuffer = await deps.platform.imageProcessor.process(path, {
-              resize: { width: 200, height: 200 },
-              format: 'png',
-            })
-            ;(attachment as { thumbnailBase64?: string }).thumbnailBase64 = thumbBuffer.toString('base64')
-          } catch {
-            // Non-image or corrupt — icon fallback, same as readFileAttachment
-          }
-        }
-        return attachment
-      } catch (error) {
-        deps.platform.logger.error('readUserAttachment error:', error instanceof Error ? error.message : error)
+  server.handle(RPC_CHANNELS.file.READ_USER_ATTACHMENT, async (_ctx, path: string) => {
+    try {
+      if (!path || typeof path !== 'string' || !isAbsolute(path)) return null
+      const info = await stat(path).catch(() => null)
+      if (!info || !info.isFile()) return null
+      if (info.size > USER_ATTACHMENT_MAX_BYTES) {
+        deps.platform.logger.warn(`[readUserAttachment] file exceeds ${USER_ATTACHMENT_MAX_BYTES} bytes, skipping: ${path}`)
         return null
       }
-    },
-  )
+      // Local desktop drafts keep non-image attachments (including large text files)
+      // path-backed so STORE_ATTACHMENT copies exact bytes directly from disk without
+      // 100KB text truncation or huge renderer base64 strings (up to 200MB).
+      const attachment = readFileAttachment(path, {
+        includeBinaryBase64: false,
+        includeTextContent: false,
+      })
+      if (!attachment) return null
+      if (attachment.type === 'image') {
+        try {
+          const thumbBuffer = await deps.platform.imageProcessor.process(path, {
+            resize: { width: 200, height: 200 },
+            format: 'png',
+          })
+          ;(attachment as { thumbnailBase64?: string }).thumbnailBase64 = thumbBuffer.toString('base64')
+        } catch {
+          // Non-image or corrupt — icon fallback, same as readFileAttachment
+        }
+      }
+      return attachment
+    } catch (error) {
+      deps.platform.logger.error('readUserAttachment error:', error instanceof Error ? error.message : error)
+      return null
+    }
+  })
 
   // Generate thumbnail from base64 data (for drag-drop files where we don't have a path)
   server.handle(RPC_CHANNELS.file.GENERATE_THUMBNAIL, async (_ctx, base64: string, _mimeType: string): Promise<string | null> => {
