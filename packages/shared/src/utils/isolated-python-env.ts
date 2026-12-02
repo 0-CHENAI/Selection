@@ -24,5 +24,9 @@ export function withIsolatedPythonHome(
   next.UV_CACHE_DIR = join(home, '.cache', 'uv')
   next.PYTHONPYCACHEPREFIX = join(home, '.pycache')
   next.UV_PYTHON_DOWNLOADS = 'never'
+  if (process.platform === 'win32') {
+    if (!next.PYTHONUTF8) next.PYTHONUTF8 = '1'
+    if (!next.PYTHONIOENCODING) next.PYTHONIOENCODING = 'utf-8'
+  }
   return next
 }

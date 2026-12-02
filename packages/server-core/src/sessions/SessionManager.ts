@@ -9917,12 +9917,14 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     }
 
     const supportsImages = managed.agent?.currentModelSupportsImages?.()
-    const saveDir = supportsImages === false
-      ? join(getSessionStoragePath(managed.workspace.rootPath, managed.id), 'document-render')
-      : undefined
-    if (saveDir) {
-      await mkdir(saveDir, { recursive: true })
-    }
+    const renderRunId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const saveDir = join(
+      getSessionStoragePath(managed.workspace.rootPath, managed.id),
+      'data',
+      'document-render',
+      renderRunId,
+    )
+    await mkdir(saveDir, { recursive: true })
 
     const images: DocumentRenderImageItem[] = []
     for (let idx = 0; idx < rendered.images.length; idx++) {
@@ -9930,32 +9932,25 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       const label = img.sheet
         ? (img.range ? `Sheet ${img.sheet} (${img.range})` : `Sheet ${img.sheet}`)
         : (img.page !== undefined ? `Page ${img.page}` : `Image ${idx + 1}`)
+      const fileName = img.page !== undefined
+        ? `page-${img.page}.png`
+        : `image-${idx + 1}.png`
+      const outFile = join(saveDir, fileName)
+      await writeFile(outFile, img.png)
 
-      if (saveDir) {
-        const outFile = join(saveDir, `${Date.now()}-${idx + 1}.png`)
-        await writeFile(outFile, img.png)
-        images.push({
-          ...(img.page !== undefined ? { page: img.page } : {}),
-          ...(img.sheet ? { sheet: img.sheet } : {}),
-          ...(img.range ? { range: img.range } : {}),
-          label,
-          width: img.width,
-          height: img.height,
-          bytes: img.bytes,
-          savedPath: outFile,
-        })
-      } else {
-        images.push({
-          ...(img.page !== undefined ? { page: img.page } : {}),
-          ...(img.sheet ? { sheet: img.sheet } : {}),
-          ...(img.range ? { range: img.range } : {}),
-          label,
-          width: img.width,
-          height: img.height,
-          bytes: img.bytes,
-          dataBase64: Buffer.from(img.png.buffer, img.png.byteOffset, img.png.byteLength).toString('base64'),
-        })
-      }
+      images.push({
+        ...(img.page !== undefined ? { page: img.page } : {}),
+        ...(img.sheet ? { sheet: img.sheet } : {}),
+        ...(img.range ? { range: img.range } : {}),
+        label,
+        width: img.width,
+        height: img.height,
+        bytes: img.bytes,
+        savedPath: outFile,
+        ...(supportsImages !== false
+          ? { dataBase64: Buffer.from(img.png.buffer, img.png.byteOffset, img.png.byteLength).toString('base64') }
+          : {}),
+      })
     }
 
     return {

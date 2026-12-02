@@ -22,6 +22,7 @@ import {
   PYTHON_STANDALONE_VERSION,
   buildOfficePythonInstallArgs,
   computeLockfileSha256,
+  configureOfficePythonMatplotlibCjk,
   copyRuntimeTree,
   getGitArtifact,
   getOfficePythonLockfilePath,
@@ -511,6 +512,25 @@ describe('office-python offline preinstallation', () => {
       expect(parsed.pythonVersion).toBe(PYTHON_STANDALONE_VERSION)
       expect(parsed.lockfileHash8).toBe(spec.lockfileHash8)
       expect(parsed.packages['python-pptx']).toBe(spec.packages['python-pptx'])
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('configures bundled matplotlibrc with CJK sans-serif defaults idempotently', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'office-python-mpl-'))
+    try {
+      const mplData = join(tmp, 'matplotlib', 'mpl-data')
+      mkdirSync(mplData, { recursive: true })
+      const rcPath = join(mplData, 'matplotlibrc')
+      writeFileSync(rcPath, '#font.sans-serif: DejaVu Sans\n', 'utf8')
+
+      expect(configureOfficePythonMatplotlibCjk(tmp)).toBe(true)
+      expect(configureOfficePythonMatplotlibCjk(tmp)).toBe(false)
+
+      const updated = readFileSync(rcPath, 'utf8')
+      expect(updated).toContain('font.sans-serif: Microsoft YaHei, PingFang SC, Noto Sans CJK SC, Noto Sans SC, SimHei, DejaVu Sans')
+      expect(updated).toContain('axes.unicode_minus: False')
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }

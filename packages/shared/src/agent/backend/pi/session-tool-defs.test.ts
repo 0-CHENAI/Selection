@@ -88,4 +88,58 @@ describe('getSessionToolProxyDefs', () => {
     expect(alias?.inputSchema).toEqual(prefixed?.inputSchema);
     expect(alias?.description).toBe(prefixed?.description);
   });
+
+  it('context-gates source, messaging, GitHub, project, sandbox, and idle Conductor tools for lean Turn-0 budgets', () => {
+    const leanNorm = getSessionToolProxyDefs({
+      executionSession: { id: 'norm', workMode: 'NORM' },
+      hasSources: false,
+      hasProjectContext: false,
+      hasMessagingChannels: false,
+      hasGitHubContext: false,
+      hasExploreMode: false,
+    }).map(d => d.name);
+
+    for (const omitted of [
+      'mcp__session__source_test',
+      'mcp__session__source_oauth_trigger',
+      'mcp__session__render_template',
+      'mcp__session__project_history',
+      'mcp__session__list_messaging_channels',
+      'mcp__session__unbind_messaging_channel',
+      'mcp__session__github_repository',
+      'mcp__session__github_issue',
+      'mcp__session__script_sandbox',
+      'mcp__session__get_task_results',
+      'mcp__session__submit_task_verdict',
+      'mcp__session__list_background_tasks',
+      'mcp__session__spawn_session',
+      'mcp__session__create_task',
+    ]) {
+      expect(leanNorm).not.toContain(omitted);
+    }
+
+    // Idle PRO root keeps create_task/run_task/spawn_session/task_help but hides run-phase-only Conductor tools
+    const idlePro = getSessionToolProxyDefs({
+      executionSession: { id: 'pro', workMode: 'PRO' },
+      hasSources: false,
+      hasProjectContext: false,
+      hasMessagingChannels: false,
+      hasGitHubContext: false,
+      hasExploreMode: false,
+    }).map(d => d.name);
+    expect(idlePro).toContain('mcp__session__create_task');
+    expect(idlePro).toContain('mcp__session__run_task');
+    expect(idlePro).toContain('mcp__session__spawn_session');
+    expect(idlePro).toContain('mcp__session__task_help');
+    for (const runOnly of [
+      'mcp__session__submit_orchestration_decision',
+      'mcp__session__submit_orchestration_patch',
+      'mcp__session__submit_task_verdict',
+      'mcp__session__control_task_run',
+      'mcp__session__get_task_results',
+      'mcp__session__submit_task_definition',
+    ]) {
+      expect(idlePro).not.toContain(runOnly);
+    }
+  });
 });

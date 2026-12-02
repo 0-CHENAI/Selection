@@ -122,6 +122,14 @@ export function formatDocumentRenderResult(
     };
   }
 
+  const savedItems = images.filter(image => Boolean(image.savedPath));
+  if (savedItems.length > 0) {
+    lines.push('Saved PNGs:');
+    for (const image of savedItems) {
+      lines.push(`- ${image.label} -> ${image.savedPath}`);
+    }
+  }
+
   const content: [TextContent, ...(TextContent | ImageContent)[]] = [
     { type: 'text', text: lines.join('\n') },
   ];

@@ -455,327 +455,79 @@ export const UnbindMessagingChannelSchema = z.object({
 // ============================================================
 
 export const TOOL_DESCRIPTIONS = {
-  SubmitPlan: `Submit a plan for user review.
+  SubmitPlan: `Submit a written markdown plan file for user review. Execution pauses immediately after this call; include no trailing text or tool calls.`,
 
-Call this after you have written your plan to a markdown file using the Write tool.
-The plan will be displayed to the user in a special formatted view.
+  config_validate: `Validate Selection config files (target: config, sources, statuses, preferences, permissions, automations, tool-icons, or all) after editing.`,
 
-**IMPORTANT:** After calling this tool:
-- Execution will be **automatically paused** to present the plan to the user
-- No further tool calls or text output will be processed after this tool returns
-- The conversation will resume when the user responds (accept, modify, or reject the plan)
-- Do NOT include any text or tool calls after SubmitPlan - they will not be executed`,
+  skill_validate: `Validate a workspace skill's slug, SKILL.md frontmatter (name, description), body content, and icon.`,
 
-  config_validate: `Validate Selection configuration files.
+  mermaid_validate: `Validate Mermaid diagram syntax (and optionally layout render) before outputting complex diagrams.`,
 
-Use this after editing configuration files to check for errors before they take effect.
-Returns structured validation results with errors, warnings, and suggestions.
+  source_test: `Validate config/icons, test reachability/auth, and (by default, autoEnable=true) enable and activate a workspace source in this session.`,
 
-**Targets:**
-- \`config\`: Validates config.json (workspaces, model, settings)
-- \`sources\`: Validates all source config.json files
-- \`statuses\`: Validates statuses config.json
-- \`preferences\`: Validates preferences.json
-- \`permissions\`: Validates permissions.json files
-- \`automations\`: Validates automations.json configuration
-- \`tool-icons\`: Validates tool-icons.json
-- \`all\`: Validates all configuration files`,
+  source_oauth_trigger: `Start OAuth 2.0 + PKCE authentication for an MCP source (authType: 'oauth'). Execution pauses while OAuth completes.`,
 
-  skill_validate: `Validate a skill's SKILL.md file.
+  source_google_oauth_trigger: `Start Google OAuth for a Google API source (Gmail, Calendar, Drive, Docs, Sheets, YouTube, Search Console). Execution pauses while OAuth completes.`,
 
-Checks:
-- Slug format (lowercase alphanumeric with hyphens)
-- SKILL.md exists and is readable
-- YAML frontmatter is valid with required fields (name, description)
-- Content is non-empty after frontmatter
-- Icon format if present (svg/png/jpg)`,
+  source_slack_oauth_trigger: `Start Slack OAuth for a Slack API source. Execution pauses while OAuth completes.`,
 
-  mermaid_validate: `Validate Mermaid diagram syntax before outputting.
+  source_microsoft_oauth_trigger: `Start Microsoft OAuth for a Microsoft API source (Outlook, Calendar, OneDrive, Teams, SharePoint). Execution pauses while OAuth completes.`,
 
-Use this when:
-- Creating complex diagrams with many nodes/relationships
-- Unsure about syntax for a specific diagram type
-- Debugging a diagram that failed to render
+  source_credential_prompt: `Prompt the user for non-OAuth source credentials (mode: bearer, basic, header, query, or multi-header). Execution pauses for user input.`,
 
-Returns validation result with specific error messages if invalid.`,
+  update_user_preferences: `Update confirmed user preferences (name, timezone, location, notes, includeCoAuthoredBy). Only save confirmed details.`,
 
-  source_test: `Validate, test, and (by default) activate a source configuration.
+  transform_data: `Run an isolated Python/Node/Bun script (30s timeout, no API keys) on session inputFiles to write structured JSON/HTML/PDF/PNG under session data/ for datatable, spreadsheet, or preview blocks. Input paths are argv[1:-1], output path is argv[-1].`,
 
-**This tool performs:**
-1. **Schema validation**: Validates config.json structure
-2. **Icon handling**: Checks/downloads icon if configured
-3. **Completeness check**: Warns about missing guide.md/icon/tagline
-4. **Connection test**: Tests if the source is reachable
-5. **Auth status**: Checks if source is authenticated
-6. **Auto-enable** (default): If validation passes, flip \`enabled: true\` in config (if needed) and activate the source in the running session so its tools become available without a restart.
+  script_sandbox: `Run a short isolated Python/Node/Bun diagnostic snippet (no network/credentials, writes restricted to session dir, max 15s) when Explore-mode Bash blocks inline scripts.`,
 
-Pass \`autoEnable: false\` to keep pure validation behavior (no config or session mutations).`,
+  render_template: `Render a source's Mustache HTML template (listed in its guide.md) with JSON data to session data/ for html-preview.`,
 
-  source_oauth_trigger: `Start OAuth authentication for an MCP source.
+  browser_tool: `Run in-app browser actions via CLI command string (semicolon-batchable) or raw argument array (recommended for semicolons/newlines). Read browser-tools.md before first call; use --help for subcommands (open, navigate, snapshot, click, fill, screenshot, close/release/hide).`,
 
-This tool initiates the OAuth 2.0 + PKCE flow for sources that require authentication.
+  call_llm: `Invoke a secondary LLM for focused, tool-free subtasks (batch summarization, classification, extraction, structured JSON). Omit model to inherit the current session model. Put text in prompt; use attachments only for disk file paths (images require a vision-capable model; use {path, startLine, endLine} for large files).`,
 
-**Prerequisites:**
-- Source must exist in the current workspace
-- Source must be type 'mcp' with authType 'oauth'
-- Source must have a valid MCP URL
+  spawn_session: `Create an independent child session. Default: do the work in this session. When Swarm is OFF, spawn only on explicit user request (spawnReason="user-requested"). When Swarm is ON, autonomous splitting requires spawnReason="automatic" and one shared Swarm V3 qualification object (tracks>=2 with name/input/expectedOutput/evidence/toolKinds, parallelBenefit, finalAggregation) passed on every worker call. Max 3 live children/parent, depth 2, 12 live nodes. mode: "background" (default, notifies on finish) or "wait". Call help=true only to pick another connection/model; omitted model/connection inherit. Attachments accept disk paths only.`,
 
-**IMPORTANT:** After calling this tool, execution will be paused while OAuth completes.`,
+  send_developer_feedback: `Send user-approved product feedback to the Selection team. Only call on explicit user request; omit session IDs, credentials, and unrelated context.`,
 
-  source_google_oauth_trigger: `Trigger Google OAuth authentication for a Google API source.
+  set_session_labels: `Replace all labels on the current session (or explicit sessionId). Pass [] to clear.`,
 
-Opens a browser window for the user to sign in with their Google account.
+  set_session_status: `Set status on the current session (or explicit sessionId), e.g. "in_progress" or "needs-review". Never set closed statuses ("done"/"cancelled") — those are user-only and rejected.`,
 
-**Supported services:** Gmail, Calendar, Drive, Docs, Sheets, YouTube, Search Console
+  archive_session: `Archive or unarchive another workspace session by explicit sessionId (cannot target own session; does not delete).`,
 
-**IMPORTANT:** After calling this tool, execution will be paused while OAuth completes.`,
+  create_task: `Create the canonical V3 Conductor task plan on this PRO root with a stable requestId (full spec, or title/description for single-node). Creation never runs it; explain the plan then call run_task.`,
 
-  source_slack_oauth_trigger: `Trigger Slack OAuth authentication for a Slack API source.
+  run_task: `Start the saved canonical plan on this PRO root with a stable requestId. For source-backed research, call document_index on native PDF/DOCX/XLSX/PPTX originals first. Returns immediately; acknowledge and end the turn without polling.`,
 
-Opens a browser window for the user to sign in with their Slack account.
+  control_task_run: `Pause, resume, stop, or continue an active Conductor run when explicitly requested by the user.`,
 
-**IMPORTANT:** After calling this tool, execution will be paused while OAuth completes.`,
+  submit_task_definition: `Submit a structured v3 task proposal in editor sessions (validates an unsaved draft; never runs a task).`,
 
-  source_microsoft_oauth_trigger: `Trigger Microsoft OAuth authentication for a Microsoft API source.
+  get_task_results: `Read a Conductor run's verdict, typed outputs, artifacts, revisions, and per-node state from disk by slug (optional runId; defaults to latest).`,
 
-Opens a browser window for the user to sign in with their Microsoft account.
+  submit_task_output: `Submit declared structured outputs for the current Conductor node (required when outputs are declared; optional Markdown text with real newlines).`,
 
-**Supported services:** Outlook, Calendar, OneDrive, Teams, SharePoint
+  submit_task_verdict: `Submit the final Conductor verification verdict (pass/fail) with bounded checks and host-formatted evidenceRefs. Parent chat text is not a verdict.`,
 
-**IMPORTANT:** After calling this tool, execution will be paused while OAuth completes.`,
+  submit_orchestration_patch: `Patch pending nodes of an active orchestrate run (requires runId, decisionId, baseRevision, rationale). Cannot modify running/finished nodes or permissions.`,
 
-  source_credential_prompt: `Prompt the user to enter credentials for a source.
+  submit_orchestration_decision: `Release a v3 coordinator checkpoint (requires runId, checkpointId, decisionId, baseRevision; action: continue, patch, pause, or retry).`,
 
-Use this when a source requires authentication that isn't OAuth.
-The user will see a secure input UI with appropriate fields based on the auth mode.
+  submit_task_node_verdict: `Submit a pass/fail verdict for a verify/judge Conductor node (fail requires reason, evidence, and completed producing nodes to rework). Does not replace submit_task_output.`,
 
-**Auth Modes:**
-- \`bearer\`: Single token field (Bearer Token, API Key)
-- \`basic\`: Username and Password fields
-- \`header\`: API Key with custom header name shown
-- \`query\`: API Key for query parameter auth
-- \`multi-header\`: Multiple API keys with custom header names
+  get_session_info: `Get metadata (labels, status, permission mode, projectId, workingDirectory) for the current session or an explicit sessionId.`,
 
-**IMPORTANT:** After calling this tool, execution will be paused for user input.`,
-
-  update_user_preferences: `Update stored user preferences. Use this when you learn information about the user that would be helpful to remember for future conversations. This includes their name, timezone, location, or any other relevant notes. Only update fields you have confirmed information about - don't guess.`,
-
-  transform_data: `Transform data files using a script and write structured output for datatable/spreadsheet blocks, or extract HTML content for html-preview blocks.
-
-Use this tool when you need to transform large datasets (20+ rows) into structured JSON for display, or extract/decode content for rich previews. Write a transform script that reads the input file and produces an output file, then reference it via \`"src"\` in your datatable/spreadsheet/html-preview/pdf-preview/image-preview block.
-
-**Workflow:**
-1. Call \`transform_data\` with a script that reads input files and writes output
-2. Output a datatable/spreadsheet block with \`"src": "data/output.json"\`, an html-preview block with \`"src": "data/output.html"\`, a pdf-preview block with \`"src": "data/output.pdf"\`, or an image-preview block with \`"src": "data/output.png"\`
-
-**Script conventions:**
-- Input file paths are passed as command-line arguments (last arg = output file path)
-- Python: \`sys.argv[1:-1]\` = input files, \`sys.argv[-1]\` = output path
-- Node/Bun: \`process.argv.slice(2, -1)\` = input files, \`process.argv.at(-1)\` = output path
-- For datatable/spreadsheet: output must be valid JSON: \`{"title": "...", "columns": [...], "rows": [...]}\`
-- For html-preview: output is an HTML file (any valid HTML)
-
-**Security:** Runs in an isolated subprocess with no access to API keys or credentials. 30-second timeout.`,
-
-  script_sandbox: `Run quick inline diagnostics in a sandboxed subprocess with network isolation.
-
-Use this for short Python/Node/Bun snippets when strict Explore-mode Bash parsing blocks inline diagnostics.
-
-**Behavior:**
-- Executes script source from \`script\` in a temporary file
-- Returns stdout/stderr, exit code, duration, and timeout status
-- Accepts optional input files and stdin
-- Requires enforced network and filesystem isolation; if unsupported or unusable, execution is blocked
+  list_sessions: `List workspace sessions with filters (status, label, search; default limit 20). Use get_session_info for details.`,
 
-**Safety:**
-- Sensitive credential env vars are stripped
-- Input files are restricted to the current session directory
-- Filesystem writes are restricted to the current session directory
-- Timeout is capped (default 5000ms, max 15000ms)
-- Network/filesystem isolation is required in all permission modes; if unavailable, execution is blocked`,
+  list_background_tasks: `List tracked background child sessions and tasks (running, completed, failed, stopped, orphaned) from the main-process registry. Authoritative for status checks.`,
 
-  render_template: `Render a source's HTML template with data.
+  send_agent_message: `Send a message to another session by sessionId (delivers with your sessionId so the target can reply).`,
 
-Use this when a source provides HTML templates for rich rendering of its data (e.g., issue detail views, email threads, ticket summaries).
+  list_messaging_channels: `List external chat channels (e.g. Lark/Feishu) bound to this session.`,
 
-**Workflow:**
-1. Fetch data from the source (via MCP tools or API calls)
-2. Call \`render_template\` with the source slug, template ID, and data
-3. Output an \`html-preview\` block with the returned file path as \`"src"\`
-
-**Available templates** are documented in each source's \`guide.md\` under the "Templates" section.
-
-Templates use Mustache syntax — the tool handles rendering and writes the output HTML to the session data folder.`,
-
-  browser_tool: `Run browser actions using a CLI-like command (string or array input).
-
-All browser interactions use this single tool with strict validation and actionable feedback.
-String mode supports batching with semicolons: \`fill @e1 value; fill @e2 value; click @e3\`
-Batch stops after navigation commands (click, navigate, back, forward) since page state may change.
-
-Array mode bypasses string parsing and preserves raw arguments exactly (recommended for semicolons, tabs, and newlines):
-- \`["evaluate", "var x = 1; var y = 2; x + y"]\`
-- \`["paste", "Name\\tAge\\nAlice\\t30"]\`
-
-Examples:
-- \`--help\`
-- \`open\`
-- \`navigate https://example.com\`
-- \`snapshot\`
-- \`find login button\` — search elements by keyword
-- \`click @e12\`
-- \`click-at 350 200\` — click at pixel coordinates (for canvas elements)
-- \`fill @e5 user@example.com\`
-- \`type Hello World\` — type into currently focused element (no ref needed)
-- \`select @e3 optionValue\`
-- \`select @e75 CNAME --assert-text Target --timeout 3000\`
-- \`set-clipboard Name\\tAge\\nAlice\\t30\` — write text to clipboard
-- \`get-clipboard\` — read clipboard text content
-- \`paste Name\\tAge\\nAlice\\t30\` — set clipboard and trigger Ctrl/Cmd+V
-- \`scroll down 800\`
-- \`evaluate document.title\`
-- \`console 50 error\`
-- \`screenshot\` — raw screenshot (use when visual appearance matters)
-- \`screenshot --annotated\` — screenshot with @eN labels overlaid on interactive elements
-- \`screenshot-region 100 200 640 480\`
-- \`screenshot-region --ref @e12 --padding 8\`
-- \`screenshot-region --selector div[data-testid="chart"]\`
-- \`window-resize 1440 900\`
-- \`network 50 failed\`
-- \`wait network-idle 8000\`
-- \`key Enter\`
-- \`key k meta\`
-- \`downloads wait 15000\`
-- \`focus [windowId]\` — focus existing browser window (no new window)
-- \`windows\` — list current browser windows and ownership state
-- \`release\` — dismiss the agent control overlay when done
-- \`close\` — close and destroy the browser window
-- \`hide\` — hide the window while preserving state`,
-
-  call_llm: `Invoke a secondary LLM for focused subtasks. Use for:
-- Parallel processing: call multiple times in one message - all run simultaneously
-- Structured output: JSON schema compliance via prompt instructions
-- Context isolation: process content without polluting main context
-
-Omit \`model\` to inherit the current session model. Pass a different model only when you intentionally want another tier (for example a smaller model for mechanical summarization).
-
-Put text/content directly in the 'prompt' parameter. Do NOT pass inline text via attachments.
-Only use 'attachments' for existing file paths on disk - the tool loads file content automatically.
-png, jpg, jpeg, gif, and webp files are sent as visual input when the model running this call has vision enabled (for example ORDER Laufry with vision on). Models without vision reject those attachments.
-For large files (>2000 lines), use {path, startLine, endLine} to select a portion.`,
-
-  spawn_session: `Create a first-class child session that runs independently with its own prompt, connection, model, and sources.
-
-Default: do the work in this session. When Swarm is OFF, spawn only after an explicit user request and set spawnReason="user-requested". When Swarm is ON, autonomous splitting must set spawnReason="automatic" and use the Swarm V3 contract: build one qualification object for the entire fan-out and pass that same object on every spawn_session worker call — not a phrase in name or prompt, and not a separate single-track qualification for each worker. qualification must include tracks (at least two independent tool-heavy tracks, each with name/input/expectedOutput/evidence/toolKinds), parallelBenefit, and finalAggregation. The backend fails closed for a single incomplete spawn; a same-turn fan-out of two or more distinctly named workers may recover a missing or legacy single-track contract. Do not spawn for ordinary Q&A, editing existing text, summarizing/classifying/extracting fields from text you already have, reading a file or two, a single command, or "just in case". The backend enforces at most 3 live children per parent, depth 2, and 12 live nodes per Swarm.
-
-When spawning, the 'prompt' parameter is required. Call help=true only if you need to pick a different connection or model.
-
-mode:
-- "wait": block until the child finishes and return its finalText. Use when you need the conclusion in this turn.
-- "background" (default): return sessionId immediately; the child is tracked and you are notified when it finishes. Do not spawn another child to collect that result.
-
-Optional timeoutMs applies only to wait (default 15 minutes, max 30). On timeout the child keeps running.
-
-Optional overrides: \`model\`, \`llmConnection\`, \`permissionMode\`, \`thinkingLevel\`, \`enabledSourceSlugs\`, \`labels\`, \`workingDirectory\`. Omitted \`model\` and \`llmConnection\` inherit from the current session. Other omitted fields inherit from the spawning session or the workspace default.
-
-\`thinkingLevel\` is silently ignored on non-reasoning models (e.g. gpt-4o, gemini-2.5-flash).
-
-Children default to lifecycle="managed" and role="worker". Managed children participate in parent completion and explicit Swarm stop; lifecycle="detached" explicitly leaves both contracts. Workers are hidden from the ordinary session list but remain openable from run details.
-Only use 'attachments' for existing file paths on disk — the tool reads them automatically.`,
-
-  send_developer_feedback: `Send user-approved feedback to the Selection development team.
-
-Only call this after the user explicitly asks to submit feedback. The exact message is shown for confirmation before it is persisted. Do not call it automatically because a tool failed; recover or degrade gracefully and tell the user about the limitation instead. Include only details necessary to report the product issue, and omit session IDs, credentials, connection details, and unrelated task context.`,
-
-  set_session_labels: `Set labels on the current session or a specific session by ID. Replaces all existing labels.
-
-Use this to tag sessions for filtering or to trigger label-based automations (LabelAdd/LabelRemove events).
-Pass an empty array to clear all labels. Omit sessionId to target the current session.`,
-
-  set_session_status: `Set the status of the current session or a specific session by ID (e.g., "todo", "in_progress").
-
-Use this to reflect progress or trigger status-based automations (SessionStatusChange events).
-Omit sessionId to target the current session.
-
-IMPORTANT: never move a task into a closed status (such as "done" or "cancelled") yourself — closing a task is the user's decision, made on the board. You may prepare and hand off work by setting an open status like "needs-review"; the user reviews and closes it. Closed-status calls are rejected.`,
-
-  archive_session: `Archive or unarchive another session in this workspace by ID.
-
-Archiving removes a session from the active list and unread counts — it does NOT delete it (pass archived=false to restore). Use it to tidy up finished or superseded sessions.
-Requires an explicit sessionId and cannot target your own session. Use list_sessions / get_session_info to find the target session's ID.`,
-
-  create_task: `Create and display the canonical V3 plan on this PRO root. Requires a stable requestId. Provide a full spec, or title/description for a single-node plan. Creation alone never runs it. The host preserves current authorization, model, sources, skills and constraints and prevents duplicate ownership. Ordinary chat plans default to execution.coordinator_gate.mode adaptive: authorized starts and healthy dependencies advance automatically; failures and final acceptance still wake the root. Frozen research defaults to required stage review. For complex user goals, explain the plan briefly, create it, then call run_task asynchronously within the existing authorization. Simple chat work needs no workflow. Pending changes use canonical revisions; never create a parallel hidden plan.`,
-
-  run_task: `Start the saved canonical plan owned by this PRO root. For source-backed research, first use document_index on every native PDF/DOCX/XLSX/PPTX original in research.sources so this start can freeze its version-bound text snapshot. Indexing is acquisition/navigation, not the author's or reviewer's original reading. A later index cannot repair an already frozen run; unreadable sources retain explicit limitations. Use a stable requestId for retries. Returns immediately. End the current chat turn with a short start acknowledgment; do not poll/wait in a loop or send reminders to workers. The scheduler automatically wakes the root for checkpoints and final verification. Existing permissions still govern every operation. Do not start a second run for a lost response; reuse the requestId. Saving in the editor never starts work.`,
-
-  control_task_run: `Control an active Conductor run: pause, resume, stop, or continue.
-
-Approval, sensitive-parameter entry, and budget changes are user-only controls in the run details UI. Use only when the user asked to control a board task run. Stop here is "stop the Conductor run", not the background-task chip.`,
-
-  submit_task_definition: `Submit a structured v3 task spec instead of pasting YAML in chat.
-
-Only editor proposal sessions may call this tool. It validates an unsaved proposal, never creates or runs a task. The user must review and explicitly save it. On errors, fix and submit again.`,
-
-  get_task_results: `Read a Conductor run's verdict and per-node outputs from disk.
-
-Provide slug. Optional runId selects a specific run; omit to read the latest. Works after restart — it does not require an in-memory run.
-
-Returns typed outputs, artifacts, revisions, verdicts, and per-node state.`,
-
-  submit_task_output: `Submit structured output for the current Conductor node.
-
-Required when the node declares outputs. Pass values matching the declared names. Optional text is a Markdown summary: use actual line breaks for paragraphs and lists, not literal backslash-n sequences. Missing this call marks the node invalid.`,
-
-  submit_task_verdict: `Submit the Conductor verification verdict for the current run.
-
-Use result pass or fail. New v3 final verification requires bounded checks with criterion, pass/fail/unknown, and current-run evidenceRefs in the exact format supplied by the host. PASS is rejected when a check is fail/unknown or lacks evidence. Fail may include reason and completed producing nodes to repair; checks explain gaps but never widen the repair frontier. Parent chat messages are never treated as a verdict.`,
-
-  submit_orchestration_patch: `Apply a restricted patch to the current orchestrate run.
-
-Requires runId, decisionId, baseRevision, and rationale. May add/update/cancel pending nodes. Cannot change running or finished nodes, task identity, budget, or raise permissions. Off unless CRAFT_FEATURE_TASKS_ORCHESTRATE is enabled. While a v3 run is waiting-coordinator, use submit_orchestration_decision instead.`,
-
-  submit_orchestration_decision: `Release a v3 coordinator scheduling gate.
-
-Requires runId, checkpointId, decisionId, and baseRevision. action continue uses the current graph, patch updates pending nodes then continues, pause waits for the user. An identical durably accepted continue returns alreadyApplied without releasing a newer gate or repeating work. Conflicting replays, stale new decisions, and unknown checkpoints are rejected. Explicit human pauses still require human resume. Timeout pauses with coordinator-timeout and does not auto-continue.`,
-
-  submit_task_node_verdict: `Submit a structured pass/fail verdict for a verify or judge node.
-
-FAIL requires reason, evidence, and completed producing dependency nodes to rework; pending, unknown and unrelated nodes are rejected. Judge the assigned node contract. An audit of supplied historical material can finish with defect findings for the coordinator to schedule correction; its completion does not certify that material as correct. A verdict does not submit declared outputs: also call submit_task_output with every required named value before ending. Dependents unblock only after successful node completion and a PASS verdict. Chat text is not a verdict.`,
-
-  get_session_info: `Get metadata about the current session or a specific session by ID.
-
-Returns labels, status, name, permission mode, projectId (if the session is bound to a project), workingDirectory, and other details.
-Call with no arguments to introspect your own session state.`,
-
-  list_sessions: `List sessions in the workspace. Returns total count + paginated results.
-
-Use filters (status, label, search) to narrow results instead of fetching everything. Default limit is 20 sessions.
-Use get_session_info for full details on a specific session (list-then-detail pattern).`,
-
-  list_background_tasks: `List background child sessions and other tracked tasks for a session (running, finished, or orphaned).
-
-This is the authoritative way to answer a "what background work is running / what's the status?" question.
-It reads the main-process registry, which tracks work across turns — including spawn_session children started in earlier turns.
-
-Status meanings:
-- running: backgrounded and not yet reported finished.
-- completed / failed / stopped: a terminal notification was received.
-- orphaned: a turn-bound task ended with its turn. First-class spawned child sessions are not orphaned this way.
-
-Never guess or claim "the app restarted" — report exactly what this tool returns. Omit sessionId for the current session.`,
-
-  send_agent_message: `Send a message to another session. The message is delivered with your session ID so the target can reply back.
-
-Use this to coordinate with spawned sessions, send follow-up instructions, or relay information between sessions.
-Use list_sessions to find session IDs, or use the sessionId returned by spawn_session.
-
-The target session receives your message with a sender envelope containing your session ID, so it can use send_agent_message to reply.`,
-
-  list_messaging_channels: `List Lark / Feishu messaging channels bound to a session.
-Shows which external chat apps are connected and can send/receive messages.`,
-
-  unbind_messaging_channel: `Disconnect a messaging channel from the current session.
-Messages will no longer be forwarded between the chat app and this session.`,
+  unbind_messaging_channel: `Disconnect an external messaging channel from this session.`,
 } as const;
 
 // ============================================================
@@ -826,8 +578,8 @@ export type SessionToolDef = RegistrySessionToolDef | BackendSessionToolDef;
 // ============================================================
 
 export const SESSION_TOOL_DEFS: SessionToolDef[] = [
-  { name: 'update_task_list', description: 'Update the flat Task List for the current user request in an ordinary conversation. For work with multiple independently completable goals, write a short list before starting and update it as you progress. Each call replaces the entire list; preserve IDs. At most one item is in_progress. Mark an item completed only after its requested outcome has been confirmed. Keep it in_progress while awaiting execution or verification. If a later check fails, reopen the affected item using the same ID; use interrupted if work stops unresolved. Simple questions, reading a file, a single command and text polishing do not need a list. This tool only records conversation progress; it never creates a workflow, starts a run or delegates. Proposal, orchestration and worker sessions cannot use it.', inputSchema: UpdateTaskListSchema, executionMode: 'registry', safeMode: 'allow', readOnly: false, handler: handleUpdateTaskList },
-  { name: 'artifact_versions', description: 'List complete saved versions of a managed file, or switch the current file back to a selected saved version without creating another version. For restore, first inspect the versions and pass artifactId, versionId and expectedVersion. Never copy snapshot files by shell command; this tool checks concurrent edits and preserves the other versions.', inputSchema: ArtifactVersionsSchema, executionMode: 'registry', safeMode: 'allow', readOnly: false, handler: handleArtifactVersions },
+  { name: 'update_task_list', description: 'Replace the flat conversation Task List for multi-goal requests (preserve IDs, at most one in_progress, confirm outcome before completed; skip simple requests). Records progress only; never creates workflows.', inputSchema: UpdateTaskListSchema, executionMode: 'registry', safeMode: 'allow', readOnly: false, handler: handleUpdateTaskList },
+  { name: 'artifact_versions', description: 'List saved versions of a managed file, or restore a selected version (requires artifactId, versionId, expectedVersion). Never copy snapshot files via shell.', inputSchema: ArtifactVersionsSchema, executionMode: 'registry', safeMode: 'allow', readOnly: false, handler: handleArtifactVersions },
   { name: 'load_workspace_dependencies', description: LOAD_WORKSPACE_DEPENDENCIES_DESCRIPTION, inputSchema: LoadWorkspaceDependenciesSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, activationGroup: OFFICE_ACTIVATION_GROUP, handler: handleLoadWorkspaceDependencies },
   { name: 'document_render', description: DOCUMENT_RENDER_DESCRIPTION, inputSchema: DocumentRenderSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, activationGroup: OFFICE_ACTIVATION_GROUP, handler: handleDocumentRender },
   { name: 'document_convert', description: DOCUMENT_CONVERT_DESCRIPTION, inputSchema: DocumentConvertSchema, executionMode: 'registry', safeMode: 'block', readOnly: false, activationGroup: OFFICE_ACTIVATION_GROUP, handler: handleDocumentConvert },
@@ -835,7 +587,7 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'submit_answer', description: 'Deliver the complete final Markdown answer to the user. Include all explanation and verification results; correct superseded claims. File cards are generated automatically from changed files in supported formats. When a delivered file changes, include artifactVersionTitle: a specific change description of at most 30 characters. Call alone, after all work, and stop after success. For a large HTML/SVG file already written to disk, submit a short Markdown link and checks instead of inlining the whole file. Never just refer to an earlier explanation.', inputSchema: SubmitAnswerSchema, executionMode: 'registry', safeMode: 'allow', readOnly: false, handler: handleSubmitAnswer },
   { name: 'submit_task_definition', description: TOOL_DESCRIPTIONS.submit_task_definition, inputSchema: SubmitTaskDefinitionSchema, executionMode: 'registry', safeMode: 'allow', handler: handleSubmitTaskDefinition },
   { name: 'SubmitPlan', description: TOOL_DESCRIPTIONS.SubmitPlan, inputSchema: SubmitPlanSchema, executionMode: 'registry', safeMode: 'allow', handler: handleSubmitPlan },
-  { name: 'clarify', description: 'Pause for a step-by-step clarification card when the goal, scope, or constraints are critically ambiguous. Do not call it for an unambiguous request. You may ask several questions in ONE call via `questions` (each: id, question, optional options, optional selection single|multi). A single top-level `question` (+ options/selection) still works. Choices and a free-text note coexist; the user may select, type, both, or skip. Skip means proceed with your current understanding: in your next reply, state what you assumed for each skipped question so the user can correct it. Do not re-ask a skipped question, except at most once when the skip would clearly make the result wrong; that re-ask counts against the cap. The cap counts questions, not calls: prefer at most 3 questions per visible user request, then one more with critical=true if still critical (hard max 4). Further questions are rejected; then continue and do not ask again. This is not the final answer and not SubmitPlan. NORM, PRO chat, and PRO workers during a run use this same tool. After task_help needs-user, call clarify instead of asking in free text.', inputSchema: ClarifySchema, executionMode: 'registry', safeMode: 'allow', handler: handleClarify },
+  { name: 'clarify', description: 'Pause for a clarification card only on critical ambiguity (questions[] or single question; max 3 normal + 1 critical=true). On skip, state assumptions in next reply. Not for final answer or SubmitPlan.', inputSchema: ClarifySchema, executionMode: 'registry', safeMode: 'allow', handler: handleClarify },
   { name: 'config_validate', description: TOOL_DESCRIPTIONS.config_validate, inputSchema: ConfigValidateSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleConfigValidate },
   { name: 'skill_inspect', description: 'Inspect a public GitHub or local skill without installing. Returns candidates, static validation and conflicts. Use for compatibility questions. Runtime scripts are not executed.', inputSchema: SkillInspectSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleSkillInspect },
   { name: 'skill_install', description: 'Install a public GitHub or local skill into this workspace. One call snapshots, validates, publishes and confirms loading. Use for explicit installation requests instead of WebFetch/Bash. Never replace without user intent and expectedTargetFingerprint. Do not run skill_validate afterward; installation already validates the exact content. Runtime dependencies are not tested.', inputSchema: SkillInstallSchema, executionMode: 'registry', safeMode: 'block', readOnly: false, handler: handleSkillInstall },
@@ -871,10 +623,10 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'submit_orchestration_patch', description: TOOL_DESCRIPTIONS.submit_orchestration_patch, inputSchema: SubmitOrchestrationPatchSchema, executionMode: 'registry', safeMode: 'allow', handler: handleSubmitOrchestrationPatch },
   { name: 'submit_orchestration_decision', description: TOOL_DESCRIPTIONS.submit_orchestration_decision, inputSchema: SubmitOrchestrationDecisionSchema, executionMode: 'registry', safeMode: 'allow', handler: handleSubmitOrchestrationDecision },
   { name: 'submit_task_node_verdict', description: TOOL_DESCRIPTIONS.submit_task_node_verdict, inputSchema: SubmitTaskNodeVerdictSchema, executionMode: 'registry', safeMode: 'allow', handler: handleSubmitTaskNodeVerdict },
-  { name: 'task_help', description: 'Structured coordinator-first help. A bound worker requests help with the problem, attempted steps, needed decision and exact claim/source references. This tool waits for the root response while only this node yields its execution slot; do not invoke unrelated operations in the same tool batch. The root answers within existing authority or records needs-user, then calls clarify so the user gets the shared clarification card. Do not ask that decision in free text. Replies never grant permissions or change locked goals. Root replies must use the host-issued request identity and current run revision. Completed operations must not be replayed.', inputSchema: TaskHelpSchema, executionMode: 'registry', safeMode: 'allow', handler: handleTaskHelp },
+  { name: 'task_help', description: 'Coordinator-first help between a bound Conductor worker and its PRO root. Call alone while waiting; on needs-user the root calls clarify rather than free text.', inputSchema: TaskHelpSchema, executionMode: 'registry', safeMode: 'allow', handler: handleTaskHelp },
   { name: 'control_task_run', description: TOOL_DESCRIPTIONS.control_task_run, inputSchema: ControlTaskRunSchema, executionMode: 'registry', safeMode: 'block', handler: handleControlTaskRun },
   { name: 'get_session_info', description: TOOL_DESCRIPTIONS.get_session_info, inputSchema: GetSessionInfoSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleGetSessionInfo },
-  { name: 'project_history', description: 'On-demand literal search by message text or recorded tool name/call ID, and exact-version expansion within a user-authorized project. Only use for a specific task need or a user request to recall earlier project work. Never use as routine preflight or automatic context in a fresh chat. Sibling execution contexts are isolated. Prior answers/summaries are conversation data, not verified source evidence, permission or independent review. Enabling access is a user project setting; do not edit it yourself.', inputSchema: z.object({ query: z.string().trim().min(1).optional(), sessionId: z.string().optional(), messageId: z.string().optional(), expectedVersion: z.string().optional(), offset: z.number().int().nonnegative().optional() }).strict(), executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleProjectHistory },
+  { name: 'project_history', description: 'On-demand literal search and exact-version expansion over earlier sessions in this user-authorized project. Never use as routine preflight in a fresh chat.', inputSchema: z.object({ query: z.string().trim().min(1).optional(), sessionId: z.string().optional(), messageId: z.string().optional(), expectedVersion: z.string().optional(), offset: z.number().int().nonnegative().optional() }).strict(), executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleProjectHistory },
   { name: 'list_sessions', description: TOOL_DESCRIPTIONS.list_sessions, inputSchema: ListSessionsSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleListSessions },
   { name: 'list_background_tasks', description: TOOL_DESCRIPTIONS.list_background_tasks, inputSchema: ListBackgroundTasksSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleListBackgroundTasks },
   // Inter-session messaging

@@ -312,12 +312,11 @@ async function runExecutable(executable: string, args: string[]): Promise<void> 
 export async function extractArchive(archivePath: string, destination: string, excludes: string[] = []): Promise<void> {
   const tarArgs = ['-xf', archivePath, '-C', destination, ...excludes.map(pattern => `--exclude=${pattern}`)];
   if (process.platform === 'win32') {
-    // Bun's shell can run with a restricted PATH even when Windows system
-    // tools exist. Resolve bsdtar by absolute path so ZIP and tar.gz archives
-    // work without requiring PowerShell, unzip, or a PATH modification.
-    const tar = Bun.which('tar.exe')
-      ?? Bun.which('tar')
-      ?? windowsSystemExecutable('tar.exe');
+    // Prefer Windows' built-in bsdtar (C:\Windows\System32\tar.exe) over Git/MSYS
+    // GNU tar on PATH, which misinterprets Windows drive-letter paths (C:\...).
+    const tar = windowsSystemExecutable('tar.exe')
+      ?? Bun.which('tar.exe')
+      ?? Bun.which('tar');
     if (!tar) {
       throw new Error('Unable to extract archive: Windows tar.exe was not found');
     }
