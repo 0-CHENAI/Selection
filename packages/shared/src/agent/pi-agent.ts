@@ -16,6 +16,7 @@ import { applyThinkingProbe, noteThinkingEffortError, resolveSessionThinkingLeve
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { modelQuotaIdentity } from './backend/pi/model-quota';
 import type { ModelRequestLease } from '../model-request-gate';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
@@ -123,6 +124,15 @@ import { getSessionDataPath, getSessionPath, getSessionPlansPath } from '../sess
 
 // Error typing
 import { parseError, type AgentError } from './errors.ts';
+import {
+  buildSubprocessEnv,
+  formatSubprocessTransportError,
+  isExistingDirectory,
+  isExplicitFilePath,
+  isSpawnEnoent,
+  PiSubprocessStartupError,
+} from './spawn-helpers.ts';
+import { expandPath } from '../utils/paths.ts';
 
 // Centralized PreToolUse pipeline
 import { runPreToolUseChecks, type PreToolUseCheckResult } from './core/pre-tool-use.ts';
@@ -307,6 +317,15 @@ export class PiAgent extends BaseAgent {
   private stderrBuffer: string[] = [];
   private stderrBufferBytes = 0;
   private static readonly STDERR_BUFFER_MAX_BYTES = 8 * 1024;
+  /** Diagnostics from the most recent subprocess spawn attempt, surfaced in technical error details. */
+  private lastSpawnDiagnostics: {
+    nodePath: string;
+    piServerPath: string;
+    cwd: string;
+    errorCode?: string;
+    errorSyscall?: string;
+    errorMessage?: string;
+  } | null = null;
   /** Active on-demand skill groups (e.g. 'office') synced to the Pi subprocess. */
   private activeSkillGroups = new Set<string>();
 
@@ -576,9 +595,28 @@ export class PiAgent extends BaseAgent {
         'Bun/Node runtime not configured. Refusing to launch the Pi server with Electron.',
       );
     }
-    const cwd = this.resolvedCwd();
 
-    this.debug(`Spawning Pi subprocess: ${nodePath} ${piServerPath}`);
+    const cwd = this.resolveSpawnCwd();
+    this.stderrBuffer = [];
+    this.stderrBufferBytes = 0;
+    this.lastSpawnDiagnostics = { nodePath, piServerPath, cwd };
+
+    if (!existsSync(piServerPath)) {
+      throw new PiSubprocessStartupError(
+        'server_script_missing',
+        `Pi subprocess server script not found: ${piServerPath}`,
+        { cwd, targetPath: piServerPath },
+      );
+    }
+    if (isExplicitFilePath(nodePath) && !existsSync(nodePath)) {
+      throw new PiSubprocessStartupError(
+        'runtime_binary_missing',
+        `Pi subprocess runtime binary not found: ${nodePath}`,
+        { cwd, targetPath: nodePath },
+      );
+    }
+
+    this.debug(`Spawning Pi subprocess: ${nodePath} ${piServerPath} (cwd=${cwd})`);
     this.resetSubprocessErrorDedup();
 
     // Set up ready promise before spawning
@@ -600,7 +638,11 @@ export class PiAgent extends BaseAgent {
     const args = [piServerPath];
     const interceptorPath = runtime.paths?.interceptor;
     if (interceptorPath) {
-      args.unshift('--require', interceptorPath);
+      if (existsSync(interceptorPath)) {
+        args.unshift('--require', interceptorPath);
+      } else {
+        this.debug(`Skipping missing network interceptor at ${interceptorPath}`);
+      }
     }
 
     // Resolve credentials before spawning so we can derive AWS env vars
@@ -637,18 +679,23 @@ export class PiAgent extends BaseAgent {
     const child = spawn(nodePath, args, {
       cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        ...getProxyEnvVars(),
-        ...this.config.envOverrides,
-        ...awsEnv,
-        ...(inheritedPath ? { PATH: inheritedPath } : {}),
-        CRAFT_BUN: nodePath,
-        // Pass session dir for cross-process toolMetadataStore
-        ...(sessionDir ? { CRAFT_SESSION_DIR: sessionDir } : {}),
-        // Propagate debug mode
-        CRAFT_DEBUG: (process.argv.includes('--debug') || process.env.CRAFT_DEBUG === '1') ? '1' : '0',
-      },
+      windowsHide: true,
+      env: buildSubprocessEnv({
+        baseEnv: process.env,
+        extraEnvs: [
+          getProxyEnvVars(),
+          this.config.envOverrides,
+          awsEnv,
+          {
+            CRAFT_BUN: nodePath,
+            // Pass session dir for cross-process toolMetadataStore
+            ...(sessionDir ? { CRAFT_SESSION_DIR: sessionDir } : {}),
+            // Propagate debug mode
+            CRAFT_DEBUG: (process.argv.includes('--debug') || process.env.CRAFT_DEBUG === '1') ? '1' : '0',
+          },
+        ],
+        inheritedPath: inheritedPath || undefined,
+      }),
     });
 
     this.subprocess = child;
@@ -687,10 +734,19 @@ export class PiAgent extends BaseAgent {
     this.readline.on('close', () => {
       if (this.subprocess === child) this.failSubprocessTransport(child, 'stdout closed');
     });
-    child.stdin?.on('error', () => this.failSubprocessTransport(child, 'stdin failed'));
-    child.stdout?.on('error', () => this.failSubprocessTransport(child, 'stdout failed'));
+    child.stdin?.on('error', (err) => {
+      this.recordSpawnError(err);
+      this.failSubprocessTransport(child, formatSubprocessTransportError('stdin failed', err));
+    });
+    child.stdout?.on('error', (err) => {
+      this.recordSpawnError(err);
+      this.failSubprocessTransport(child, formatSubprocessTransportError('stdout failed', err));
+    });
 
-    child.on('error', () => this.failSubprocessTransport(child, 'process error'));
+    child.on('error', (err) => {
+      this.recordSpawnError(err);
+      this.failSubprocessTransport(child, formatSubprocessTransportError('process error', err));
+    });
 
     const sessionPath = this.config.session
       ? getSessionPath(this.config.workspace.rootPath, sessionId)
@@ -699,50 +755,55 @@ export class PiAgent extends BaseAgent {
       ? join(this.config.isolatedShellDirectory!, '.qa', 'plans') : getSessionPlansPath(this.config.workspace.rootPath, sessionId);
     const workingDirectory = this.config.session?.workingDirectory || cwd;
 
-    // Send init command (flat structure matching subprocess InboundMessage type)
-    this.send({
-      type: 'init',
-      modelRequestSlots: !!this.config.modelRequestLimiter,
-      apiKey: legacyApiKey || '',
-      model: this._model,
-      cwd,
-      thinkingLevel: this.resolveConfiguredThinkingLevel(this._thinkingLevel),
-      fastMode: this.config.fastMode === true,
-      workspaceRootPath: this.config.workspace.rootPath,
-      sessionId,
-      sessionPath,
-      workingDirectory,
-      plansFolderPath,
-      miniModel: this.config.miniModel,
-      providerType: this.config.providerType,
-      authType: this.config.authType,
-      workspaceId: this.config.workspace.id,
-      piAuth,
-      baseUrl: runtime.baseUrl,
-      customEndpoint: runtime.customEndpoint,
-      customModels: runtime.customModels,
-      imagePixelBudget: runtime.imagePixelBudget,
-      imageMaxBytes: runtime.imageMaxBytes,
-      imageMaxDimension: runtime.imageMaxDimension,
-      imageTokenFamily: runtime.imageTokenFamily,
-      vlHighResolutionImages: runtime.vlHighResolutionImages,
-      imageMaxPixels: runtime.imageMaxPixels,
-      connectionSlug: this.config.connectionSlug,
-      ...buildPiSwarmInitConfig(this.config.session),
-      // Branch params for Pi SDK session fork
-      branchFromSdkSessionId: this.config.session?.branchFromSdkSessionId,
-      branchFromSessionPath: this.config.session?.branchFromSessionPath,
-      branchFromSdkTurnId: this.config.session?.branchFromSdkTurnId,
-      resumeSdkSessionId: this.config.session?.sdkSessionId,
-      toolResultRecovery: this.config.toolResultRecovery,
-      isolatedShellDirectory: this.config.isolatedShellDirectory,
-      isolatedOfficeDocument: undefined,
-      denyExternalBrowsers: this.config.denyExternalBrowsers,
+    // Send init command only when the OS actually created the child process.
+    // When uv_spawn fails synchronously (e.g. ENOENT/EACCES), child.pid is
+    // undefined and child.on('error') fires on the next tick — writing to stdin
+    // here would race a spurious EPIPE against the real spawn error.
+    if (child.pid !== undefined) {
+      this.send({
+        type: 'init',
+        modelRequestSlots: !!this.config.modelRequestLimiter,
+        apiKey: legacyApiKey || '',
+        model: this._model,
+        cwd,
+        thinkingLevel: this.resolveConfiguredThinkingLevel(this._thinkingLevel),
+        fastMode: this.config.fastMode === true,
+        workspaceRootPath: this.config.workspace.rootPath,
+        sessionId,
+        sessionPath,
+        workingDirectory,
+        plansFolderPath,
+        miniModel: this.config.miniModel,
+        providerType: this.config.providerType,
+        authType: this.config.authType,
+        workspaceId: this.config.workspace.id,
+        piAuth,
+        baseUrl: runtime.baseUrl,
+        customEndpoint: runtime.customEndpoint,
+        customModels: runtime.customModels,
+        imagePixelBudget: runtime.imagePixelBudget,
+        imageMaxBytes: runtime.imageMaxBytes,
+        imageMaxDimension: runtime.imageMaxDimension,
+        imageTokenFamily: runtime.imageTokenFamily,
+        vlHighResolutionImages: runtime.vlHighResolutionImages,
+        imageMaxPixels: runtime.imageMaxPixels,
+        connectionSlug: this.config.connectionSlug,
+        ...buildPiSwarmInitConfig(this.config.session),
+        // Branch params for Pi SDK session fork
+        branchFromSdkSessionId: this.config.session?.branchFromSdkSessionId,
+        branchFromSessionPath: this.config.session?.branchFromSessionPath,
+        branchFromSdkTurnId: this.config.session?.branchFromSdkTurnId,
+        resumeSdkSessionId: this.config.session?.sdkSessionId,
+        toolResultRecovery: this.config.toolResultRecovery,
+        isolatedShellDirectory: this.config.isolatedShellDirectory,
+        isolatedOfficeDocument: undefined,
+        denyExternalBrowsers: this.config.denyExternalBrowsers,
 
-      proDocumentReading: this.config.session?.workMode === 'PRO',
-      documentSourceDirectory: this.config.documentSourceDirectory,
-      forceFreshSession: this.config.session?.forceFreshSdkSession,
-    });
+        proDocumentReading: this.config.session?.workMode === 'PRO',
+        documentSourceDirectory: this.config.documentSourceDirectory,
+        forceFreshSession: this.config.session?.forceFreshSdkSession,
+      });
+    }
 
     // Wait for subprocess to report ready
     await ready;
@@ -2507,7 +2568,11 @@ export class PiAgent extends BaseAgent {
     if (this.subprocess !== child) return;
     this.debug(`Pi transport failed: ${reason}`);
     this.handleSubprocessExit(null, reason);
-    child.kill('SIGKILL');
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Child already exited or failed to spawn (pid === undefined)
+    }
   }
 
   private handleSubprocessExit(code: number | null, signal: string | null): void {
@@ -3629,13 +3694,90 @@ export class PiAgent extends BaseAgent {
 
   /**
    * Resolve working directory to an absolute path.
-   * BaseAgent stores paths with tilde (~) but Node.js spawn doesn't expand tilde.
+   * BaseAgent stores paths with tilde (~) or Windows `~\` prefixes, which
+   * Node.js `spawn({ cwd })` does not expand.
    */
   private resolvedCwd(): string {
     const wd = this.workingDirectory;
-    if (wd.startsWith('~/')) return join(homedir(), wd.slice(2));
-    if (wd === '~') return homedir();
-    return wd;
+    if (!wd) return homedir();
+    return expandPath(wd);
+  }
+
+  /**
+   * Validate the working directory before spawning the Pi subprocess.
+   *
+   * When an explicit session/project working directory is missing on disk, fail
+   * fast with a clear diagnostic rather than letting `spawn()` throw a cryptic
+   * `ENOENT` (or silently writing files into an unrelated directory). Only fall
+   * back to home/process.cwd when no explicit working directory was configured.
+   */
+  private resolveSpawnCwd(): string {
+    const cwd = this.resolvedCwd();
+    if (isExistingDirectory(cwd)) return cwd;
+
+    const explicitSessionWd = this.config.session?.workingDirectory?.trim();
+    const workspaceRoot = this.config.workspace?.rootPath;
+    const hasExplicitWorkingDirectory = Boolean(explicitSessionWd)
+      || (Boolean(workspaceRoot) && this.workingDirectory !== workspaceRoot);
+
+    if (!hasExplicitWorkingDirectory) {
+      const home = homedir();
+      if (isExistingDirectory(home)) {
+        this.debug(`Default working directory missing (${cwd}); falling back to home directory ${home}`);
+        return home;
+      }
+      const fallback = process.cwd();
+      if (isExistingDirectory(fallback)) {
+        this.debug(`Default working directory missing (${cwd}); falling back to process.cwd() ${fallback}`);
+        return fallback;
+      }
+    }
+
+    throw new PiSubprocessStartupError(
+      'working_directory_missing',
+      `Pi subprocess working directory does not exist: ${cwd}`,
+      { cwd },
+    );
+  }
+
+  private recordSpawnError(error: unknown): void {
+    if (!this.lastSpawnDiagnostics || !error) return;
+    const errObj = error as NodeJS.ErrnoException;
+    if (typeof errObj.code === 'string' && errObj.code) {
+      this.lastSpawnDiagnostics.errorCode = errObj.code;
+    }
+    if (typeof errObj.syscall === 'string' && errObj.syscall) {
+      this.lastSpawnDiagnostics.errorSyscall = errObj.syscall;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    if (message) {
+      this.lastSpawnDiagnostics.errorMessage = message;
+    }
+  }
+
+  private buildSubprocessDiagnosticDetails(): string[] | undefined {
+    const details: string[] = [];
+    const diag = this.lastSpawnDiagnostics;
+    if (diag?.errorCode || diag?.errorMessage) {
+      const summary = diag.errorCode && diag.errorMessage
+        ? `${diag.errorCode} — ${diag.errorMessage}`
+        : (diag.errorMessage || diag.errorCode!);
+      details.push(`Spawn error: ${summary}`);
+    }
+    if (diag?.nodePath) {
+      details.push(`Runtime: ${diag.nodePath}`);
+    }
+    if (diag?.cwd) {
+      details.push(`Working directory: ${diag.cwd}`);
+    }
+    const stderrTail = this.getRecentStderr().trim();
+    if (stderrTail) {
+      const compactStderr = stderrTail.length > 500
+        ? `…${stderrTail.slice(-500)}`
+        : stderrTail;
+      details.push(`Stderr: ${compactStderr}`);
+    }
+    return details.length > 0 ? details : undefined;
   }
 
   // ============================================================
@@ -3646,9 +3788,87 @@ export class PiAgent extends BaseAgent {
    * Parse a Pi error into a typed AgentError.
    */
   private parsePiError(error: Error): AgentError {
+    if (error instanceof PiSubprocessStartupError) {
+      if (error.kind === 'working_directory_missing') {
+        return {
+          code: 'service_error',
+          title: 'Working Directory Unavailable',
+          message: `The working directory "${error.cwd}" does not exist or cannot be accessed. Verify the folder exists or choose a valid working directory, then retry.`,
+          actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
+          canRetry: true,
+          originalError: error.message,
+          details: [`Working directory: ${error.cwd}`],
+        };
+      }
+      return {
+        code: 'service_error',
+        title: 'Agent Runtime Missing',
+        message: `The local agent runtime file "${error.targetPath}" is missing. Security software may have quarantined it or the installation may be incomplete. Restore the file or reinstall Selection, then retry.`,
+        actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
+        canRetry: true,
+        originalError: error.message,
+        details: [
+          ...(error.targetPath ? [`Missing file: ${error.targetPath}`] : []),
+          `Working directory: ${error.cwd}`,
+        ],
+      };
+    }
+
     const errorMessage = error.message.toLowerCase();
 
     if (errorMessage.startsWith('pi subprocess ')) {
+      const diag = this.lastSpawnDiagnostics;
+      const details = this.buildSubprocessDiagnosticDetails();
+      const spawnCode = diag?.errorCode;
+
+      if (
+        spawnCode === 'EACCES'
+        || spawnCode === 'EPERM'
+        || /\((?:eacces|eperm)\)/i.test(error.message)
+      ) {
+        const displayCode = spawnCode ?? (error.message.match(/\((EACCES|EPERM)\)/i)?.[1]?.toUpperCase());
+        const runtimeHint = diag?.nodePath ? ` for "${diag.nodePath}"` : '';
+        return {
+          code: 'service_error',
+          title: 'Agent Process Blocked',
+          message: `The operating system blocked starting the local agent runtime${displayCode ? ` (${displayCode})` : ''}. Check antivirus/security software exclusions or file permissions${runtimeHint}, then retry.`,
+          actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
+          canRetry: true,
+          originalError: error.message,
+          details,
+        };
+      }
+
+      if (isSpawnEnoent({
+        errorCode: diag?.errorCode,
+        errorSyscall: diag?.errorSyscall,
+        rawErrorMsg: error.message,
+        stderr: this.getRecentStderr(),
+      })) {
+        if (diag?.cwd && !isExistingDirectory(diag.cwd)) {
+          return {
+            code: 'service_error',
+            title: 'Working Directory Unavailable',
+            message: `The working directory "${diag.cwd}" does not exist or cannot be accessed. Verify the folder exists or choose a valid working directory, then retry.`,
+            actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
+            canRetry: true,
+            originalError: error.message,
+            details,
+          };
+        }
+        if (diag?.nodePath && isExplicitFilePath(diag.nodePath) && !existsSync(diag.nodePath)) {
+          return {
+            code: 'service_error',
+            title: 'Agent Runtime Missing',
+            message: `The local agent runtime file "${diag.nodePath}" is missing. Security software may have quarantined it or the installation may be incomplete. Restore the file or reinstall Selection, then retry.`,
+            actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
+            canRetry: true,
+            originalError: error.message,
+            details,
+          };
+        }
+      }
+
       return {
         code: 'service_error',
         title: 'Agent Process Unavailable',
@@ -3656,6 +3876,7 @@ export class PiAgent extends BaseAgent {
         actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
         canRetry: true,
         originalError: error.message,
+        ...(details ? { details } : {}),
       };
     }
 
