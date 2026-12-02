@@ -41,6 +41,11 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 120
+    defaults:
+      run:
+        # Quote {0} so self-hosted runners under paths containing spaces
+        # (e.g. "GitHub Runners") do not split the temporary script path.
+        shell: /bin/bash -e "{0}"
     env:
       GITHUB_TOKEN: ${{ github.token }}
 
