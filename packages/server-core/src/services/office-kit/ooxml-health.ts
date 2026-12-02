@@ -349,7 +349,7 @@ function localName(element: XElement): string {
 }
 
 interface SlideSpPrViolationSummary {
-  slideNum: number
+  slidePosition?: number
   slidePath: string
   count: number
   sampleSequence: string
@@ -357,7 +357,7 @@ interface SlideSpPrViolationSummary {
 }
 
 interface SlideGradFillViolationSummary {
-  slideNum: number
+  slidePosition?: number
   slidePath: string
   count: number
   hasScaleIssue: boolean
@@ -365,12 +365,47 @@ interface SlideGradFillViolationSummary {
   samplePositions: string
 }
 
+function formatSlideHeading(slidePosition: number | undefined, slidePath: string): string {
+  return slidePosition !== undefined ? `Slide ${slidePosition}` : `Unreferenced slide part ${slidePath}`
+}
+
+function formatSlideLocation(slidePosition: number | undefined, slidePath: string, count: number, unit: string): string {
+  const base = slidePosition !== undefined ? `slide ${slidePosition}` : slidePath
+  return count === 1 ? base : `${base} (${count} ${unit}s)`
+}
+
 function checkPptxHealth(
   parts: OoxmlParts,
   relsByPart: Map<string, ParsedRelationship[]>,
   issues: OoxmlHealthIssue[],
 ): void {
-  readRequiredXml(parts, 'ppt/presentation.xml', 'pptx_missing_presentation', 'pptx_malformed_presentation', issues)
+  const presentationDoc = readRequiredXml(
+    parts,
+    'ppt/presentation.xml',
+    'pptx_missing_presentation',
+    'pptx_malformed_presentation',
+    issues,
+  )
+
+  // Map slide ZIP part path (lowercased) -> 1-based presentation slide order from p:sldIdLst.
+  const slidePositionByPart = new Map<string, number>()
+  if (presentationDoc) {
+    const presRels = new Map(
+      (relsByPart.get('ppt/_rels/presentation.xml.rels') ?? []).map(rel => [rel.id, rel]),
+    )
+    const sldIdLst = firstChild(presentationDoc.root, P_NS, 'sldIdLst')
+    if (sldIdLst) {
+      let position = 0
+      for (const sldId of childrenNamed(sldIdLst, P_NS, 'sldId')) {
+        position += 1
+        const rid = getAttr(sldId, OFFICE_DOC_RELS_NS, 'id')
+        const target = rid ? presRels.get(rid)?.resolvedTarget : undefined
+        if (target && !slidePositionByPart.has(target.toLowerCase())) {
+          slidePositionByPart.set(target.toLowerCase(), position)
+        }
+      }
+    }
+  }
 
   // 1. notesMaster independent theme check (prevents PowerPoint HRESULT 0x80070570)
   const slideMasterThemes = new Set<string>()
@@ -413,6 +448,11 @@ function checkPptxHealth(
   const slideParts = Object.keys(parts)
     .filter(name => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
     .sort((a, b) => {
+      const posA = slidePositionByPart.get(a.toLowerCase())
+      const posB = slidePositionByPart.get(b.toLowerCase())
+      if (posA !== undefined && posB !== undefined) return posA - posB
+      if (posA !== undefined) return -1
+      if (posB !== undefined) return 1
       const numA = Number.parseInt(a.match(/slide(\d+)\.xml$/i)?.[1] ?? '0', 10)
       const numB = Number.parseInt(b.match(/slide(\d+)\.xml$/i)?.[1] ?? '0', 10)
       return numA - numB
@@ -425,7 +465,7 @@ function checkPptxHealth(
     const doc = readRequiredXml(parts, slidePath, 'pptx_missing_slide', 'pptx_malformed_slide', issues)
     if (!doc) continue
 
-    const slideNum = Number.parseInt(slidePath.match(/slide(\d+)\.xml$/i)?.[1] ?? '0', 10)
+    const slidePosition = slidePositionByPart.get(slidePath.toLowerCase())
     const seenIds = new Set<string>()
     let slideSpPrSummary: SlideSpPrViolationSummary | undefined
     let slideGradSummary: SlideGradFillViolationSummary | undefined
@@ -481,7 +521,7 @@ function checkPptxHealth(
         if (violatingElem) {
           if (!slideSpPrSummary) {
             slideSpPrSummary = {
-              slideNum,
+              slidePosition,
               slidePath,
               count: 1,
               sampleSequence: seq.join(' -> '),
@@ -530,7 +570,7 @@ function checkPptxHealth(
         if (hasRangeIssue || hasScaleIssue) {
           if (!slideGradSummary) {
             slideGradSummary = {
-              slideNum,
+              slidePosition,
               slidePath,
               count: 1,
               hasScaleIssue,
@@ -549,21 +589,24 @@ function checkPptxHealth(
   }
 
   for (const v of spPrViolationsBySlide.slice(0, MAX_PPTX_SLIDE_ISSUES)) {
+    const heading = formatSlideHeading(v.slidePosition, v.slidePath)
     issues.push({
       severity: 'error',
       code: 'pptx-sppr-element-order',
       message:
-        `Slide ${v.slideNum} has ${v.count} shape(s) whose spPr child order violates ECMA-376 CT_ShapeProperties ` +
+        `${heading} has ${v.count} shape(s) whose spPr child order violates ECMA-376 CT_ShapeProperties ` +
         `(e.g. ${v.sampleSequence}; ${v.sampleDetail} — fill elements must precede ln/effectLst). ` +
         'Do not hand-assemble <a:gradFill> with spPr.append(); use python-pptx native shape.fill.gradient() / ' +
         'shape.fill.solid() APIs so Microsoft PowerPoint does not silently ignore the fill and fall back to theme fillRef colors.',
       part: v.slidePath,
-      location: v.count === 1 ? `slide ${v.slideNum}` : `slide ${v.slideNum} (${v.count} shapes)`,
+      location: formatSlideLocation(v.slidePosition, v.slidePath, v.count, 'shape'),
     })
   }
   if (spPrViolationsBySlide.length > MAX_PPTX_SLIDE_ISSUES) {
     const remaining = spPrViolationsBySlide.slice(MAX_PPTX_SLIDE_ISSUES)
-    const remainingSlides = remaining.map(v => v.slideNum).join(', ')
+    const remainingSlides = remaining
+      .map(v => (v.slidePosition !== undefined ? String(v.slidePosition) : v.slidePath))
+      .join(', ')
     const remainingCount = remaining.reduce((sum, v) => sum + v.count, 0)
     issues.push({
       severity: 'error',
@@ -578,6 +621,7 @@ function checkPptxHealth(
   }
 
   for (const v of gradFillViolationsBySlide.slice(0, MAX_PPTX_SLIDE_ISSUES)) {
+    const heading = formatSlideHeading(v.slidePosition, v.slidePath)
     const reasonText =
       v.hasRangeIssue && v.hasScaleIssue
         ? 'invalid/out-of-range and 0..1000-scaled'
@@ -588,16 +632,18 @@ function checkPptxHealth(
       severity: 'error',
       code: 'pptx-gradfill-stop-pos',
       message:
-        `Slide ${v.slideNum} has ${v.count} <a:gradFill> gradient(s) with ${reasonText} <a:gs pos> stop values ` +
+        `${heading} has ${v.count} <a:gradFill> gradient(s) with ${reasonText} <a:gs pos> stop values ` +
         `(e.g. pos=${v.samplePositions}). OOXML gradient stop positions use 0..100000 (0%..100%); ` +
         'use python-pptx native shape.fill.gradient() with stop.position = 0.0..1.0 (or multiply percentage by 100000).',
       part: v.slidePath,
-      location: v.count === 1 ? `slide ${v.slideNum}` : `slide ${v.slideNum} (${v.count} gradients)`,
+      location: formatSlideLocation(v.slidePosition, v.slidePath, v.count, 'gradient'),
     })
   }
   if (gradFillViolationsBySlide.length > MAX_PPTX_SLIDE_ISSUES) {
     const remaining = gradFillViolationsBySlide.slice(MAX_PPTX_SLIDE_ISSUES)
-    const remainingSlides = remaining.map(v => v.slideNum).join(', ')
+    const remainingSlides = remaining
+      .map(v => (v.slidePosition !== undefined ? String(v.slidePosition) : v.slidePath))
+      .join(', ')
     const remainingCount = remaining.reduce((sum, v) => sum + v.count, 0)
     issues.push({
       severity: 'error',

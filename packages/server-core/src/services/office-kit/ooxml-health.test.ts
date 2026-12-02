@@ -452,14 +452,20 @@ describe('validateOoxmlHealth', () => {
   </p:cSld>
 </p:sld>`
       const overrides: Record<string, string> = {}
+      const sldIds: string[] = []
       const rels: string[] = [
         '<Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>',
         '<Relationship Id="rId11" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster" Target="notesMasters/notesMaster1.xml"/>',
       ]
       for (let i = 1; i <= 7; i += 1) {
         overrides[`ppt/slides/slide${i}.xml`] = badSlideXml
+        sldIds.push(`<p:sldId id="${255 + i}" r:id="rId${i}"/>`)
         rels.push(`<Relationship Id="rId${i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${i}.xml"/>`)
       }
+      overrides['ppt/presentation.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst>${sldIds.join('')}</p:sldIdLst>
+</p:presentation>`
       overrides['ppt/_rels/presentation.xml.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join('')}</Relationships>`
 
@@ -474,6 +480,62 @@ describe('validateOoxmlHealth', () => {
       expect(orderIssues[5]?.message).toContain('4 shape(s) total')
       expect(posIssues[5]?.message).toContain('slides 6, 7')
       expect(posIssues[5]?.message).toContain('4 gradient(s) total')
+    })
+
+    it('reports p:sldIdLst presentation slide order rather than internal filename suffix on reordered decks', () => {
+      const cleanSlide = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr></p:spTree></p:cSld>
+</p:sld>`
+      const badSlide = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="2" name="Moved Slide Card"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm>
+          <a:ln><a:noFill/></a:ln>
+          <a:gradFill><a:gsLst><a:gs pos="0"/><a:gs pos="1000"/></a:gsLst></a:gradFill>
+        </p:spPr>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+</p:sld>`
+      const reorderedPptx = buildValidPptx({
+        'ppt/presentation.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst>
+    <p:sldId id="256" r:id="rId1"/>
+    <p:sldId id="257" r:id="rId5"/>
+  </p:sldIdLst>
+</p:presentation>`,
+        'ppt/_rels/presentation.xml.rels': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+  <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide5.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster" Target="notesMasters/notesMaster1.xml"/>
+</Relationships>`,
+        'ppt/slides/slide1.xml': cleanSlide,
+        'ppt/slides/slide5.xml': badSlide,
+        'ppt/slides/slide99.xml': badSlide,
+      })
+
+      const report = validateOoxmlHealth(reorderedPptx, '.pptx')
+      expect(report.ok).toBe(false)
+      const orderIssues = report.issues.filter(i => i.code === 'pptx-sppr-element-order')
+      expect(orderIssues).toHaveLength(2)
+      // slide5.xml is 2nd in p:sldIdLst -> must report Slide 2, NOT Slide 5
+      expect(orderIssues[0]?.part).toBe('ppt/slides/slide5.xml')
+      expect(orderIssues[0]?.location).toBe('slide 2')
+      expect(orderIssues[0]?.message).toContain('Slide 2')
+      expect(orderIssues[0]?.message).not.toContain('Slide 5')
+      // unreferenced slide99.xml -> must identify by part path rather than invented slide number
+      expect(orderIssues[1]?.part).toBe('ppt/slides/slide99.xml')
+      expect(orderIssues[1]?.location).toBe('ppt/slides/slide99.xml')
+      expect(orderIssues[1]?.message).toContain('Unreferenced slide part ppt/slides/slide99.xml')
     })
   })
 
