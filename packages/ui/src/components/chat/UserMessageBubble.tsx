@@ -21,7 +21,7 @@ import { sanitizeUserMessageForDisplay } from '@craft-agent/shared/agent/user-me
 import { cn } from '../../lib/utils'
 import { usePlatform } from '../../context/PlatformContext'
 import { Markdown } from '../markdown'
-import { FileTypeIcon, getFileTypeLabel } from './attachment-helpers'
+import { ATTACHMENT_CARD_CLASSES, FileTypeIcon, getFileTypeLabel } from './attachment-helpers'
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from '../tooltip'
 import { useTranslation } from 'react-i18next'
 import { getUserMessageCopyText } from './visible-user-message-text'
@@ -480,7 +480,7 @@ export function UserMessageBubble({
     <div className={cn("group flex flex-col items-end gap-3 w-full", className)}>
       {/* Attachment preview row - stored attachments with thumbnails */}
       {(hasAttachments || leadingAttachment) && (
-        <div className="flex items-end gap-2 justify-end max-w-[80%] flex-wrap">
+        <div className="flex items-end gap-2 justify-end max-w-[80%] min-w-0 flex-wrap">
           {leadingAttachment}
           {attachments?.map((att, i) => {
             const isImage = att.type === 'image'
@@ -489,13 +489,16 @@ export function UserMessageBubble({
             return (
               <div
                 key={att.id || i}
-                className="shrink-0 cursor-pointer hover:opacity-80 transition-opacity"
+                className="shrink-0 max-w-full cursor-pointer hover:opacity-80 transition-opacity"
                 onClick={() => att.storedPath && onFileClick?.(att.storedPath)}
                 title={t('chat.clickToOpen', { name: att.name })}
               >
                 {isImage ? (
                   /* IMAGE: Square thumbnail only */
-                  <div className="h-14 w-14 rounded-[8px] overflow-hidden bg-background shadow-minimal">
+                  <div
+                    data-attachment-card="image"
+                    className={ATTACHMENT_CARD_CLASSES.messageImage}
+                  >
                     {hasThumbnail ? (
                       <img
                         src={`data:image/png;base64,${att.thumbnailBase64}`}
@@ -509,8 +512,11 @@ export function UserMessageBubble({
                     )}
                   </div>
                 ) : (
-                  /* DOCUMENT: Bubble with thumbnail/icon + 2-line text */
-                  <div className="flex items-center gap-2.5 rounded-[8px] bg-user-message-bubble pl-1.5 pr-3 py-1.5">
+                  /* DOCUMENT: Uniform fixed-size bubble with thumbnail/icon + 2-line text */
+                  <div
+                    data-attachment-card="document"
+                    className={ATTACHMENT_CARD_CLASSES.messageDocument}
+                  >
                     <div className="h-11 w-8 rounded-[6px] overflow-hidden bg-background shadow-minimal flex items-center justify-center shrink-0">
                       {hasThumbnail ? (
                         <img
@@ -522,11 +528,11 @@ export function UserMessageBubble({
                         <FileTypeIcon type={att.type} mimeType={att.mimeType} fileName={att.name} className="h-5 w-5" />
                       )}
                     </div>
-                    <div className="flex flex-col min-w-0 max-w-[120px]">
-                      <span className="text-xs font-medium line-clamp-2 break-all" title={att.name}>
+                    <div className={ATTACHMENT_CARD_CLASSES.textColumn}>
+                      <span className={ATTACHMENT_CARD_CLASSES.fileName} title={att.name}>
                         {att.name}
                       </span>
-                      <span className="text-[10px] text-muted-foreground">
+                      <span className={ATTACHMENT_CARD_CLASSES.fileType}>
                         {getFileTypeLabel(att.type, att.mimeType, att.name)}
                       </span>
                     </div>

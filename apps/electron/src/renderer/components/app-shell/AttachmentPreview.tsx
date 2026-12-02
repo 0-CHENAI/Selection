@@ -1,6 +1,6 @@
 import * as React from "react"
 import { X, Image as ImageIcon } from "lucide-react"
-import { Spinner, FileTypeIcon, getFileTypeLabel } from "@craft-agent/ui"
+import { ATTACHMENT_CARD_CLASSES, Spinner, FileTypeIcon, getFileTypeLabel } from "@craft-agent/ui"
 import { cn } from "@/lib/utils"
 import type { FileAttachment } from "../../../shared/types"
 import { motion, useReducedMotion } from 'motion/react'
@@ -32,7 +32,7 @@ export function AttachmentPreview({ attachments, onRemove, disabled, loadingCoun
   return (
     <div data-testid="composer-attachment-row" className="flex items-end gap-2 border-b border-border/50 px-4 overflow-x-auto" style={{ paddingTop: 12, paddingBottom: 12 }}>
       {attachments.map((attachment, index) => (
-        <motion.div layout={!reduced} key={`${attachment.path}-${index}`} className="shrink-0" transition={{ duration: reduced ? 0 : .3 }}>
+        <motion.div layout={!reduced} key={`${attachment.path}-${index}`} className="shrink-0 max-w-full" transition={{ duration: reduced ? 0 : .3 }}>
           <AttachmentBubble attachment={attachment} onRemove={() => onRemove(index)} disabled={disabled} />
         </motion.div>
       ))}
@@ -71,7 +71,7 @@ function AttachmentBubble({ attachment, onRemove, disabled }: AttachmentBubblePr
       : null
 
   return (
-    <div className="relative group shrink-0 select-none">
+    <div className="relative group shrink-0 max-w-full select-none">
       {/* Remove button - appears on hover */}
       {!disabled && (
         <button
@@ -92,7 +92,11 @@ function AttachmentBubble({ attachment, onRemove, disabled }: AttachmentBubblePr
 
       {isImage ? (
         /* IMAGE: Square thumbnail only */
-        <div className="h-16 w-16 rounded-[8px] overflow-hidden bg-background shadow-minimal">
+        <div
+          data-attachment-card="image"
+          title={attachment.name}
+          className={ATTACHMENT_CARD_CLASSES.composerImage}
+        >
           {imageSrc ? (
             <img src={imageSrc} alt={attachment.name} className="h-full w-full object-cover" />
           ) : (
@@ -102,8 +106,12 @@ function AttachmentBubble({ attachment, onRemove, disabled }: AttachmentBubblePr
           )}
         </div>
       ) : (
-        /* DOCUMENT: Bubble with thumbnail/icon + 2-line text */
-        <div className="h-16 flex items-center gap-2.5 rounded-[8px] bg-foreground/5 pl-1.5 pr-3">
+        /* DOCUMENT: Uniform fixed-size bubble with thumbnail/icon + 2-line text */
+        <div
+          data-attachment-card="document"
+          title={attachment.name}
+          className={ATTACHMENT_CARD_CLASSES.composerDocument}
+        >
           {/* A4-like preview */}
           <div className="h-12 w-9 rounded-[6px] overflow-hidden bg-background shadow-minimal flex items-center justify-center shrink-0">
             {hasThumbnail ? (
@@ -117,11 +125,11 @@ function AttachmentBubble({ attachment, onRemove, disabled }: AttachmentBubblePr
             )}
           </div>
           {/* 2-line filename + type */}
-          <div className="flex flex-col min-w-0 max-w-[120px]">
-            <span className="text-xs font-medium line-clamp-2 break-all" title={attachment.name}>
+          <div className={ATTACHMENT_CARD_CLASSES.textColumn}>
+            <span className={ATTACHMENT_CARD_CLASSES.fileName} title={attachment.name}>
               {attachment.name}
             </span>
-            <span className="text-[10px] text-muted-foreground">
+            <span className={ATTACHMENT_CARD_CLASSES.fileType}>
               {getFileTypeLabel(attachment.type, attachment.mimeType, attachment.name)}
             </span>
           </div>

@@ -67,7 +67,7 @@ export { SystemMessage, type SystemMessageProps, type SystemMessageType } from '
 export { withTaskMessagePresentation } from './task-message-presentation'
 
 // Attachment helpers
-export { FileTypeIcon, getFileTypeLabel, type FileTypeIconProps } from './attachment-helpers'
+export { ATTACHMENT_CARD_CLASSES, FileTypeIcon, getFileTypeLabel, type FileTypeIconProps } from './attachment-helpers'
 
 // Accept plan dropdown (for plan cards)
 export { AcceptPlanDropdown } from './AcceptPlanDropdown'
