@@ -387,6 +387,14 @@ export default function App() {
     return workspace?.remoteServer?.remoteWorkspaceId ?? null
   }, [windowWorkspaceId, workspaces])
 
+  const isRemoteWindowWorkspace = useMemo(() => {
+    if (!windowWorkspaceId) return false
+    const workspace = workspaces.find(w => w.id === windowWorkspaceId)
+    return Boolean(workspace?.remoteServer)
+  }, [windowWorkspaceId, workspaces])
+  const isRemoteWindowWorkspaceRef = useRef(isRemoteWindowWorkspace)
+  isRemoteWindowWorkspaceRef.current = isRemoteWindowWorkspace
+
   // LLM connections with authentication status (for provider selection)
   const [llmConnections, setLlmConnections] = useState<LlmConnectionWithStatus[]>([])
   // Workspace default LLM connection (for new sessions)
@@ -1391,9 +1399,14 @@ export default function App() {
           return false
         }
         // Store each attachment to disk and generate image thumbnails.
-        // Use allSettled so one failure doesn't kill all attachments
+        // Use allSettled so one failure doesn't kill all attachments.
+        // Strip redundant `text` when `base64` is already present so large text uploads
+        // do not send duplicate payloads over WebSocket RPC.
         const storeResults = await Promise.allSettled(
-          attachments.map(a => window.electronAPI.storeAttachment(sessionId, a))
+          attachments.map((a) => {
+            const payload = a.base64 && a.text !== undefined ? { ...a, text: undefined } : a
+            return window.electronAPI.storeAttachment(sessionId, payload)
+          })
         )
 
         // Filter successful stores, warn about failures
@@ -1456,6 +1469,7 @@ export default function App() {
             storedPath: stored.storedPath,
             markdownPath: stored.type === 'office' ? undefined : stored.markdownPath,
             base64: isImage ? (stored.resizedBase64 ?? att.base64) : undefined,
+            text: isImage ? att.text : undefined,
             mimeType: stored.mimeType || att.mimeType,
             ...(stored.originalPath ? {
               originalPath: stored.originalPath,
@@ -1650,7 +1664,9 @@ export default function App() {
           return attachmentFromContentRef(ref)
         }
         try {
-          const attachment = await window.electronAPI.readUserAttachment(ref.path)
+          const attachment = await window.electronAPI.readUserAttachment(ref.path, {
+            includeFullBytes: isRemoteWindowWorkspaceRef.current,
+          })
           if (!attachment) {
             console.warn('[drafts] Attachment missing on restore, dropping:', ref.path)
             return null

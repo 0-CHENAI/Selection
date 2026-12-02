@@ -111,6 +111,21 @@ describe('readFileAttachment — audio fixture', () => {
     expect(att?.size).toBe(bytes.byteLength)
     expect(att?.base64).toBeUndefined()
   })
+
+  test('can omit truncated preview text for large text files when includeTextContent is false', () => {
+    const dir = makeTmp()
+    const path = join(dir, 'large-log.txt')
+    const content = 'A'.repeat(150 * 1024)
+    writeFileSync(path, content, 'utf-8')
+
+    const att = readFileAttachment(path, { includeBinaryBase64: false, includeTextContent: false })
+    expect(att).not.toBeNull()
+    expect(att?.type).toBe('text')
+    expect(att?.path).toBe(path)
+    expect(att?.size).toBe(Buffer.byteLength(content, 'utf-8'))
+    expect(att?.text).toBeUndefined()
+    expect(att?.base64).toBeUndefined()
+  })
 })
 
 describe('fileAttachmentsFromStored', () => {

@@ -589,6 +589,15 @@ export function FreeFormInput({
   }, [appShellCtx, workspaceId])
 
   // Workspace slug for SDK skill qualification (server-computed)
+  // Remote workspaces route STORE_ATTACHMENT to a different machine, so local OS
+  // paths cannot be copied server-side and must upload bytes instead.
+  const isRemoteWorkspace = React.useMemo(() => {
+    if (!appShellCtx) return false
+    const targetId = workspaceId ?? appShellCtx.activeWorkspaceId
+    if (!targetId) return false
+    return Boolean(appShellCtx.workspaces.find(w => w.id === targetId)?.remoteServer)
+  }, [appShellCtx, workspaceId])
+
   // SDK expects "workspaceSlug:skillSlug" format, NOT UUID
   const workspaceSlug = React.useMemo(() => {
     if (!appShellCtx || !workspaceId) return workspaceId
@@ -1453,10 +1462,10 @@ export function FreeFormInput({
     // When null, the draft layer falls back to persisting content inline (Track C).
     const realPath = hasElectronAPI ? window.electronAPI.getFilePath?.(file) ?? null : null
 
-    // For path-backed local desktop binary files (Office, PDF, audio, etc.), skip
-    // reading up to 200MB into renderer RAM / base64 — STORE_ATTACHMENT copies
-    // directly from disk when sending.
-    if (realPath && type !== 'image' && type !== 'text') {
+    // For path-backed local desktop non-image files (Office, PDF, audio, text, etc.),
+    // skip reading up to 200MB into renderer RAM / base64 — STORE_ATTACHMENT copies
+    // directly from disk when sending. Remote workspaces must still read and upload bytes.
+    if (realPath && !isRemoteWorkspace && type !== 'image') {
       return {
         type,
         path: realPath,
@@ -1480,9 +1489,11 @@ export function FreeFormInput({
         }
         const base64 = btoa(binary)
 
-        // For text files, decode the ArrayBuffer as UTF-8 text
+        // Only decode small inline text files (<= 100KB). Larger text files already carry
+        // their exact UTF-8 bytes in `base64`; sending both copies would nearly double the
+        // WebSocket RPC frame size and reject allowed >129MiB text files.
         let text: string | undefined
-        if (type === 'text') {
+        if (type === 'text' && file.size <= 100 * 1024) {
           text = new TextDecoder('utf-8').decode(new Uint8Array(result))
         }
 

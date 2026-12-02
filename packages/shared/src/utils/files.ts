@@ -541,6 +541,12 @@ export interface ReadFileAttachmentOptions {
    * so large path-backed attachments (up to 200MB) stay lightweight until stored.
    */
   includeBinaryBase64?: boolean;
+  /**
+   * Whether to populate `text` for text files.
+   * Defaults to `true` for backwards compatibility; desktop draft hydration sets `false`
+   * so large text files stay path-backed instead of storing a 100KB truncated preview.
+   */
+  includeTextContent?: boolean;
 }
 
 export function readFileAttachment(
@@ -565,6 +571,7 @@ export function readFileAttachment(
     }
 
     const includeBinaryBase64 = options?.includeBinaryBase64 !== false;
+    const includeTextContent = options?.includeTextContent !== false;
     const type = getFileType(resolved);
     const mimeType = getMimeType(resolved);
     const name = basename(resolved);
@@ -582,14 +589,16 @@ export function readFileAttachment(
       const buffer = readFileSync(resolved);
       attachment.base64 = buffer.toString('base64');
     } else if (type === 'text') {
-      // Read as text for text files (with size limit)
-      if (stats.size > MAX_TEXT_SIZE) {
-        // Read only first part of large text files
-        const buffer = readFileSync(resolved);
-        attachment.text = buffer.toString('utf-8').slice(0, MAX_TEXT_SIZE) +
-          `\n\n[File truncated - showing first ${MAX_TEXT_SIZE / 1024}KB of ${Math.round(stats.size / 1024)}KB]`;
-      } else {
-        attachment.text = readFileSync(resolved, 'utf-8');
+      if (includeTextContent) {
+        // Read as text for text files (with size limit)
+        if (stats.size > MAX_TEXT_SIZE) {
+          // Read only first part of large text files
+          const buffer = readFileSync(resolved);
+          attachment.text = buffer.toString('utf-8').slice(0, MAX_TEXT_SIZE) +
+            `\n\n[File truncated - showing first ${MAX_TEXT_SIZE / 1024}KB of ${Math.round(stats.size / 1024)}KB]`;
+        } else {
+          attachment.text = readFileSync(resolved, 'utf-8');
+        }
       }
     } else if (type === 'pdf') {
       if (includeBinaryBase64) {

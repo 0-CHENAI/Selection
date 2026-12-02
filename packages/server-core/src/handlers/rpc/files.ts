@@ -392,36 +392,49 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // NOT exposed to agent code — no equivalent MCP tool. Kept separate from readFileAttachment
   // on purpose to preserve the agent-facing read's narrow trust boundary.
   const USER_ATTACHMENT_MAX_BYTES = MAX_ATTACHMENT_BYTES
-  server.handle(RPC_CHANNELS.file.READ_USER_ATTACHMENT, async (_ctx, path: string) => {
-    try {
-      if (!path || typeof path !== 'string' || !isAbsolute(path)) return null
-      const info = await stat(path).catch(() => null)
-      if (!info || !info.isFile()) return null
-      if (info.size > USER_ATTACHMENT_MAX_BYTES) {
-        deps.platform.logger.warn(`[readUserAttachment] file exceeds ${USER_ATTACHMENT_MAX_BYTES} bytes, skipping: ${path}`)
+  server.handle(
+    RPC_CHANNELS.file.READ_USER_ATTACHMENT,
+    async (_ctx, path: string, options?: { includeFullBytes?: boolean }) => {
+      try {
+        if (!path || typeof path !== 'string' || !isAbsolute(path)) return null
+        const info = await stat(path).catch(() => null)
+        if (!info || !info.isFile()) return null
+        if (info.size > USER_ATTACHMENT_MAX_BYTES) {
+          deps.platform.logger.warn(`[readUserAttachment] file exceeds ${USER_ATTACHMENT_MAX_BYTES} bytes, skipping: ${path}`)
+          return null
+        }
+        const includeFullBytes = options?.includeFullBytes === true
+        // Local desktop drafts keep non-image attachments (including large text files)
+        // path-backed so STORE_ATTACHMENT copies exact bytes directly from disk without
+        // 100KB text truncation or huge renderer base64 strings. Remote workspaces must
+        // receive full bytes because the remote server cannot read desktop filesystem paths.
+        const attachment = readFileAttachment(path, {
+          includeBinaryBase64: includeFullBytes,
+          includeTextContent: false,
+        })
+        if (!attachment) return null
+        if (includeFullBytes && attachment.type !== 'image' && !attachment.base64) {
+          const rawBytes = await readFile(path)
+          attachment.base64 = rawBytes.toString('base64')
+        }
+        if (attachment.type === 'image') {
+          try {
+            const thumbBuffer = await deps.platform.imageProcessor.process(path, {
+              resize: { width: 200, height: 200 },
+              format: 'png',
+            })
+            ;(attachment as { thumbnailBase64?: string }).thumbnailBase64 = thumbBuffer.toString('base64')
+          } catch {
+            // Non-image or corrupt — icon fallback, same as readFileAttachment
+          }
+        }
+        return attachment
+      } catch (error) {
+        deps.platform.logger.error('readUserAttachment error:', error instanceof Error ? error.message : error)
         return null
       }
-      // Keep non-image/non-text attachments path-backed during draft hydration so
-      // large documents (up to 200MB) do not allocate or send huge base64 strings.
-      const attachment = readFileAttachment(path, { includeBinaryBase64: false })
-      if (!attachment) return null
-      if (attachment.type === 'image') {
-        try {
-          const thumbBuffer = await deps.platform.imageProcessor.process(path, {
-            resize: { width: 200, height: 200 },
-            format: 'png',
-          })
-          ;(attachment as { thumbnailBase64?: string }).thumbnailBase64 = thumbBuffer.toString('base64')
-        } catch {
-          // Non-image or corrupt — icon fallback, same as readFileAttachment
-        }
-      }
-      return attachment
-    } catch (error) {
-      deps.platform.logger.error('readUserAttachment error:', error instanceof Error ? error.message : error)
-      return null
-    }
-  })
+    },
+  )
 
   // Generate thumbnail from base64 data (for drag-drop files where we don't have a path)
   server.handle(RPC_CHANNELS.file.GENERATE_THUMBNAIL, async (_ctx, base64: string, _mimeType: string): Promise<string | null> => {
@@ -534,9 +547,22 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
         }
       } else if (attachment.text) {
         // Text files - save as UTF-8
+        const textBytes = Buffer.byteLength(attachment.text, 'utf-8')
+        if (textBytes > MAX_ATTACHMENT_BYTES) {
+          throw new Error(`Attachment exceeds 200MB limit (${textBytes} bytes)`)
+        }
+        finalSize = textBytes
         await writeFile(storedPath, attachment.text, 'utf-8')
         filesToCleanup.push(storedPath)
       } else if (attachment.path && isAbsolute(attachment.path)) {
+        // SECURITY: Only allow path-backed disk copies for verified local Electron
+        // desktop windows. Remote / headless clients must upload attachment bytes
+        // over RPC so they cannot coerce the server into copying arbitrary host files.
+        const isLocalDesktopWindow = ctx.webContentsId != null
+          && Boolean(deps.windowManager?.getWindowByWebContentsId(ctx.webContentsId))
+        if (!isLocalDesktopWindow) {
+          throw new Error('Path-backed attachment storage is only available for local desktop windows')
+        }
         // Path-backed local desktop attachment (avoids base64-encoding large files up to 200MB in the renderer)
         const sourceInfo = await stat(attachment.path)
         if (!sourceInfo.isFile()) {
