@@ -217,5 +217,30 @@ describe('document_render handler', () => {
     expect(text).toContain('Structural diagnostics (2):');
     expect(text).toContain('- [error] pptx-sppr-element-order (slide 2):');
     expect(text).toContain('- [error] pptx-gradfill-stop-pos (slide 2):');
+
+    // Warning-only diagnostics surface in Structural diagnostics without the error banner
+    const withAdvisoryOnly: DocumentRenderResult = {
+      ...samplePptxResult,
+      structuralIssues: [
+        {
+          severity: 'warning',
+          code: 'pptx-gradfill-stop-pos',
+          message: 'Slide 2 has 1 <a:gradFill> gradient(s) whose <a:gs pos> stop values all fall within 0..1000.',
+          part: 'ppt/slides/slide2.xml',
+          location: 'slide 2',
+        },
+      ],
+    };
+    const advisoryRes = await handleDocumentRender(
+      makeCtx({
+        supportsImages: true,
+        documentRender: async () => withAdvisoryOnly,
+      }),
+      { path: '/work/deck.pptx', pages: '1-2', dpi: 144 },
+    );
+    expect(advisoryRes.isError).toBe(false);
+    expect(advisoryRes.content[0].text).not.toContain('OOXML STRUCTURAL ERRORS');
+    expect(advisoryRes.content[0].text).toContain('Structural diagnostics (1):');
+    expect(advisoryRes.content[0].text).toContain('- [warning] pptx-gradfill-stop-pos (slide 2):');
   });
 });

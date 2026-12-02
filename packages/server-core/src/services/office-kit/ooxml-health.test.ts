@@ -256,7 +256,7 @@ describe('validateOoxmlHealth', () => {
       expect(report.issues.some(i => i.code === 'pptx_invalid_cnvpr_id' && i.part === 'ppt/slides/slide1.xml')).toBe(true)
     })
 
-    it('detects both pptx-sppr-element-order and pptx-gradfill-stop-pos on raw lxml xfrm->prstGeom->ln->effectLst->gradFill(0/550/1000)', () => {
+    it('detects pptx-sppr-element-order (error) and pptx-gradfill-stop-pos (advisory warning) on raw lxml xfrm->prstGeom->ln->effectLst->gradFill(0/550/1000)', () => {
       const brokenGradPptx = buildValidPptx({
         'ppt/slides/slide1.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
@@ -286,7 +286,8 @@ describe('validateOoxmlHealth', () => {
       })
       const report = validateOoxmlHealth(brokenGradPptx, '.pptx')
       expect(report.ok).toBe(false)
-      expect(report.errorCount).toBe(2)
+      expect(report.errorCount).toBe(1)
+      expect(report.warningCount).toBe(1)
       expect(report.durationMs).toBeLessThan(50)
 
       const orderIssue = report.issues.find(i => i.code === 'pptx-sppr-element-order')
@@ -300,11 +301,46 @@ describe('validateOoxmlHealth', () => {
 
       const posIssue = report.issues.find(i => i.code === 'pptx-gradfill-stop-pos')
       expect(posIssue).toBeDefined()
-      expect(posIssue?.severity).toBe('error')
+      expect(posIssue?.severity).toBe('warning')
       expect(posIssue?.part).toBe('ppt/slides/slide1.xml')
       expect(posIssue?.message).toContain('Slide 1')
       expect(posIssue?.message).toContain('0..100000')
       expect(posIssue?.message).toContain('stop.position')
+    })
+
+    it('keeps ok=true with an advisory warning on a valid short-span gradient (pos=0, 1000)', () => {
+      const shortSpanPptx = buildValidPptx({
+        'ppt/slides/slide1.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="2" name="Edge Highlight"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+          <a:gradFill>
+            <a:gsLst>
+              <a:gs pos="0"><a:srgbClr val="FFFFFF"/></a:gs>
+              <a:gs pos="1000"><a:srgbClr val="002F63"/></a:gs>
+            </a:gsLst>
+            <a:lin ang="0" scaled="1"/>
+          </a:gradFill>
+          <a:ln><a:noFill/></a:ln>
+        </p:spPr>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+</p:sld>`,
+      })
+      const report = validateOoxmlHealth(shortSpanPptx, '.pptx')
+      expect(report.ok).toBe(true)
+      expect(report.errorCount).toBe(0)
+      expect(report.warningCount).toBe(1)
+      expect(report.issues[0]?.code).toBe('pptx-gradfill-stop-pos')
+      expect(report.issues[0]?.severity).toBe('warning')
+      expect(report.issues[0]?.message).toContain('0..100000')
     })
 
     it('passes cleanly on valid python-pptx native fill.gradient() (xfrm->prstGeom->gradFill(0/100000)->ln->effectLst)', () => {
@@ -387,6 +423,7 @@ describe('validateOoxmlHealth', () => {
       expect(report.issues.some(i => i.code === 'pptx-sppr-element-order' && i.message.includes('solidFill after ln'))).toBe(true)
       const gradIssue = report.issues.find(i => i.code === 'pptx-gradfill-stop-pos')
       expect(gradIssue).toBeDefined()
+      expect(gradIssue?.severity).toBe('error')
       expect(gradIssue?.message).toContain('2 <a:gradFill>')
       expect(gradIssue?.message).toContain('non-integer or out-of-range')
     })
@@ -476,10 +513,28 @@ describe('validateOoxmlHealth', () => {
       // 5 per-slide issues + 1 summary issue covering slides 6 and 7
       expect(orderIssues).toHaveLength(6)
       expect(posIssues).toHaveLength(6)
+      expect(orderIssues.every(i => i.severity === 'error')).toBe(true)
+      expect(posIssues.every(i => i.severity === 'warning')).toBe(true)
       expect(orderIssues[5]?.message).toContain('slides 6, 7')
       expect(orderIssues[5]?.message).toContain('4 shape(s) total')
       expect(posIssues[5]?.message).toContain('slides 6, 7')
       expect(posIssues[5]?.message).toContain('4 gradient(s) total')
+
+      // When only valid short-span gradients (pos=0..1000) appear across >5 slides, overflow stays advisory (ok=true)
+      const shortSpanSlideXml = badSlideXml.replaceAll(
+        '<a:ln><a:noFill/></a:ln>\n          <a:gradFill><a:gsLst><a:gs pos="0"/><a:gs pos="1000"/></a:gsLst></a:gradFill>',
+        '<a:gradFill><a:gsLst><a:gs pos="0"/><a:gs pos="1000"/></a:gsLst></a:gradFill>\n          <a:ln><a:noFill/></a:ln>',
+      )
+      const shortSpanOverrides: Record<string, string> = { ...overrides }
+      for (let i = 1; i <= 7; i += 1) {
+        shortSpanOverrides[`ppt/slides/slide${i}.xml`] = shortSpanSlideXml
+      }
+      const shortReport = validateOoxmlHealth(buildValidPptx(shortSpanOverrides), '.pptx')
+      expect(shortReport.ok).toBe(true)
+      expect(shortReport.errorCount).toBe(0)
+      expect(shortReport.warningCount).toBe(6)
+      expect(shortReport.issues.every(i => i.severity === 'warning' && i.code === 'pptx-gradfill-stop-pos')).toBe(true)
+      expect(shortReport.issues[5]?.message).toContain('slides 6, 7')
     })
 
     it('reports p:sldIdLst presentation slide order rather than internal filename suffix on reordered decks', () => {

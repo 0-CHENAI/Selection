@@ -360,8 +360,6 @@ interface SlideGradFillViolationSummary {
   slidePosition?: number
   slidePath: string
   count: number
-  hasScaleIssue: boolean
-  hasRangeIssue: boolean
   samplePositions: string
 }
 
@@ -459,7 +457,8 @@ function checkPptxHealth(
     })
 
   const spPrViolationsBySlide: SlideSpPrViolationSummary[] = []
-  const gradFillViolationsBySlide: SlideGradFillViolationSummary[] = []
+  const gradFillRangeErrorsBySlide: SlideGradFillViolationSummary[] = []
+  const gradFillScaleWarningsBySlide: SlideGradFillViolationSummary[] = []
 
   for (const slidePath of slideParts) {
     const doc = readRequiredXml(parts, slidePath, 'pptx_missing_slide', 'pptx_malformed_slide', issues)
@@ -468,7 +467,8 @@ function checkPptxHealth(
     const slidePosition = slidePositionByPart.get(slidePath.toLowerCase())
     const seenIds = new Set<string>()
     let slideSpPrSummary: SlideSpPrViolationSummary | undefined
-    let slideGradSummary: SlideGradFillViolationSummary | undefined
+    let slideGradRangeSummary: SlideGradFillViolationSummary | undefined
+    let slideGradScaleSummary: SlideGradFillViolationSummary | undefined
 
     for (const node of descendants(doc.root)) {
       if (named(node, P_NS, 'cNvPr')) {
@@ -567,21 +567,29 @@ function checkPptxHealth(
           }
         }
 
-        if (hasRangeIssue || hasScaleIssue) {
-          if (!slideGradSummary) {
-            slideGradSummary = {
+        if (hasRangeIssue) {
+          if (!slideGradRangeSummary) {
+            slideGradRangeSummary = {
               slidePosition,
               slidePath,
               count: 1,
-              hasScaleIssue,
-              hasRangeIssue,
               samplePositions: `[${rawPositions.join(', ')}]`,
             }
-            gradFillViolationsBySlide.push(slideGradSummary)
+            gradFillRangeErrorsBySlide.push(slideGradRangeSummary)
           } else {
-            slideGradSummary.count += 1
-            slideGradSummary.hasScaleIssue = slideGradSummary.hasScaleIssue || hasScaleIssue
-            slideGradSummary.hasRangeIssue = slideGradSummary.hasRangeIssue || hasRangeIssue
+            slideGradRangeSummary.count += 1
+          }
+        } else if (hasScaleIssue) {
+          if (!slideGradScaleSummary) {
+            slideGradScaleSummary = {
+              slidePosition,
+              slidePath,
+              count: 1,
+              samplePositions: `[${rawPositions.join(', ')}]`,
+            }
+            gradFillScaleWarningsBySlide.push(slideGradScaleSummary)
+          } else {
+            slideGradScaleSummary.count += 1
           }
         }
       }
@@ -620,27 +628,21 @@ function checkPptxHealth(
     })
   }
 
-  for (const v of gradFillViolationsBySlide.slice(0, MAX_PPTX_SLIDE_ISSUES)) {
+  for (const v of gradFillRangeErrorsBySlide.slice(0, MAX_PPTX_SLIDE_ISSUES)) {
     const heading = formatSlideHeading(v.slidePosition, v.slidePath)
-    const reasonText =
-      v.hasRangeIssue && v.hasScaleIssue
-        ? 'invalid/out-of-range and 0..1000-scaled'
-        : v.hasRangeIssue
-          ? 'non-integer or out-of-range (must be integer 0..100000)'
-          : '0..1000-scaled instead of OOXML 0..100000 (0%..100%)'
     issues.push({
       severity: 'error',
       code: 'pptx-gradfill-stop-pos',
       message:
-        `${heading} has ${v.count} <a:gradFill> gradient(s) with ${reasonText} <a:gs pos> stop values ` +
-        `(e.g. pos=${v.samplePositions}). OOXML gradient stop positions use 0..100000 (0%..100%); ` +
+        `${heading} has ${v.count} <a:gradFill> gradient(s) with non-integer or out-of-range <a:gs pos> stop values ` +
+        `(e.g. pos=${v.samplePositions}; must be integer 0..100000). OOXML gradient stop positions use 0..100000 (0%..100%); ` +
         'use python-pptx native shape.fill.gradient() with stop.position = 0.0..1.0 (or multiply percentage by 100000).',
       part: v.slidePath,
       location: formatSlideLocation(v.slidePosition, v.slidePath, v.count, 'gradient'),
     })
   }
-  if (gradFillViolationsBySlide.length > MAX_PPTX_SLIDE_ISSUES) {
-    const remaining = gradFillViolationsBySlide.slice(MAX_PPTX_SLIDE_ISSUES)
+  if (gradFillRangeErrorsBySlide.length > MAX_PPTX_SLIDE_ISSUES) {
+    const remaining = gradFillRangeErrorsBySlide.slice(MAX_PPTX_SLIDE_ISSUES)
     const remainingSlides = remaining
       .map(v => (v.slidePosition !== undefined ? String(v.slidePosition) : v.slidePath))
       .join(', ')
@@ -650,8 +652,40 @@ function checkPptxHealth(
       code: 'pptx-gradfill-stop-pos',
       message:
         `${remaining.length} additional slide(s) (slides ${remainingSlides}; ${remainingCount} gradient(s) total) ` +
-        'also have invalid <a:gs pos> stop values. OOXML gradient stop positions use 0..100000 (0%..100%); ' +
+        'also have invalid/out-of-range <a:gs pos> stop values. OOXML gradient stop positions must be integer 0..100000 (0%..100%); ' +
         'use python-pptx native stop.position = 0.0..1.0 or multiply by 100000.',
+      part: 'ppt/presentation.xml',
+      location: `slides ${remainingSlides}`,
+    })
+  }
+
+  for (const v of gradFillScaleWarningsBySlide.slice(0, MAX_PPTX_SLIDE_ISSUES)) {
+    const heading = formatSlideHeading(v.slidePosition, v.slidePath)
+    issues.push({
+      severity: 'warning',
+      code: 'pptx-gradfill-stop-pos',
+      message:
+        `${heading} has ${v.count} <a:gradFill> gradient(s) whose <a:gs pos> stop values all fall within 0..1000 ` +
+        `(e.g. pos=${v.samplePositions}, spanning <=1% of the fill). If this is not an intentional short-span highlight, ` +
+        'note that OOXML gradient stop positions use 0..100000 (0%..100%) — use python-pptx native shape.fill.gradient() ' +
+        'with stop.position = 0.0..1.0 (or multiply percentage by 100000).',
+      part: v.slidePath,
+      location: formatSlideLocation(v.slidePosition, v.slidePath, v.count, 'gradient'),
+    })
+  }
+  if (gradFillScaleWarningsBySlide.length > MAX_PPTX_SLIDE_ISSUES) {
+    const remaining = gradFillScaleWarningsBySlide.slice(MAX_PPTX_SLIDE_ISSUES)
+    const remainingSlides = remaining
+      .map(v => (v.slidePosition !== undefined ? String(v.slidePosition) : v.slidePath))
+      .join(', ')
+    const remainingCount = remaining.reduce((sum, v) => sum + v.count, 0)
+    issues.push({
+      severity: 'warning',
+      code: 'pptx-gradfill-stop-pos',
+      message:
+        `${remaining.length} additional slide(s) (slides ${remainingSlides}; ${remainingCount} gradient(s) total) ` +
+        'also have <a:gs pos> stop values within 0..1000 (<=1% span). Verify whether this is intentional; ' +
+        'OOXML gradient stop positions use 0..100000 (0%..100%) — use python-pptx native stop.position = 0.0..1.0 or multiply by 100000.',
       part: 'ppt/presentation.xml',
       location: `slides ${remainingSlides}`,
     })
