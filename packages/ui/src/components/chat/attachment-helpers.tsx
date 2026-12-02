@@ -9,6 +9,31 @@ import { File, FileCode, FileArchive, FileAudio, FileVideo, Image as ImageIcon }
 import { cn } from '../../lib/utils'
 import type { AttachmentType } from '@craft-agent/core'
 
+/**
+ * Shared uniform sizing classes for file attachment cards in user messages
+ * and the composer attachment strip. Fixed width + fixed height prevents
+ * side-by-side cards from becoming jagged when filenames differ in length,
+ * while `max-w-full` and `min-w-0` prevent horizontal overflow on narrow panes.
+ */
+export const ATTACHMENT_CARD_CLASSES = {
+  /** Shared fixed width for document cards, clamped to the container on narrow screens */
+  documentWidth: 'w-[200px] max-w-full',
+  /** User message document card: fixed 200x56px to align with 56x56px image thumbnails */
+  messageDocument: 'h-14 w-[200px] max-w-full flex items-center gap-2.5 rounded-[8px] bg-user-message-bubble pl-1.5 pr-3 overflow-hidden',
+  /** User message image card: 56x56px square thumbnail */
+  messageImage: 'h-14 w-14 rounded-[8px] overflow-hidden bg-background shadow-minimal',
+  /** Composer strip document card: fixed 200x64px to align with 64x64px image thumbnails */
+  composerDocument: 'h-16 w-[200px] max-w-full flex items-center gap-2.5 rounded-[8px] bg-foreground/5 pl-1.5 pr-3 overflow-hidden',
+  /** Composer strip image card: 64x64px square thumbnail */
+  composerImage: 'h-16 w-16 rounded-[8px] overflow-hidden bg-background shadow-minimal',
+  /** Text column fills the fixed card width and vertically centers 1- or 2-line filenames */
+  textColumn: 'flex flex-col justify-center min-w-0 flex-1',
+  /** Fixed max 2-line filename truncation so card height stays constant */
+  fileName: 'text-xs leading-4 font-medium line-clamp-2 break-words [overflow-wrap:anywhere]',
+  /** Single-line type subtitle so long labels never wrap onto a second line */
+  fileType: 'text-[10px] leading-[14px] text-muted-foreground truncate',
+} as const
+
 // Comprehensive MIME type to human-friendly label mapping
 const MIME_TYPE_LABELS: Record<string, string> = {
   // Documents

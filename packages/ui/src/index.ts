@@ -55,6 +55,7 @@ export {
   ClarificationSummary,
   SystemMessage,
   withTaskMessagePresentation,
+  ATTACHMENT_CARD_CLASSES,
   FileTypeIcon,
   getFileTypeLabel,
   asRecord,
