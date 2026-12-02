@@ -1437,6 +1437,7 @@ export function buildAgentSessionConfig(managed: ManagedSession): SessionConfig 
     executionRootSessionId: managed.executionRootSessionId,
     parentSessionId: managed.parentSessionId,
     taskSlug: managed.taskSlug,
+    taskDraft: managed.taskDraft,
     taskRunId: managed.taskRunId,
     taskNodeId: managed.taskNodeId,
     taskAttempt: managed.taskAttempt,
@@ -14014,6 +14015,11 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     managed.taskSlug = taskSlug
     managed.taskDraft = false
     if (reconcile?.projectId !== undefined) managed.projectId = reconcile.projectId
+    managed.agent?.syncSessionTaskBinding?.({
+      taskSlug: managed.taskSlug,
+      taskDraft: managed.taskDraft,
+      projectId: managed.projectId,
+    })
     if (connectionChanged) managed.llmConnection = reconcile!.llmConnection
     const renamed = Boolean(reconcile?.name && reconcile.name !== managed.name)
     if (renamed) managed.name = reconcile!.name!
@@ -14104,6 +14110,11 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
     managed.taskSlug = taskSlug
     managed.taskDraft = false
     if (reconcile?.projectId !== undefined) managed.projectId = reconcile.projectId
+    managed.agent?.syncSessionTaskBinding?.({
+      taskSlug: managed.taskSlug,
+      taskDraft: managed.taskDraft,
+      projectId: managed.projectId,
+    })
     if (connectionChanged) managed.llmConnection = reconcile!.llmConnection
     const renamed = Boolean(reconcile?.name && reconcile.name !== managed.name)
     if (renamed) managed.name = reconcile!.name!

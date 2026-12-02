@@ -17,13 +17,8 @@ import { PI_SESSION_TOOL_SHORT_NAME_ALIASES } from './model-visible-tools.ts';
 import { complexToolCapability, complexCapabilityError, executionWorkMode, type WorkModeSession } from '../../../sessions/work-mode.ts';
 import { taskListAllowed } from '@craft-agent/session-tools-core';
 
-const SOURCE_MANAGEMENT_TOOLS = new Set([
-  'source_test',
-  'source_oauth_trigger',
-  'source_google_oauth_trigger',
-  'source_slack_oauth_trigger',
-  'source_microsoft_oauth_trigger',
-  'source_credential_prompt',
+/** Tools that strictly require an already-configured source (keep source_test & auth bootstrap tools registered for first-source setup). */
+const EXISTING_SOURCE_ONLY_TOOLS = new Set([
   'render_template',
 ]);
 
@@ -37,13 +32,12 @@ const GITHUB_APP_TOOLS = new Set([
   'github_issue',
 ]);
 
-/** Conductor tools only meaningful once a task draft, slug, run, or orchestration exists on the session. */
+/** Conductor mutation/verdict tools only meaningful once a task draft, slug, run, or orchestration exists on the session. */
 const ACTIVE_TASK_RUN_TOOLS = new Set([
   'submit_orchestration_decision',
   'submit_orchestration_patch',
   'submit_task_verdict',
   'control_task_run',
-  'get_task_results',
   'submit_task_definition',
 ]);
 
@@ -122,7 +116,7 @@ export function getSessionToolProxyDefs(options?: SessionToolProxyFilterOptions)
   const hasActiveTask = sessionHasActiveTaskContext(options.executionSession);
   return defs.filter(def => {
     const name = def.name.replace(/^mcp__session__/, '');
-    if (options.hasSources === false && SOURCE_MANAGEMENT_TOOLS.has(name)) return false;
+    if (options.hasSources === false && EXISTING_SOURCE_ONLY_TOOLS.has(name)) return false;
     if (options.hasProjectContext === false && name === 'project_history') return false;
     if (options.hasMessagingChannels === false && MESSAGING_GATEWAY_TOOLS.has(name)) return false;
     if (options.hasGitHubContext === false && GITHUB_APP_TOOLS.has(name)) return false;

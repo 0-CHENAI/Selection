@@ -799,6 +799,17 @@ export class PiAgent extends BaseAgent {
     }
   }
 
+  private hasGitHubAppConnection = false;
+
+  private async refreshGitHubAppConnection(): Promise<void> {
+    try {
+      const stored = await getCredentialManager().get({ type: 'github_app_connection' });
+      this.hasGitHubAppConnection = Boolean(stored?.value);
+    } catch {
+      this.hasGitHubAppConnection = false;
+    }
+  }
+
   private computeSessionCapabilityFlags(): {
     hasSources: boolean;
     hasProjectContext: boolean;
@@ -815,7 +826,8 @@ export class PiAgent extends BaseAgent {
     const hasMessagingChannels = Boolean(callbacks?.unbindMessagingChannelFn);
     const workingDir = this.config.session?.workingDirectory;
     const hasGitHubContext = Boolean(
-      (workingDir && existsSync(join(workingDir, '.git')))
+      this.hasGitHubAppConnection
+      || (workingDir && existsSync(join(workingDir, '.git')))
       || allSources.some(
         s => s.config.slug.toLowerCase().includes('github')
           || s.config.provider?.toLowerCase() === 'github',
@@ -2907,8 +2919,10 @@ export class PiAgent extends BaseAgent {
       await this.refreshOAuthIfExpiring('before turn');
       if (!this._isProcessing || this.abortReason) return;
       // Keep registered proxy tools aligned with live session capabilities
-      // (permission mode, active task/run bindings, sources, answer delivery).
+      // (permission mode, active task/run bindings, GitHub App auth, sources, answer delivery).
       // nextProxyToolsPayload hashes the payload and skips sending when unchanged.
+      await this.refreshGitHubAppConnection();
+      if (!this._isProcessing || this.abortReason) return;
       this.syncProxyTools();
       const trimmedMessage = message.trim();
       const compactMatch = trimmedMessage.match(/^\/compact(?:\s+([\s\S]+))?$/i);
