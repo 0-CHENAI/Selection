@@ -4,7 +4,7 @@
 
 import { PI_AUXILIARY_ENTRIES, verifyPiAuxiliaryEntries } from '../../packages/pi-agent-server/scripts/copy-runtime-assets';
 import { $ } from 'bun';
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 import {
   existsSync,
   mkdirSync,
@@ -822,8 +822,9 @@ export function buildMcpServers(config: BuildConfig): void {
 
   mkdirSync(join(sessionDir, 'dist'), { recursive: true });
 
-  execSync(
-    `bun build ${join(sessionDir, 'src', 'index.ts')} --outfile ${sessionOut} --target node --format cjs`,
+  execFileSync(
+    'bun',
+    ['build', join(sessionDir, 'src', 'index.ts'), '--outfile', sessionOut, '--target', 'node', '--format', 'cjs'],
     { cwd: rootDir, stdio: 'inherit' }
   );
 

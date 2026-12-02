@@ -35,7 +35,7 @@ OfficeCLI 的路径过滤**不再**包含整棵 `packages/ui/src/**`、`packages
 | --- | --- | --- | --- |
 | `officecli (macos-arm64)` | 每天 04:41 UTC，或手动 | `macos-15` | 打包运行时的 Darwin 集成。PR 上不再申请这台机器 |
 | `macos-native-validation` | 每天 02:17 UTC，或手动 | `macos-15` | `sandbox-exec` 隔离 + 带 Darwin-only 用例的 tracked tests + `--repo` 原生开关校验 |
-| Package Desktop Installers | 推到 `test` / `main`，或手动 | `macos-15` + `windows-2025` | 出安装包 + 打包后原生开关校验，不是 PR 门禁 |
+| Package Desktop Installers | 推到 `test` / `main`，或手动 | `[self-hosted, macOS, ARM64]` + `windows-2025` | 出安装包 + 打包后原生开关校验，不是 PR 门禁 |
 | Validate Server | 仅手动 | ubuntu / macos / windows | 需要已有密钥，不在 PR 上跑 |
 | OfficeCLI Upgrade Draft | 每天 03:23 UTC，或手动 | `ubuntu-latest` | 开升级 draft PR；权限保持 `contents` / `pull-requests` / `actions` write |
 
