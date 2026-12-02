@@ -8,6 +8,7 @@
  * if someone adds a new LLMQueryRequest field and forgets to plumb it through.
  */
 import { describe, expect, it, spyOn } from 'bun:test';
+import { fileURLToPath } from 'node:url';
 import { getCredentialManager } from '../../credentials/manager.ts';
 import { PiAgent } from '../pi-agent.ts';
 import type { BackendConfig } from '../backend/types.ts';
@@ -116,7 +117,9 @@ describe('PiAgent.queryLlm — subprocess RPC round-trip', () => {
   });
 
   it('does not spawn after disposal during credential loading', async () => {
-    const config = Object.assign(createConfig(), { runtime: { paths: { piServer: '/unused/server.js', node: process.execPath } } });
+    const config = Object.assign(createConfig(), {
+      runtime: { paths: { piServer: fileURLToPath(import.meta.url), node: process.execPath } },
+    });
     const agent = new PiAgent(config);
     let credentialsReady!: (value: unknown) => void;
     (agent as any).getPiAuth = () => new Promise(resolve => { credentialsReady = resolve; });

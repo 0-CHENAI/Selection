@@ -100,7 +100,7 @@ import { windowsCaptionInsetStyle } from '@/lib/windows-caption-inset'
 import { rendererLog } from '@/lib/logger'
 import { ActionRegistryProvider } from '@/actions'
 import { toast } from 'sonner'
-import { findAttachmentSizeProblem, formatAttachmentSizeProblem } from '@/lib/attachment-size'
+import { findAttachmentSizeProblem, showAttachmentSizeAlert } from '@/lib/attachment-size'
 import { assessDelegateCommandSubmission } from '@/components/app-shell/input/delegate-command'
 import { useAdvancedSettings } from '@/hooks/useAdvancedSettings'
 
@@ -386,6 +386,14 @@ export default function App() {
     const workspace = workspaces.find(w => w.id === windowWorkspaceId)
     return workspace?.remoteServer?.remoteWorkspaceId ?? null
   }, [windowWorkspaceId, workspaces])
+
+  const isRemoteWindowWorkspace = useMemo(() => {
+    if (!windowWorkspaceId) return false
+    const workspace = workspaces.find(w => w.id === windowWorkspaceId)
+    return Boolean(workspace?.remoteServer)
+  }, [windowWorkspaceId, workspaces])
+  const isRemoteWindowWorkspaceRef = useRef(isRemoteWindowWorkspace)
+  isRemoteWindowWorkspaceRef.current = isRemoteWindowWorkspace
 
   // LLM connections with authentication status (for provider selection)
   const [llmConnections, setLlmConnections] = useState<LlmConnectionWithStatus[]>([])
@@ -1387,13 +1395,18 @@ export default function App() {
       if (attachments?.length) {
         const tooLarge = findAttachmentSizeProblem(attachments)
         if (tooLarge) {
-          toast.warning(formatAttachmentSizeProblem(tooLarge, t))
+          showAttachmentSizeAlert(tooLarge, t)
           return false
         }
         // Store each attachment to disk and generate image thumbnails.
-        // Use allSettled so one failure doesn't kill all attachments
+        // Use allSettled so one failure doesn't kill all attachments.
+        // Strip redundant `text` when `base64` is already present so large text uploads
+        // do not send duplicate payloads over WebSocket RPC.
         const storeResults = await Promise.allSettled(
-          attachments.map(a => window.electronAPI.storeAttachment(sessionId, a))
+          attachments.map((a) => {
+            const payload = a.base64 && a.text !== undefined ? { ...a, text: undefined } : a
+            return window.electronAPI.storeAttachment(sessionId, payload)
+          })
         )
 
         // Filter successful stores, warn about failures
@@ -1447,12 +1460,16 @@ export default function App() {
           // Never forward a Markdown sidecar for Office documents. This also
           // protects mixed-version development sessions where an older main
           // process may still return the legacy markdownPath field.
-          // If image was resized, use the resized base64 for the model API.
+          // Images keep resizedBase64 for the model API; non-image files already
+          // live on disk at stored.storedPath so we drop redundant base64 before sendMessage.
+          const isImage = (stored.type || att.type) === 'image'
+            || (stored.mimeType || att.mimeType)?.startsWith('image/') === true
           return {
             ...att,
             storedPath: stored.storedPath,
             markdownPath: stored.type === 'office' ? undefined : stored.markdownPath,
-            base64: stored.resizedBase64 ?? att.base64,
+            base64: isImage ? (stored.resizedBase64 ?? att.base64) : undefined,
+            text: isImage ? att.text : undefined,
             mimeType: stored.mimeType || att.mimeType,
             ...(stored.originalPath ? {
               originalPath: stored.originalPath,
@@ -1645,6 +1662,13 @@ export default function App() {
       refs.map(async (ref) => {
         if (ref.content) {
           return attachmentFromContentRef(ref)
+        }
+        // SECURITY: Drafts are fetched from the workspace server (REMOTE_ELIGIBLE).
+        // Never allow a remote workspace's draft to read arbitrary local desktop paths
+        // via the LOCAL_ONLY readUserAttachment RPC; remote drafts must use Track C bytes.
+        if (isRemoteWindowWorkspaceRef.current) {
+          console.warn('[drafts] Ignoring path-only draft attachment in remote workspace:', ref.name)
+          return null
         }
         try {
           const attachment = await window.electronAPI.readUserAttachment(ref.path)

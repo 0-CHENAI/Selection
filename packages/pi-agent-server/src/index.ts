@@ -638,7 +638,7 @@ function stopCallbackServer(): void {
 
 function resolvedCwd(): string {
   const wd = initConfig?.cwd || initConfig?.workingDirectory || process.cwd();
-  if (wd.startsWith('~/')) return join(homedir(), wd.slice(2));
+  if (/^~[\\/]/.test(wd)) return join(homedir(), wd.slice(2));
   if (wd === '~') return homedir();
   return wd;
 }

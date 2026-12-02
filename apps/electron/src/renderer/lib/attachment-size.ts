@@ -2,9 +2,11 @@ import {
   checkAttachmentSizes,
   DEFAULT_MAX_MESSAGE_BYTES,
   formatAttachmentBytes,
+  formatAttachmentLimit,
   type AttachmentSizeInput,
   type AttachmentSizeProblem,
 } from '@craft-agent/shared/protocol'
+import { alertNotice } from '@/lib/confirmation'
 type Translate = (key: string, defaultValue: string, options?: Record<string, unknown>) => string
 
 export function currentMaxMessageBytes(): number {
@@ -25,15 +27,30 @@ export function findAttachmentSizeProblem(
 }
 
 export function formatAttachmentSizeProblem(problem: AttachmentSizeProblem, t: Translate): string {
+  const limit = formatAttachmentLimit(problem.limit)
   if (problem.kind === 'file') {
-    return t('chat.attachmentFileTooLarge', '{{name}} is {{size}}, over the {{limit}} limit for one message. Send a smaller file.', {
+    return t('chat.attachmentFileTooLarge', 'Attachments must be <{{limit}}', {
       name: problem.name,
       size: formatAttachmentBytes(problem.size),
-      limit: formatAttachmentBytes(problem.limit),
+      limit,
     })
   }
-  return t('chat.attachmentsTotalTooLarge', 'These attachments total {{size}}, over the {{limit}} limit for one message. Send them in smaller batches.', {
+  return t('chat.attachmentsTotalTooLarge', 'Total attachments must be <{{limit}}', {
     size: formatAttachmentBytes(problem.size),
-    limit: formatAttachmentBytes(problem.limit),
+    limit,
+  })
+}
+
+export function showAttachmentSizeAlert(problem: AttachmentSizeProblem, t: Translate): void {
+  const message = formatAttachmentSizeProblem(problem, t)
+  const detail = problem.kind === 'file'
+    ? `${problem.name} (${formatAttachmentBytes(problem.size)})`
+    : formatAttachmentBytes(problem.size)
+  void alertNotice(message, {
+    title: t('chat.attachmentTooLargeTitle', 'Attachment Too Large'),
+    detail,
+    confirmLabel: t('common.ok', 'OK'),
+    warning: true,
+    destructive: false,
   })
 }
