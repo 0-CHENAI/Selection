@@ -101,6 +101,8 @@ describe('document_render handler', () => {
 
     expect(result.isError).toBe(false);
     expect(result.content[0].text).toContain('Worksheets: 经营总览, 收入明细, 假设.');
+    expect(result.content[0].text).toContain('Saved PNGs:');
+    expect(result.content[0].text).toContain('/tmp/sheet-1.png');
     expect(result.content[1]).toEqual({ type: 'text', text: 'Sheet 经营总览 (A1:N35): 1680x940 px' });
     expect(result.content[2]).toEqual({ type: 'image', data: 'CCCC', mimeType: 'image/png' });
   });
@@ -180,5 +182,65 @@ describe('document_render handler', () => {
     );
     expect(ok.isError).toBe(false);
     expect(received).toEqual({ path: '/work/deck.pptx', dpi: 144, maxImages: 20 });
+  });
+
+  it('prominently surfaces error-severity OOXML structural diagnostics in tool text output', async () => {
+    const withErrors: DocumentRenderResult = {
+      ...samplePptxResult,
+      structuralIssues: [
+        {
+          severity: 'error',
+          code: 'pptx-sppr-element-order',
+          message: 'Slide 2 has 1 shape(s) whose spPr child order violates ECMA-376 CT_ShapeProperties.',
+          part: 'ppt/slides/slide2.xml',
+          location: 'slide 2',
+        },
+        {
+          severity: 'error',
+          code: 'pptx-gradfill-stop-pos',
+          message: 'Slide 2 has 1 <a:gradFill> gradient(s) with 0..1000-scaled <a:gs pos> stop values.',
+          part: 'ppt/slides/slide2.xml',
+          location: 'slide 2',
+        },
+      ],
+    };
+    const result = await handleDocumentRender(
+      makeCtx({
+        supportsImages: true,
+        documentRender: async () => withErrors,
+      }),
+      { path: '/work/deck.pptx', pages: '1-2', dpi: 144 },
+    );
+    expect(result.isError).toBe(false);
+    const text = result.content[0].text;
+    expect(text).toContain('OOXML STRUCTURAL ERRORS (2)');
+    expect(text).toContain('Structural diagnostics (2):');
+    expect(text).toContain('- [error] pptx-sppr-element-order (slide 2):');
+    expect(text).toContain('- [error] pptx-gradfill-stop-pos (slide 2):');
+
+    // Warning-only diagnostics surface in Structural diagnostics without the error banner
+    const withAdvisoryOnly: DocumentRenderResult = {
+      ...samplePptxResult,
+      structuralIssues: [
+        {
+          severity: 'warning',
+          code: 'pptx-gradfill-stop-pos',
+          message: 'Slide 2 has 1 <a:gradFill> gradient(s) whose <a:gs pos> stop values all fall within 0..1000.',
+          part: 'ppt/slides/slide2.xml',
+          location: 'slide 2',
+        },
+      ],
+    };
+    const advisoryRes = await handleDocumentRender(
+      makeCtx({
+        supportsImages: true,
+        documentRender: async () => withAdvisoryOnly,
+      }),
+      { path: '/work/deck.pptx', pages: '1-2', dpi: 144 },
+    );
+    expect(advisoryRes.isError).toBe(false);
+    expect(advisoryRes.content[0].text).not.toContain('OOXML STRUCTURAL ERRORS');
+    expect(advisoryRes.content[0].text).toContain('Structural diagnostics (1):');
+    expect(advisoryRes.content[0].text).toContain('- [warning] pptx-gradfill-stop-pos (slide 2):');
   });
 });

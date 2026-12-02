@@ -699,6 +699,26 @@ export abstract class BaseAgent implements AgentBackend {
     this.debug(`SDK cwd updated: ${path}`);
   }
 
+  /**
+   * Sync live Conductor/task binding fields (taskSlug, taskDraft, taskRunId,
+   * orchestrationId, projectId) onto the agent's session snapshot when the host
+   * binds or adopts a chat without recreating the agent instance.
+   */
+  syncSessionTaskBinding(binding: {
+    taskSlug?: string;
+    taskDraft?: boolean;
+    taskRunId?: string;
+    orchestrationId?: string;
+    projectId?: string;
+  }): void {
+    if (!this.config.session) return;
+    if ('taskSlug' in binding) this.config.session.taskSlug = binding.taskSlug;
+    if ('taskDraft' in binding) this.config.session.taskDraft = binding.taskDraft;
+    if ('taskRunId' in binding) this.config.session.taskRunId = binding.taskRunId;
+    if ('orchestrationId' in binding) this.config.session.orchestrationId = binding.orchestrationId;
+    if ('projectId' in binding) this.config.session.projectId = binding.projectId;
+  }
+
   // ============================================================
   // Source Management (delegated to SourceManager)
   // ============================================================

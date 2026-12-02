@@ -61,6 +61,7 @@ export function createIsolatedShell(directory: string, options: { denyExternalBr
     HOME: home, TMPDIR: temporary, TMP: temporary, TEMP: temporary,
     XDG_CACHE_HOME: join(home, '.cache'), XDG_CONFIG_HOME: join(home, '.config'),
     DOTNET_CLI_HOME: home, DOTNET_EnableDiagnostics: '0', PYTHONDONTWRITEBYTECODE: '1',
+    ...(process.platform === 'win32' ? { PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } : {}),
   })
   // Executable presence is insufficient: kernel/container policy may reject it.
   try { execFileSync(executable, [...prefix, 'exit 0'], { cwd: root, env: environment(), stdio: 'ignore' }) } catch { dispose(); return undefined }

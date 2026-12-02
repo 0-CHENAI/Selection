@@ -650,6 +650,15 @@ export interface AgentBackend {
   /** Update the SDK cwd (transcript storage location) */
   updateSdkCwd(path: string): void;
 
+  /** Sync live Conductor/task binding fields onto the agent's session snapshot. */
+  syncSessionTaskBinding?(binding: {
+    taskSlug?: string;
+    taskDraft?: boolean;
+    taskRunId?: string;
+    orchestrationId?: string;
+    projectId?: string;
+  }): void;
+
   /** Set workspace configuration */
   setWorkspace(workspace: Workspace): void;
 

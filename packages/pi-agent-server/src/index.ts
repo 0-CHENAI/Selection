@@ -62,6 +62,7 @@ import { homedir } from 'node:os';
 import {
   createAgentSession,
   createExtensionRuntime,
+  DefaultResourceLoader,
   SessionManager as PiSessionManager,
   ModelRegistry as PiModelRegistry,
   ModelRuntime as PiModelRuntime,
@@ -148,7 +149,7 @@ import { resolvePiSessionPaths } from './session-paths.ts';
 import { createPiSessionManager } from './pi-session-manager.ts';
 import { createSelectionReadToolDefinition } from './tools/read/create-read-tool.ts';
 import { LEGACY_WORD_TIMEOUT_MS } from './tools/read/read-legacy-word.ts';
-import { resolveImageSendPolicy } from '../../shared/src/utils/image-send-size.ts';
+import { resolveDocumentRenderImagePolicy, resolveImageSendPolicy } from '../../shared/src/utils/image-send-size.ts';
 import { resolveModelImageProcessingOptions } from './tools/read/image-processing.ts';
 import { fitToolResultImages } from './tool-result-images.ts';
 import { describePromptImages } from '../../shared/src/utils/image-input.ts';
@@ -448,6 +449,18 @@ function applyContextMeterConnection(): void {
 
 function currentImageProcessingOptions() {
   const policy = resolveImageSendPolicy({
+    baseUrl: initConfig?.baseUrl,
+    piAuthProvider: initConfig?.piAuth?.provider,
+    imagePixelBudget: initConfig?.imagePixelBudget,
+    imageMaxBytes: initConfig?.imageMaxBytes,
+    imageMaxDimension: initConfig?.imageMaxDimension,
+  });
+  const model = piSession?.routedModel?.model ?? piSession?.model;
+  return resolveModelImageProcessingOptions(policy, model?.inputLimits?.images?.resize);
+}
+
+function documentRenderImageProcessingOptions() {
+  const policy = resolveDocumentRenderImagePolicy({
     baseUrl: initConfig?.baseUrl,
     piAuthProvider: initConfig?.piAuth?.provider,
     imagePixelBudget: initConfig?.imagePixelBudget,
@@ -960,7 +973,14 @@ async function ensureSession(): Promise<AgentSession> {
   confinedShellCleanup = isolatedShell?.dispose;
   const bashTool = registerRecoveryClass(createBashToolDefinition(cwd, {
     operations: isolatedShell?.operations,
-    spawnHook: context => ({ ...context, env: githubShellEnvironment(context.env) }),
+    spawnHook: context => {
+      const env = { ...githubShellEnvironment(context.env) };
+      if (process.platform === 'win32') {
+        if (!env.PYTHONUTF8) env.PYTHONUTF8 = '1';
+        if (!env.PYTHONIOENCODING) env.PYTHONIOENCODING = 'utf-8';
+      }
+      return { ...context, env };
+    },
   }), 'unknown');
   if (isolatedShell && process.platform === 'win32') {
     bashTool.description = 'Execute a Windows cmd.exe command in the current working directory. Use cmd.exe syntax, not Bash: use && for sequencing, double quotes for paths, and %NAME% for environment variables. Do not use export, source, POSIX quoting, printf, or heredocs. For complex scripts, write a file first and invoke it with python -s, node, or bun. Returns stdout and stderr.';
@@ -1013,6 +1033,8 @@ async function ensureSession(): Promise<AgentSession> {
 
   // Keep Pi off ~/.pi/agent and off a trusted cwd `.pi` (extensions, skills, settings).
   // Session paths still get an empty `<session>/.pi-agent`; an explicit agentDir is honored.
+  // Selection manages its own skills catalog and system prompt, so suppress Pi's default
+  // scanning of global `~/.agents/skills/`, Pi SDK `<docs>`, prompt templates, and themes.
   const isolatedAgentDir = resolveIsolatedAgentDir({
     sessionPath: initConfig.sessionPath,
     agentDir: initConfig.agentDir,
@@ -1020,6 +1042,18 @@ async function ensureSession(): Promise<AgentSession> {
   sessionOptions.agentDir = isolatedAgentDir;
   piSettingsManager = createIsolatedPiSettings();
   sessionOptions.settingsManager = piSettingsManager;
+  const resourceLoader = new DefaultResourceLoader({
+    cwd,
+    agentDir: isolatedAgentDir,
+    settingsManager: piSettingsManager,
+    noSkills: !initConfig.agentDir,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+    systemPrompt: '',
+  });
+  await resourceLoader.reload();
+  sessionOptions.resourceLoader = resourceLoader;
   // Selection already fits its images with the connection policy. Keep SDK resizing for
   // explicit Pi extension directories, whose tools can return images outside that path.
   piSettingsManager.setImageAutoResize(Boolean(initConfig.agentDir));
@@ -1430,7 +1464,7 @@ function buildProxyTools(): ToolDefinition<any, any>[] {
         const documentRender = executionName === 'mcp__session__document_render';
         const { content, blockedImages } = await fitToolResultImages(
           normalizeProxyToolContent(result.content),
-          currentImageProcessingOptions(),
+          documentRender ? documentRenderImageProcessingOptions() : currentImageProcessingOptions(),
           {
             signal,
             // Bundled Bun on Windows can stall starting a Worker after a document render reply.

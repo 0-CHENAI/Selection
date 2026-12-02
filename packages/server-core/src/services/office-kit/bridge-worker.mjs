@@ -120,6 +120,7 @@ function buildConverterOptions() {
     'fontMetadataCacheDirectory',
     'maxFontMetadataCacheBytes',
     'maxFontResolutionEntries',
+    'fontFallbacks',
   ]
   for (const key of copyKeys) {
     if (initConfig[key] !== undefined) {

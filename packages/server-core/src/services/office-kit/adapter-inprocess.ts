@@ -28,6 +28,44 @@ import {
   type OfficeKitTransport,
 } from './types.ts'
 
+const SANS_CJK_FAMILIES = [
+  'Noto Sans CJK SC',
+  'Noto Sans SC',
+  'Source Han Sans SC',
+  'Source Han Sans CN',
+  'PingFang SC',
+  'Microsoft YaHei',
+  '微软雅黑',
+  'SimHei',
+  '黑体',
+  'Heiti SC',
+  'STHeiti',
+] as const
+
+/**
+ * Default LibreOfficeKit fallback groups augmented with Chinese corporate
+ * presentation aliases (`思源黑体 CN`, `Source Han Sans CN`, `等线`, etc.)
+ * so templates referencing unbundled CJK family variants map cleanly to
+ * installed Noto Sans / Microsoft YaHei / PingFang SC faces.
+ */
+export const SELECTION_OFFICE_FONT_FALLBACKS: readonly (readonly string[])[] = [
+  ['Calibri', 'Carlito'],
+  ['Calibri Light', 'Carlito', 'Calibri'],
+  ['Cambria', 'Caladea'],
+  ['思源黑体 CN', '思源黑体 CN Normal', '思源黑体 CN Medium', '思源黑体 CN Bold', 'Source Han Sans CN', 'Source Han Sans SC', 'Noto Sans CJK SC', 'Noto Sans SC', 'Microsoft YaHei', 'PingFang SC', 'SimHei'],
+  ['思源宋体 CN', 'Source Han Serif CN', 'Source Han Serif SC', 'Noto Serif CJK SC', 'Noto Serif SC', 'SimSun', '宋体'],
+  ['等线', 'DengXian', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans SC'],
+  ['宋体', 'SimSun', 'NSimSun', 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'Noto Serif SC', 'Source Han Serif SC'],
+  ['黑体', 'SimHei', 'Heiti SC', 'STHeiti', 'Noto Sans CJK SC', 'Noto Sans SC', 'Source Han Sans SC'],
+  ['微软雅黑', 'Microsoft YaHei', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans SC'],
+  ['楷体', 'KaiTi', 'Kaiti SC', 'STKaiti', 'LXGW WenKai'],
+  ['仿宋', 'FangSong', 'STFangsong', 'Songti SC', 'Noto Serif CJK SC'],
+  ['sans-serif', 'Arial', 'Liberation Sans', 'Helvetica', 'DejaVu Sans', 'Calibri', 'Calibri Light', 'Carlito', ...SANS_CJK_FAMILIES],
+  ['serif', 'Times New Roman', 'Liberation Serif', 'Times', 'DejaVu Serif', 'Cambria', 'Caladea', 'SimSun', 'NSimSun', '宋体', 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'Noto Serif SC', 'Source Han Serif SC'],
+  ['monospace', 'Courier New', 'Liberation Mono', 'DejaVu Sans Mono', 'Menlo', 'Monaco', 'Courier', 'NSimSun', 'Noto Sans Mono CJK SC', ...SANS_CJK_FAMILIES],
+  ['Symbol', 'Standard Symbols PS', 'OpenSymbol'],
+]
+
 export interface AdapterOptions {
   maxConcurrency?: number
   timeoutMs?: number
@@ -38,6 +76,7 @@ export interface AdapterOptions {
   fontMetadataCacheDirectory?: string | false
   maxFontMetadataCacheBytes?: number
   maxFontResolutionEntries?: number
+  fontFallbacks?: string[][]
   resourcesPath?: string
   extraSearchRoots?: string[]
   /** Optional Node executable path for `NodeBridgeLibreOfficeAdapter` (defaults to `'node'`). */
@@ -214,6 +253,7 @@ export class InProcessLibreOfficeAdapter implements LibreOfficeAdapter {
         this.options.maxFontMetadataCacheBytes ?? OFFICE_KIT_DEFAULTS.maxFontMetadataCacheBytes,
       maxFontResolutionEntries:
         this.options.maxFontResolutionEntries ?? OFFICE_KIT_DEFAULTS.maxFontResolutionEntries,
+      fontFallbacks: (this.options.fontFallbacks ?? SELECTION_OFFICE_FONT_FALLBACKS).map(group => [...group]),
       ...(this.options.fontMetadataCacheDirectory !== undefined
         ? { fontMetadataCacheDirectory: this.options.fontMetadataCacheDirectory }
         : {}),

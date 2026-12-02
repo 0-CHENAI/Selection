@@ -119,6 +119,13 @@ describe('Legacy Office/PPT session read-only compatibility & 23 clean bundled s
         expect(raw).not.toMatch(/office_render/i)
         expect(raw).not.toMatch(/<ppt_g4>/i)
       }
+
+      const officeSkillRaw = readFileSync(join(BUNDLED_SKILLS_DIR, 'office', 'SKILL.md'), 'utf8')
+      const officeLines = officeSkillRaw.trim().split(/\r?\n/)
+      expect(officeLines.length).toBeLessThanOrEqual(40)
+      expect(officeSkillRaw).toContain('gradFill')
+      expect(officeSkillRaw).toContain('document_render')
+      expect(officeSkillRaw).toContain('144')
     } finally {
       if (prevBundled === undefined) delete process.env.CRAFT_BUNDLED_SKILLS_DIR
       else process.env.CRAFT_BUNDLED_SKILLS_DIR = prevBundled

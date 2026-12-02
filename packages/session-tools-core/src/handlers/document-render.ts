@@ -86,6 +86,12 @@ export function formatDocumentRenderResult(
   }
 
   if (result.structuralIssues && result.structuralIssues.length > 0) {
+    const errorCount = result.structuralIssues.filter(issue => issue.severity === 'error').length;
+    if (errorCount > 0) {
+      lines.push(
+        `OOXML STRUCTURAL ERRORS (${errorCount}) — Microsoft Office may drop styling or fail to open this file; fix before delivery:`,
+      );
+    }
     lines.push(`Structural diagnostics (${result.structuralIssues.length}):`);
     for (const issue of result.structuralIssues) {
       const loc = issue.location ?? issue.part;
@@ -120,6 +126,14 @@ export function formatDocumentRenderResult(
       structuredContent,
       isError: false,
     };
+  }
+
+  const savedItems = images.filter(image => Boolean(image.savedPath));
+  if (savedItems.length > 0) {
+    lines.push('Saved PNGs:');
+    for (const image of savedItems) {
+      lines.push(`- ${image.label} -> ${image.savedPath}`);
+    }
   }
 
   const content: [TextContent, ...(TextContent | ImageContent)[]] = [

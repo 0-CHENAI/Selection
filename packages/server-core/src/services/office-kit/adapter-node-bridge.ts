@@ -18,6 +18,7 @@ import { join } from 'node:path'
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline'
 import {
   mapLibreOfficeError,
+  SELECTION_OFFICE_FONT_FALLBACKS,
   type AdapterConvertRequest,
   type AdapterConvertResult,
   type AdapterOptions,
@@ -189,6 +190,7 @@ export class NodeBridgeLibreOfficeAdapter implements LibreOfficeAdapter {
           this.options.maxFontMetadataCacheBytes ?? OFFICE_KIT_DEFAULTS.maxFontMetadataCacheBytes,
         maxFontResolutionEntries:
           this.options.maxFontResolutionEntries ?? OFFICE_KIT_DEFAULTS.maxFontResolutionEntries,
+        fontFallbacks: (this.options.fontFallbacks ?? SELECTION_OFFICE_FONT_FALLBACKS).map(group => [...group]),
         resourcesPath: this.options.resourcesPath,
         extraSearchRoots: this.options.extraSearchRoots,
       },
