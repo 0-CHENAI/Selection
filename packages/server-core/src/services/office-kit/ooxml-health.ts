@@ -5,7 +5,9 @@
  * to catch real Microsoft Office compatibility defects in milliseconds:
  * - All 3 formats: OPC archive well-formedness, `[Content_Types].xml`, relationship closure.
  * - PPTX: `notesMaster` sharing a theme with `slideMaster` (PowerPoint 0x80070570),
- *   duplicate or non-positive `p:cNvPr[@id]` within a slide.
+ *   duplicate or non-positive `p:cNvPr[@id]` within a slide,
+ *   ECMA-376 `CT_ShapeProperties` (`spPr`) direct-child XSD order (`pptx-sppr-element-order`),
+ *   and `<a:gradFill>/<a:gsLst>/<a:gs pos>` 0..100000 scale/range validation (`pptx-gradfill-stop-pos`).
  * - DOCX: `word/document.xml` & `word/styles.xml` presence/parseability, embedded font rels,
  *   CJK text whose `w:rFonts` omits `w:eastAsia`, TOC field with Heading1-3 lacking `w:outlineLvl`.
  * - XLSX: workbook/styles/worksheets relationship closure, full formula scan returning
@@ -38,12 +40,32 @@ const RELS_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
 const OFFICE_DOC_RELS_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const THEME_REL_TYPE = `${OFFICE_DOC_RELS_NS}/theme`
 
+const A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 const P_NS = 'http://schemas.openxmlformats.org/presentationml/2006/main'
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 const S_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 
 const CJK_IDEOGRAPH_RE = /[\u3400-\u4DBF\u4E00-\u9FFF]/
 const POSITIVE_INT_RE = /^[1-9]\d*$/
+const INT_RE = /^-?\d+$/
+const SPPR_CHILD_ORDER: Readonly<Record<string, number>> = {
+  xfrm: 0,
+  custGeom: 1,
+  prstGeom: 1,
+  noFill: 2,
+  solidFill: 2,
+  gradFill: 2,
+  blipFill: 2,
+  pattFill: 2,
+  grpFill: 2,
+  ln: 3,
+  effectLst: 4,
+  effectDag: 4,
+  scene3d: 5,
+  sp3d: 6,
+  extLst: 7,
+}
+const MAX_PPTX_SLIDE_ISSUES = 5
 const EXCEL_ERROR_VALUES = new Set([
   '#REF!',
   '#DIV/0!',
@@ -321,6 +343,28 @@ function readRequiredXml(
 // PowerPoint (.pptx) Health Checks
 // ============================================================
 
+function localName(element: XElement): string {
+  const colon = element.name.indexOf(':')
+  return colon < 0 ? element.name : element.name.slice(colon + 1)
+}
+
+interface SlideSpPrViolationSummary {
+  slideNum: number
+  slidePath: string
+  count: number
+  sampleSequence: string
+  sampleDetail: string
+}
+
+interface SlideGradFillViolationSummary {
+  slideNum: number
+  slidePath: string
+  count: number
+  hasScaleIssue: boolean
+  hasRangeIssue: boolean
+  samplePositions: string
+}
+
 function checkPptxHealth(
   parts: OoxmlParts,
   relsByPart: Map<string, ParsedRelationship[]>,
@@ -362,7 +406,10 @@ function checkPptxHealth(
     }
   }
 
-  // 2. Per-slide unique positive integer p:cNvPr[@id] check
+  // 2. Per-slide checks (strictly scoped to ppt/slides/slide*.xml — never scan third-party slideMaster/slideLayout):
+  //    - Unique positive integer p:cNvPr[@id]
+  //    - ECMA-376 CT_ShapeProperties (spPr) child element XSD order (`pptx-sppr-element-order`)
+  //    - <a:gradFill>/<a:gsLst>/<a:gs pos> 0..100000 range and scale (`pptx-gradfill-stop-pos`)
   const slideParts = Object.keys(parts)
     .filter(name => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
     .sort((a, b) => {
@@ -371,37 +418,197 @@ function checkPptxHealth(
       return numA - numB
     })
 
+  const spPrViolationsBySlide: SlideSpPrViolationSummary[] = []
+  const gradFillViolationsBySlide: SlideGradFillViolationSummary[] = []
+
   for (const slidePath of slideParts) {
     const doc = readRequiredXml(parts, slidePath, 'pptx_missing_slide', 'pptx_malformed_slide', issues)
     if (!doc) continue
 
+    const slideNum = Number.parseInt(slidePath.match(/slide(\d+)\.xml$/i)?.[1] ?? '0', 10)
     const seenIds = new Set<string>()
-    const cNvPrNodes = descendants(doc.root, P_NS, 'cNvPr')
-    for (const node of cNvPrNodes) {
-      const id = getAttr(node, null, 'id')?.trim() ?? ''
-      const shapeName = getAttr(node, null, 'name')
-      if (!POSITIVE_INT_RE.test(id)) {
-        issues.push({
-          severity: 'error',
-          code: 'pptx_invalid_cnvpr_id',
-          message: `Invalid p:cNvPr id="${id}" in ${slidePath}${shapeName ? ` (${shapeName})` : ''}; id must be a positive integer.`,
-          part: slidePath,
-          location: shapeName ? `id=${id} (${shapeName})` : `id=${id}`,
-        })
+    let slideSpPrSummary: SlideSpPrViolationSummary | undefined
+    let slideGradSummary: SlideGradFillViolationSummary | undefined
+
+    for (const node of descendants(doc.root)) {
+      if (named(node, P_NS, 'cNvPr')) {
+        const id = getAttr(node, null, 'id')?.trim() ?? ''
+        const shapeName = getAttr(node, null, 'name')
+        if (!POSITIVE_INT_RE.test(id)) {
+          issues.push({
+            severity: 'error',
+            code: 'pptx_invalid_cnvpr_id',
+            message: `Invalid p:cNvPr id="${id}" in ${slidePath}${shapeName ? ` (${shapeName})` : ''}; id must be a positive integer.`,
+            part: slidePath,
+            location: shapeName ? `id=${id} (${shapeName})` : `id=${id}`,
+          })
+        } else if (seenIds.has(id)) {
+          issues.push({
+            severity: 'error',
+            code: 'pptx_duplicate_cnvpr_id',
+            message: `Duplicate p:cNvPr id="${id}" in ${slidePath}${shapeName ? ` (${shapeName})` : ''}; every shape/table/picture on a slide must have a unique positive integer id.`,
+            part: slidePath,
+            location: shapeName ? `id=${id} (${shapeName})` : `id=${id}`,
+          })
+        } else {
+          seenIds.add(id)
+        }
         continue
       }
-      if (seenIds.has(id)) {
-        issues.push({
-          severity: 'error',
-          code: 'pptx_duplicate_cnvpr_id',
-          message: `Duplicate p:cNvPr id="${id}" in ${slidePath}${shapeName ? ` (${shapeName})` : ''}; every shape/table/picture on a slide must have a unique positive integer id.`,
-          part: slidePath,
-          location: shapeName ? `id=${id} (${shapeName})` : `id=${id}`,
-        })
-      } else {
-        seenIds.add(id)
+
+      if (named(node, P_NS, 'spPr') || named(node, A_NS, 'spPr')) {
+        const kids = elementChildren(node)
+        let maxRank = -1
+        let maxRankName = ''
+        let violatingElem = ''
+        let violatingPrev = ''
+        const seq: string[] = []
+        for (const child of kids) {
+          const childLocal = localName(child)
+          seq.push(childLocal)
+          const rank = SPPR_CHILD_ORDER[childLocal]
+          if (rank === undefined) continue
+          if (rank < maxRank) {
+            if (!violatingElem) {
+              violatingElem = childLocal
+              violatingPrev = maxRankName
+            }
+          } else if (rank > maxRank) {
+            maxRank = rank
+            maxRankName = childLocal
+          }
+        }
+        if (violatingElem) {
+          if (!slideSpPrSummary) {
+            slideSpPrSummary = {
+              slideNum,
+              slidePath,
+              count: 1,
+              sampleSequence: seq.join(' -> '),
+              sampleDetail: `${violatingElem} after ${violatingPrev}`,
+            }
+            spPrViolationsBySlide.push(slideSpPrSummary)
+          } else {
+            slideSpPrSummary.count += 1
+          }
+        }
+        continue
+      }
+
+      if (named(node, A_NS, 'gradFill')) {
+        const gsLst = firstChild(node, A_NS, 'gsLst')
+        if (!gsLst) continue
+        const stops = childrenNamed(gsLst, A_NS, 'gs')
+        if (stops.length === 0) continue
+
+        let hasRangeIssue = false
+        const validNums: number[] = []
+        const rawPositions: string[] = []
+        for (const stop of stops) {
+          const rawPos = getAttr(stop, null, 'pos')?.trim() ?? ''
+          rawPositions.push(rawPos || '(missing)')
+          if (!INT_RE.test(rawPos)) {
+            hasRangeIssue = true
+            continue
+          }
+          const num = Number(rawPos)
+          if (!Number.isSafeInteger(num) || num < 0 || num > 100000) {
+            hasRangeIssue = true
+            continue
+          }
+          validNums.push(num)
+        }
+
+        let hasScaleIssue = false
+        if (!hasRangeIssue && stops.length >= 2) {
+          const maxPos = Math.max(...validNums)
+          if (maxPos > 0 && maxPos <= 1000) {
+            hasScaleIssue = true
+          }
+        }
+
+        if (hasRangeIssue || hasScaleIssue) {
+          if (!slideGradSummary) {
+            slideGradSummary = {
+              slideNum,
+              slidePath,
+              count: 1,
+              hasScaleIssue,
+              hasRangeIssue,
+              samplePositions: `[${rawPositions.join(', ')}]`,
+            }
+            gradFillViolationsBySlide.push(slideGradSummary)
+          } else {
+            slideGradSummary.count += 1
+            slideGradSummary.hasScaleIssue = slideGradSummary.hasScaleIssue || hasScaleIssue
+            slideGradSummary.hasRangeIssue = slideGradSummary.hasRangeIssue || hasRangeIssue
+          }
+        }
       }
     }
+  }
+
+  for (const v of spPrViolationsBySlide.slice(0, MAX_PPTX_SLIDE_ISSUES)) {
+    issues.push({
+      severity: 'error',
+      code: 'pptx-sppr-element-order',
+      message:
+        `Slide ${v.slideNum} has ${v.count} shape(s) whose spPr child order violates ECMA-376 CT_ShapeProperties ` +
+        `(e.g. ${v.sampleSequence}; ${v.sampleDetail} — fill elements must precede ln/effectLst). ` +
+        'Do not hand-assemble <a:gradFill> with spPr.append(); use python-pptx native shape.fill.gradient() / ' +
+        'shape.fill.solid() APIs so Microsoft PowerPoint does not silently ignore the fill and fall back to theme fillRef colors.',
+      part: v.slidePath,
+      location: v.count === 1 ? `slide ${v.slideNum}` : `slide ${v.slideNum} (${v.count} shapes)`,
+    })
+  }
+  if (spPrViolationsBySlide.length > MAX_PPTX_SLIDE_ISSUES) {
+    const remaining = spPrViolationsBySlide.slice(MAX_PPTX_SLIDE_ISSUES)
+    const remainingSlides = remaining.map(v => v.slideNum).join(', ')
+    const remainingCount = remaining.reduce((sum, v) => sum + v.count, 0)
+    issues.push({
+      severity: 'error',
+      code: 'pptx-sppr-element-order',
+      message:
+        `${remaining.length} additional slide(s) (slides ${remainingSlides}; ${remainingCount} shape(s) total) ` +
+        'also have out-of-order spPr children. Do not use spPr.append() for <a:gradFill>; ' +
+        'use python-pptx native shape.fill.gradient() / shape.fill.solid() APIs.',
+      part: 'ppt/presentation.xml',
+      location: `slides ${remainingSlides}`,
+    })
+  }
+
+  for (const v of gradFillViolationsBySlide.slice(0, MAX_PPTX_SLIDE_ISSUES)) {
+    const reasonText =
+      v.hasRangeIssue && v.hasScaleIssue
+        ? 'invalid/out-of-range and 0..1000-scaled'
+        : v.hasRangeIssue
+          ? 'non-integer or out-of-range (must be integer 0..100000)'
+          : '0..1000-scaled instead of OOXML 0..100000 (0%..100%)'
+    issues.push({
+      severity: 'error',
+      code: 'pptx-gradfill-stop-pos',
+      message:
+        `Slide ${v.slideNum} has ${v.count} <a:gradFill> gradient(s) with ${reasonText} <a:gs pos> stop values ` +
+        `(e.g. pos=${v.samplePositions}). OOXML gradient stop positions use 0..100000 (0%..100%); ` +
+        'use python-pptx native shape.fill.gradient() with stop.position = 0.0..1.0 (or multiply percentage by 100000).',
+      part: v.slidePath,
+      location: v.count === 1 ? `slide ${v.slideNum}` : `slide ${v.slideNum} (${v.count} gradients)`,
+    })
+  }
+  if (gradFillViolationsBySlide.length > MAX_PPTX_SLIDE_ISSUES) {
+    const remaining = gradFillViolationsBySlide.slice(MAX_PPTX_SLIDE_ISSUES)
+    const remainingSlides = remaining.map(v => v.slideNum).join(', ')
+    const remainingCount = remaining.reduce((sum, v) => sum + v.count, 0)
+    issues.push({
+      severity: 'error',
+      code: 'pptx-gradfill-stop-pos',
+      message:
+        `${remaining.length} additional slide(s) (slides ${remainingSlides}; ${remainingCount} gradient(s) total) ` +
+        'also have invalid <a:gs pos> stop values. OOXML gradient stop positions use 0..100000 (0%..100%); ' +
+        'use python-pptx native stop.position = 0.0..1.0 or multiply by 100000.',
+      part: 'ppt/presentation.xml',
+      location: `slides ${remainingSlides}`,
+    })
   }
 }
 

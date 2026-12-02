@@ -255,6 +255,226 @@ describe('validateOoxmlHealth', () => {
       expect(report.issues.some(i => i.code === 'pptx_duplicate_cnvpr_id' && i.part === 'ppt/slides/slide1.xml')).toBe(true)
       expect(report.issues.some(i => i.code === 'pptx_invalid_cnvpr_id' && i.part === 'ppt/slides/slide1.xml')).toBe(true)
     })
+
+    it('detects both pptx-sppr-element-order and pptx-gradfill-stop-pos on raw lxml xfrm->prstGeom->ln->effectLst->gradFill(0/550/1000)', () => {
+      const brokenGradPptx = buildValidPptx({
+        'ppt/slides/slide1.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="2" name="Hero Banner"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm>
+          <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
+          <a:ln><a:noFill/></a:ln>
+          <a:effectLst/>
+          <a:gradFill>
+            <a:gsLst>
+              <a:gs pos="0"><a:srgbClr val="002F63"/></a:gs>
+              <a:gs pos="550"><a:srgbClr val="064E8C"/></a:gs>
+              <a:gs pos="1000"><a:srgbClr val="0A6BB4"/></a:gs>
+            </a:gsLst>
+            <a:lin ang="2700000" scaled="1"/>
+          </a:gradFill>
+        </p:spPr>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+</p:sld>`,
+      })
+      const report = validateOoxmlHealth(brokenGradPptx, '.pptx')
+      expect(report.ok).toBe(false)
+      expect(report.errorCount).toBe(2)
+      expect(report.durationMs).toBeLessThan(50)
+
+      const orderIssue = report.issues.find(i => i.code === 'pptx-sppr-element-order')
+      expect(orderIssue).toBeDefined()
+      expect(orderIssue?.severity).toBe('error')
+      expect(orderIssue?.part).toBe('ppt/slides/slide1.xml')
+      expect(orderIssue?.message).toContain('Slide 1')
+      expect(orderIssue?.message).toContain('xfrm -> prstGeom -> ln -> effectLst -> gradFill')
+      expect(orderIssue?.message).toContain('shape.fill.gradient()')
+      expect(orderIssue?.message).toContain('fillRef')
+
+      const posIssue = report.issues.find(i => i.code === 'pptx-gradfill-stop-pos')
+      expect(posIssue).toBeDefined()
+      expect(posIssue?.severity).toBe('error')
+      expect(posIssue?.part).toBe('ppt/slides/slide1.xml')
+      expect(posIssue?.message).toContain('Slide 1')
+      expect(posIssue?.message).toContain('0..100000')
+      expect(posIssue?.message).toContain('stop.position')
+    })
+
+    it('passes cleanly on valid python-pptx native fill.gradient() (xfrm->prstGeom->gradFill(0/100000)->ln->effectLst)', () => {
+      const validGradPptx = buildValidPptx({
+        'ppt/slides/slide1.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="2" name="Native Gradient"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm>
+          <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
+          <a:gradFill>
+            <a:gsLst>
+              <a:gs pos="0"><a:srgbClr val="002F63"/></a:gs>
+              <a:gs pos="100000"><a:srgbClr val="0A6BB4"/></a:gs>
+            </a:gsLst>
+            <a:lin ang="2700000" scaled="1"/>
+          </a:gradFill>
+          <a:ln><a:noFill/></a:ln>
+          <a:effectLst/>
+        </p:spPr>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+</p:sld>`,
+      })
+      const report = validateOoxmlHealth(validGradPptx, '.pptx')
+      expect(report.ok).toBe(true)
+      expect(report.errorCount).toBe(0)
+      expect(report.warningCount).toBe(0)
+      expect(report.durationMs).toBeLessThan(50)
+    })
+
+    it('detects non-integer, negative, and >100000 gradFill stop pos values and a:spPr order violations', () => {
+      const invalidRangePptx = buildValidPptx({
+        'ppt/slides/slide1.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="2" name="Range Bad"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <a:spPr>
+          <a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm>
+          <a:ln><a:noFill/></a:ln>
+          <a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>
+        </a:spPr>
+      </p:sp>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="3" name="Stop Out Of Range"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:gradFill>
+            <a:gsLst>
+              <a:gs pos="-100"><a:srgbClr val="000000"/></a:gs>
+              <a:gs pos="120000"><a:srgbClr val="FFFFFF"/></a:gs>
+            </a:gsLst>
+          </a:gradFill>
+        </p:spPr>
+      </p:sp>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="4" name="Stop Float"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:gradFill>
+            <a:gsLst>
+              <a:gs pos="0.5"><a:srgbClr val="000000"/></a:gs>
+              <a:gs pos="100000"><a:srgbClr val="FFFFFF"/></a:gs>
+            </a:gsLst>
+          </a:gradFill>
+        </p:spPr>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+</p:sld>`,
+      })
+      const report = validateOoxmlHealth(invalidRangePptx, '.pptx')
+      expect(report.ok).toBe(false)
+      expect(report.issues.some(i => i.code === 'pptx-sppr-element-order' && i.message.includes('solidFill after ln'))).toBe(true)
+      const gradIssue = report.issues.find(i => i.code === 'pptx-gradfill-stop-pos')
+      expect(gradIssue).toBeDefined()
+      expect(gradIssue?.message).toContain('2 <a:gradFill>')
+      expect(gradIssue?.message).toContain('non-integer or out-of-range')
+    })
+
+    it('does not scan slideMaster or slideLayout so third-party templates never trigger false positives', () => {
+      const weirdMasterPptx = buildValidPptx({
+        'ppt/slideMasters/slideMaster1.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:sp>
+        <p:spPr>
+          <a:ln><a:noFill/></a:ln>
+          <a:gradFill><a:gsLst><a:gs pos="0"/><a:gs pos="1000"/></a:gsLst></a:gradFill>
+        </p:spPr>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+</p:sldMaster>`,
+        'ppt/slideLayouts/slideLayout1.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:sp>
+        <p:spPr>
+          <a:effectLst/>
+          <a:gradFill><a:gsLst><a:gs pos="0"/><a:gs pos="500"/></a:gsLst></a:gradFill>
+        </p:spPr>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+</p:sldLayout>`,
+      })
+      const report = validateOoxmlHealth(weirdMasterPptx, '.pptx')
+      expect(report.ok).toBe(true)
+      expect(report.errorCount).toBe(0)
+      expect(report.warningCount).toBe(0)
+    })
+
+    it('aggregates multi-slide spPr and gradFill violations and caps output with remaining slide summary', () => {
+      const badSlideXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="2" name="Card 1"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm>
+          <a:ln><a:noFill/></a:ln>
+          <a:gradFill><a:gsLst><a:gs pos="0"/><a:gs pos="1000"/></a:gsLst></a:gradFill>
+        </p:spPr>
+      </p:sp>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="3" name="Card 2"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm>
+          <a:ln><a:noFill/></a:ln>
+          <a:gradFill><a:gsLst><a:gs pos="0"/><a:gs pos="1000"/></a:gsLst></a:gradFill>
+        </p:spPr>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+</p:sld>`
+      const overrides: Record<string, string> = {}
+      const rels: string[] = [
+        '<Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>',
+        '<Relationship Id="rId11" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster" Target="notesMasters/notesMaster1.xml"/>',
+      ]
+      for (let i = 1; i <= 7; i += 1) {
+        overrides[`ppt/slides/slide${i}.xml`] = badSlideXml
+        rels.push(`<Relationship Id="rId${i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${i}.xml"/>`)
+      }
+      overrides['ppt/_rels/presentation.xml.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join('')}</Relationships>`
+
+      const report = validateOoxmlHealth(buildValidPptx(overrides), '.pptx')
+      expect(report.ok).toBe(false)
+      const orderIssues = report.issues.filter(i => i.code === 'pptx-sppr-element-order')
+      const posIssues = report.issues.filter(i => i.code === 'pptx-gradfill-stop-pos')
+      // 5 per-slide issues + 1 summary issue covering slides 6 and 7
+      expect(orderIssues).toHaveLength(6)
+      expect(posIssues).toHaveLength(6)
+      expect(orderIssues[5]?.message).toContain('slides 6, 7')
+      expect(orderIssues[5]?.message).toContain('4 shape(s) total')
+      expect(posIssues[5]?.message).toContain('slides 6, 7')
+      expect(posIssues[5]?.message).toContain('4 gradient(s) total')
+    })
   })
 
   describe('Word (.docx)', () => {
