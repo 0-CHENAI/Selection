@@ -101,6 +101,8 @@ describe('document_render handler', () => {
 
     expect(result.isError).toBe(false);
     expect(result.content[0].text).toContain('Worksheets: 经营总览, 收入明细, 假设.');
+    expect(result.content[0].text).toContain('Saved PNGs:');
+    expect(result.content[0].text).toContain('/tmp/sheet-1.png');
     expect(result.content[1]).toEqual({ type: 'text', text: 'Sheet 经营总览 (A1:N35): 1680x940 px' });
     expect(result.content[2]).toEqual({ type: 'image', data: 'CCCC', mimeType: 'image/png' });
   });

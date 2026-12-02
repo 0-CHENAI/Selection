@@ -16,6 +16,7 @@ import { applyThinkingProbe, noteThinkingEffortError, resolveSessionThinkingLeve
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { modelQuotaIdentity } from './backend/pi/model-quota';
 import type { ModelRequestLease } from '../model-request-gate';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
@@ -89,11 +90,12 @@ import {
   getSessionScopedToolCallbacks,
 } from './session-scoped-tools.ts';
 import { attachSessionSelfManagementBindings } from './session-self-management-bindings.ts';
-import { complexCapabilityError } from '../sessions/work-mode.ts';
+import { complexCapabilityError, executionWorkMode } from '../sessions/work-mode.ts';
 
 // Session tool proxy definitions (for registering with subprocess)
 import {
   getSessionToolProxyDefs,
+  sessionHasActiveTaskContext,
   SESSION_TOOL_NAMES,
 } from './backend/pi/session-tool-defs.ts';
 import { combineProxyToolDefs, nextProxyToolsPayload } from './backend/pi/proxy-tools-sync.ts';
@@ -797,6 +799,43 @@ export class PiAgent extends BaseAgent {
     }
   }
 
+  private computeSessionCapabilityFlags(): {
+    hasSources: boolean;
+    hasProjectContext: boolean;
+    hasMessagingChannels: boolean;
+    hasGitHubContext: boolean;
+    hasExploreMode: boolean;
+    hasOrchestration: boolean;
+    hasActiveTaskRun: boolean;
+  } {
+    const allSources = this.sourceManager.getAllSources();
+    const hasSources = allSources.length > 0;
+    const hasProjectContext = Boolean(this.config.session?.projectId);
+    const callbacks = getSessionScopedToolCallbacks(this._sessionId);
+    const hasMessagingChannels = Boolean(callbacks?.unbindMessagingChannelFn);
+    const workingDir = this.config.session?.workingDirectory;
+    const hasGitHubContext = Boolean(
+      (workingDir && existsSync(join(workingDir, '.git')))
+      || allSources.some(
+        s => s.config.slug.toLowerCase().includes('github')
+          || s.config.provider?.toLowerCase() === 'github',
+      ),
+    );
+    const hasExploreMode = this.getPermissionMode() === 'safe';
+    const hasOrchestration = executionWorkMode(this.config.session) === 'PRO'
+      && !complexCapabilityError(this.config.session, 'delegate');
+    const hasActiveTaskRun = sessionHasActiveTaskContext(this.config.session);
+    return {
+      hasSources,
+      hasProjectContext,
+      hasMessagingChannels,
+      hasGitHubContext,
+      hasExploreMode,
+      hasOrchestration,
+      hasActiveTaskRun,
+    };
+  }
+
   private buildSessionToolDefs(): {
     sessionToolDefs: ReturnType<typeof getSessionToolProxyDefs>;
     includeAnswerDelivery: boolean;
@@ -805,9 +844,15 @@ export class PiAgent extends BaseAgent {
     // Register on-demand activation groups in Pi's tool registry upfront so
     // `set_active_skill_groups` can toggle them via `setActiveToolsByName` mid-turn
     // while keeping inactive groups out of the model's active tool list (0 tokens).
+    const caps = this.computeSessionCapabilityFlags();
     let sessionToolDefs = getSessionToolProxyDefs({
       executionSession: this.config.session,
       includeInactiveActivationGroups: true,
+      hasSources: caps.hasSources,
+      hasProjectContext: caps.hasProjectContext,
+      hasMessagingChannels: caps.hasMessagingChannels,
+      hasGitHubContext: caps.hasGitHubContext,
+      hasExploreMode: caps.hasExploreMode,
     })
       .filter(def => !isSubmitAnswer(def.name));
     const includeAnswerDelivery = !!this.answerDelivery || !!this.config.explicitAnswerDelivery;
@@ -2861,9 +2906,10 @@ export class PiAgent extends BaseAgent {
       // Kimi Code); refresh before the turn instead of failing it with a 401.
       await this.refreshOAuthIfExpiring('before turn');
       if (!this._isProcessing || this.abortReason) return;
-      // A persisted or newly bound canonical root can acquire this protocol
-      // after its subprocess was created with native text answers.
-      if (this.answerDelivery && !this.registeredAnswerDelivery) this.syncProxyTools();
+      // Keep registered proxy tools aligned with live session capabilities
+      // (permission mode, active task/run bindings, sources, answer delivery).
+      // nextProxyToolsPayload hashes the payload and skips sending when unchanged.
+      this.syncProxyTools();
       const trimmedMessage = message.trim();
       const compactMatch = trimmedMessage.match(/^\/compact(?:\s+([\s\S]+))?$/i);
       if (compactMatch) {
@@ -2883,6 +2929,7 @@ export class PiAgent extends BaseAgent {
 
       // Build system prompt
       const projectContext = this.getPinnedProjectContext();
+      const promptCaps = this.computeSessionCapabilityFlags();
       const systemPrompt = getSystemPrompt(
         undefined, // pinnedPreferencesPrompt
         this.config.debugMode,
@@ -2897,6 +2944,13 @@ export class PiAgent extends BaseAgent {
         // provider-neutral schemas registered by pi-agent-server.
         false,
         this.config.session?.swarmEnabled === true && !complexCapabilityError(this.config.session, 'delegate'),
+        {
+          hasSources: promptCaps.hasSources,
+          hasOrchestration: promptCaps.hasOrchestration,
+          hasActiveTaskRun: promptCaps.hasActiveTaskRun,
+          hasConfigDocs: false,
+          hasSessionManagementGuide: false,
+        },
       );
 
       // Build context from sources

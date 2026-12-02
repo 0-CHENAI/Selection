@@ -270,7 +270,39 @@ export function pruneOfficePythonSitePackages(sitePackagesDir: string): {
   }
   walk(sitePackagesDir)
 
-  return { removedDirs, removedFiles }
+  const removed = { removedDirs, removedFiles }
+  return removed
+}
+
+const MATPLOTLIB_CJK_MARKER = '# Selection CJK font defaults'
+export const OFFICE_MATPLOTLIB_CJK_SANS_SERIF = [
+  'Microsoft YaHei',
+  'PingFang SC',
+  'Noto Sans CJK SC',
+  'Noto Sans SC',
+  'SimHei',
+  'DejaVu Sans',
+] as const
+
+/**
+ * Configure bundled matplotlib's default `matplotlibrc` with CJK-capable sans-serif
+ * fonts and `axes.unicode_minus: False` so Chinese chart labels render cleanly
+ * out of the box without manual rcParams overrides.
+ */
+export function configureOfficePythonMatplotlibCjk(sitePackagesDir: string): boolean {
+  const rcPath = join(sitePackagesDir, 'matplotlib', 'mpl-data', 'matplotlibrc')
+  if (!existsSync(rcPath)) return false
+  const current = readFileSync(rcPath, 'utf8')
+  if (current.includes(MATPLOTLIB_CJK_MARKER)) return false
+  const block = [
+    '',
+    MATPLOTLIB_CJK_MARKER,
+    `font.sans-serif: ${OFFICE_MATPLOTLIB_CJK_SANS_SERIF.join(', ')}`,
+    'axes.unicode_minus: False',
+    '',
+  ].join('\n')
+  writeFileSync(rcPath, `${current.trimEnd()}\n${block}`, 'utf8')
+  return true
 }
 
 export interface PythonRuntimeSpec {
@@ -358,6 +390,12 @@ async function installOfficePythonPackages(
     env: {
       ...process.env,
       UV_PYTHON_DOWNLOADS: 'never',
+      ...(process.platform === 'win32'
+        ? {
+            UV_LINK_MODE: process.env.UV_LINK_MODE ?? 'copy',
+            UV_CONCURRENT_INSTALLS: process.env.UV_CONCURRENT_INSTALLS ?? '4',
+          }
+        : {}),
     },
   })
   const exitCode = await child.exited
@@ -533,6 +571,7 @@ export async function downloadPython(config: BuildConfig): Promise<void> {
     && looksLikePythonRoot(targetDir)
     && existsSync(join(targetDir, OFFICE_PACKAGES_MANIFEST_FILE))
   ) {
+    configureOfficePythonMatplotlibCjk(getPythonSitePackagesDir(targetDir, platform))
     console.log(`Python ${expected.version} already present at ${targetDir}`)
     return
   }
@@ -559,6 +598,9 @@ export async function downloadPython(config: BuildConfig): Promise<void> {
     const sitePackagesDir = getPythonSitePackagesDir(targetDir, platform)
     const pruned = pruneOfficePythonSitePackages(sitePackagesDir)
     console.log(`  Pruned ${pruned.removedDirs} dirs and ${pruned.removedFiles} bytecode files from site-packages`)
+    if (configureOfficePythonMatplotlibCjk(sitePackagesDir)) {
+      console.log('  Configured bundled matplotlibrc with CJK font defaults ✓')
+    }
     writeOfficePackagesManifest(targetDir, {
       pythonVersion: PYTHON_STANDALONE_VERSION,
       pythonTag: PYTHON_STANDALONE_TAG,

@@ -546,4 +546,22 @@ describe('lean context contracts', () => {
     expect(stats.skills).toBe(estimateTextTokensConservatively(catalog));
     expect(stats.systemPrompt).toBeGreaterThan(5000);
   });
+
+  it('trims unused source, orchestration, config-table, and session-management manuals when capabilities are inactive', async () => {
+    const { estimateTextTokensConservatively } = await import('../../agent/backend/pi/context-budget.ts');
+    const full = getSystemPrompt('', undefined, '/evaluation/workspace', undefined, 'default', 'Selection Backend', false, undefined, false, false);
+    const lean = getSystemPrompt('', undefined, '/evaluation/workspace', undefined, 'default', 'Selection Backend', false, undefined, false, false, {
+      hasSources: false,
+      hasOrchestration: false,
+      hasActiveTaskRun: false,
+      hasConfigDocs: false,
+      hasSessionManagementGuide: false,
+    });
+    expect(lean).not.toContain('## External Sources');
+    expect(lean).not.toContain('## Configuration Documentation');
+    expect(lean).not.toContain('## Source Templates');
+    expect(lean).not.toContain('Importing and running board tasks');
+    expect(lean).toContain('load the built-in `office` skill from `<available_skills>`');
+    expect(estimateTextTokensConservatively(lean)).toBeLessThan(estimateTextTokensConservatively(full) * 0.65);
+  });
 });
