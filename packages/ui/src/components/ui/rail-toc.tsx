@@ -324,11 +324,17 @@ const RailToc = ({
       return
     }
     const current = travel.get()
-    if (current > length || current < 0) {
-      travel.jump(Math.min(length, Math.max(0, current)))
+    const clamped = Math.min(length, Math.max(0, current))
+    if (clamped !== current) {
+      travel.jump(clamped)
     }
     pose(distance.get())
-    target.set(next)
+    if (target.get() !== next) {
+      target.set(next)
+    } else if (clamped !== current && travel.get() !== next) {
+      // travel.jump stopped an in-flight spring while target stayed unchanged; resume toward next.
+      travel.set(next)
+    }
   }, [activeIndex, distance, geometry, heading, pose, reduceMotion, target, travel, turn])
 
   if (items.length === 0) return null

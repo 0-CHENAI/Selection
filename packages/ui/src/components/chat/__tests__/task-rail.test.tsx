@@ -835,4 +835,41 @@ describe('RailToc live arrow orientation regressions', () => {
     expect(frameZero.filled).toBeCloseTo(1, 3)
     assertPointingDownward(frameZero.rotate)
   })
+
+  test('resumes an in-flight return to an unchanged target when the rail shrinks mid-animation', () => {
+    const fiveDone: RailTocItem[] = [
+      { id: 'a', label: '步骤 1', depth: 0, status: 'completed' },
+      { id: 'b', label: '步骤 2', depth: 1, status: 'completed' },
+      { id: 'c', label: '步骤 3', depth: 2, status: 'completed' },
+      { id: 'd', label: '步骤 4', depth: 1, status: 'completed' },
+      { id: 'e', label: '步骤 5', depth: 0, status: 'completed' },
+    ]
+    const harness = mountHarness(fiveDone, [32, 32, 32, 32, 32])
+    expect(harness.getPlaneState().y).toBeCloseTo(144, 1)
+
+    // Interrupting sets target to 0 and starts the travel spring back toward the top.
+    harness.update([
+      { id: 'a', label: '步骤 1', depth: 0, status: 'completed' },
+      { id: 'b', label: '步骤 2', depth: 1, status: 'interrupted' },
+      { id: 'c', label: '步骤 3', depth: 2, status: 'pending' },
+      { id: 'd', label: '步骤 4', depth: 1, status: 'pending' },
+      { id: 'e', label: '步骤 5', depth: 0, status: 'pending' },
+    ], [32, 32, 32, 32, 32])
+    // Advance only a few frames so travel is still mid-flight above the upcoming 3-item length (~84px).
+    advanceMotionFrames(3, () => assertInDownwardHemisphere(harness.getPlaneState().rotate))
+    expect(harness.getPlaneState().y).toBeGreaterThan(95)
+
+    // Shrink the list while target remains 0: clamping travel must not strand the plane at the 3-item endpoint.
+    harness.update([
+      { id: 'a', label: '步骤 1', depth: 0, status: 'completed' },
+      { id: 'b', label: '步骤 2', depth: 1, status: 'interrupted' },
+      { id: 'c', label: '步骤 3', depth: 0, status: 'pending' },
+    ], [32, 32, 32])
+    advanceMotionFrames(140, () => assertInDownwardHemisphere(harness.getPlaneState().rotate))
+
+    const returned = harness.getPlaneState()
+    expect(returned.y).toBeCloseTo(0, 1)
+    expect(returned.filled).toBeCloseTo(0, 3)
+    assertPointingDownward(returned.rotate)
+  })
 })
