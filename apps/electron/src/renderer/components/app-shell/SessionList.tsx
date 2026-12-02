@@ -40,6 +40,9 @@ export interface SessionListRow {
 /** Grouping mode for chat list */
 export type ChatGroupingMode = 'date' | 'status' | 'unread' | 'project'
 
+/** Distinguishes keyboard arrow browsing from deliberate activation (click, Enter, Space). */
+export type SessionSelectionReason = 'navigate' | 'activate'
+
 interface SessionListProps {
   items: SessionMeta[]
   childrenByRoot?: Map<string, SessionMeta[]>
@@ -63,6 +66,8 @@ interface SessionListProps {
   sessionOptions?: Map<string, import('../../hooks/useSessionOptions').SessionOptions>
   /** Whether search mode is active */
   searchActive?: boolean
+  /** Incremented whenever search is explicitly opened/re-focused (e.g. Cmd/Ctrl+F) */
+  searchFocusRequest?: number
   /** Current search query */
   searchQuery?: string
   /** Called when search query changes */
@@ -94,7 +99,7 @@ interface SessionListProps {
   /** Override which session is highlighted (for multi-panel focused panel tracking) */
   focusedSessionId?: string | null
   /** Override navigation target (for multi-panel: focuses existing panel or navigates focused panel) */
-  onNavigateToSession?: (sessionId: string) => void
+  onNavigateToSession?: (sessionId: string, reason?: SessionSelectionReason) => void
   /** Session-level pending prompt marker (permission/admin approval) */
   hasPendingPrompt?: (sessionId: string) => boolean
   /** DOM-verified match info for the active session (from ChatDisplay) */
@@ -128,6 +133,7 @@ export function SessionList({
   onOpenInNewWindow,
   sessionOptions,
   searchActive,
+  searchFocusRequest,
   searchQuery = '',
   onSearchChange,
   onSearchClose,
@@ -161,7 +167,16 @@ export function SessionList({
   const selectionStore = useSessionSelectionStore()
 
   const { navigate, navigateToSession: navigateToSessionPrimary } = useNavigation()
-  const navigateToSession = onNavigateToSession ?? navigateToSessionPrimary
+  const navigateToSession = useCallback(
+    (sessionId: string, reason: SessionSelectionReason = 'activate') => {
+      if (onNavigateToSession) {
+        onNavigateToSession(sessionId, reason)
+      } else {
+        navigateToSessionPrimary(sessionId)
+      }
+    },
+    [onNavigateToSession, navigateToSessionPrimary],
+  )
   const navState = useNavigationState()
   const { showEscapeOverlay } = useEscapeInterrupt()
 
@@ -258,6 +273,7 @@ export function SessionList({
   } = useSessionSearch({
     items,
     searchActive: searchActive ?? false,
+    searchFocusRequest,
     searchQuery,
     workspaceId,
     currentFilter,
@@ -564,12 +580,12 @@ export function SessionList({
     getId: (row) => row.item.id,
     keyboard: {
       onNavigate: useCallback((row: SessionListRow) => {
-        navigateToSession(row.item.id)
+        navigateToSession(row.item.id, 'navigate')
       }, [navigateToSession]),
       onActivate: useCallback((row: SessionListRow) => {
         // Only navigate when not in multi-select (matches original behavior)
         if (!MultiSelect.isMultiSelectActive(selectionStore.state)) {
-          navigateToSession(row.item.id)
+          navigateToSession(row.item.id, 'activate')
         }
         onFocusChatInput?.(row.item.id)
       }, [selectionStore.state, navigateToSession, onFocusChatInput]),
@@ -608,7 +624,7 @@ export function SessionList({
   useAction('navigator.clearSelection', () => {
     const selectedId = selectionStore.state.selected
     interactions.selection.clear()
-    if (selectedId) navigateToSession(selectedId)
+    if (selectedId) navigateToSession(selectedId, 'navigate')
   }, {
     enabled: () => isMultiSelectActive && !showEscapeOverlay,
   }, [isMultiSelectActive, showEscapeOverlay, interactions.selection, selectionStore.state.selected, navigateToSession])
@@ -616,7 +632,7 @@ export function SessionList({
   // --- Click handlers ---
   const handleSelectSession = useCallback((row: SessionListRow, index: number) => {
     selectSession(row.item.id, index)
-    navigateToSession(row.item.id)
+    navigateToSession(row.item.id, 'activate')
   }, [selectSession, navigateToSession])
 
   const handleSelectSessionById = useCallback((sessionId: string) => {
@@ -626,7 +642,7 @@ export function SessionList({
     } else {
       selectSession(sessionId, 0)
     }
-    navigateToSession(sessionId)
+    navigateToSession(sessionId, 'activate')
   }, [rowIndexMap, selectSession, navigateToSession])
 
   const handleToggleSelect = useCallback((row: SessionListRow, index: number) => {
@@ -681,12 +697,16 @@ export function SessionList({
     }
     if (e.key === 'Enter') {
       e.preventDefault()
-      onFocusChatInput?.(selectionStore.state.selected ?? undefined)
+      const selectedId = selectionStore.state.selected ?? undefined
+      if (selectedId && !MultiSelect.isMultiSelectActive(selectionStore.state)) {
+        navigateToSession(selectedId, 'activate')
+      }
+      onFocusChatInput?.(selectedId)
       return
     }
     // Forward arrow keys via interactions
     interactions.searchInputProps.onKeyDown(e)
-  }, [searchInputRef, onFocusChatInput, interactions.searchInputProps, selectionStore.state.selected])
+  }, [searchInputRef, selectionStore.state, navigateToSession, onFocusChatInput, interactions.searchInputProps])
 
   // --- Context value (shared across all SessionItems) ---
   const handleFocusZone = useCallback(() => focusZone('navigator', { intent: 'click', moveFocus: false }), [focusZone])

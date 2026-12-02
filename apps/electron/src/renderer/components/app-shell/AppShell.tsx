@@ -84,6 +84,8 @@ import { useStatuses } from "@/hooks/useStatuses"
 import { useLabels } from "@/hooks/useLabels"
 import { useViews } from "@/hooks/useViews"
 import { useWorkspaceBreakpoints } from "./useWorkspaceBreakpoints"
+import { useColumnResize } from "./useColumnResize"
+import { useSplitNavigationController } from "./useSplitNavigationController"
 import { findLabelById, sortLabelsForDisplay } from "@craft-agent/shared/labels"
 import { resolveEntityColor } from "@craft-agent/shared/colors"
 import * as storage from "@/lib/local-storage"
@@ -285,16 +287,34 @@ function AppShellContent({
   )
   const effectiveSidebarAndNavigatorHidden = isSidebarAndNavigatorHidden || isAutoCompact || hideSplitNavigation
 
-  const [isResizing, setIsResizing] = React.useState<'sidebar' | 'session-list' | null>(null)
   const [sidebarHandleY, setSidebarHandleY] = React.useState<number | null>(null)
   const [sessionListHandleY, setSessionListHandleY] = React.useState<number | null>(null)
   const resizeHandleRef = React.useRef<HTMLDivElement>(null)
   const sessionListHandleRef = React.useRef<HTMLDivElement>(null)
+  const persistSidebarWidth = React.useCallback((width: number) => {
+    storage.set(storage.KEYS.sidebarWidth, width)
+  }, [])
+  const persistSessionListWidth = React.useCallback((width: number) => {
+    storage.set(storage.KEYS.sessionListWidth, width)
+  }, [])
+  const { isResizing, startResize } = useColumnResize({
+    sidebarWidth,
+    setSidebarWidth,
+    sessionListWidth,
+    setSessionListWidth,
+    onPersistSidebarWidth: persistSidebarWidth,
+    onPersistSessionListWidth: persistSessionListWidth,
+    resizeHandleRef,
+    sessionListHandleRef,
+    setSidebarHandleY,
+    setSessionListHandleY,
+  })
   const [session, setSession] = useSession()
   const selectedSessionRef = React.useRef(session.selected)
   selectedSessionRef.current = session.selected
   const { resolvedMode, isDark, setMode } = useTheme()
   const { canGoBack, canGoForward, goBack, goForward, navigateToSource, navigateToSession } = useNavigation()
+  const { focusZone, focusNextZone, focusPreviousZone } = useFocusContext()
 
   // Double-Esc interrupt feature: first Esc shows warning, second Esc interrupts
   const { handleEscapePress } = useEscapeInterrupt()
@@ -310,10 +330,6 @@ function AppShellContent({
     isMultiSelect: isMultiSelectActive,
   })
   const chromeHidden = effectiveSidebarAndNavigatorHidden || immersiveLayout
-  const [navigationOpen, setNavigationOpen] = useState(false)
-  useEffect(() => {
-    if (!hideSplitNavigation) setNavigationOpen(false)
-  }, [hideSplitNavigation])
   const collapsedWidths = immersiveDisplayWidths(
     {
       sidebar: isSidebarVisible ? sidebarWidth : 0,
@@ -353,8 +369,7 @@ function AppShellContent({
     navigateToSession(sessionId)
   }, [store, setFocusedPanel, navigateToSession])
 
-  const selectListedSession = useCallback((sessionId: string) => {
-    setNavigationOpen(false)
+  const navigateListedSession = useCallback((sessionId: string) => {
     if (panelCount > 1) navigateToSessionInPanel(sessionId)
     else navigateToSession(sessionId)
   }, [panelCount, navigateToSessionInPanel, navigateToSession])
@@ -519,9 +534,29 @@ function AppShellContent({
   const [searchActive, setSearchActive] = React.useState(false)
   const [searchQuery, setSearchQuery] = React.useState('')
 
-  const openSessionSearch = React.useCallback(() => {
-    setSearchActive(true)
-  }, [])
+  const restoreNavigatorZoneFocus = React.useCallback(() => {
+    focusZone('navigator', { intent: 'keyboard', moveFocus: false })
+  }, [focusZone])
+
+  const {
+    navigationOpen,
+    searchFocusRequest,
+    handleNavigationOpenChange,
+    dismissNavigation,
+    openSessionSearch,
+    selectListedSession,
+    handleDrawerOpenAutoFocus,
+    handleDrawerCloseAutoFocus,
+  } = useSplitNavigationController({
+    hideSplitNavigation,
+    isSessionsView: isSessionsNavigation(navState),
+    searchActive,
+    setSearchActive,
+    shellRef,
+    workspaceFrameRef,
+    onNavigateSession: navigateListedSession,
+    onRestoreListFocus: restoreNavigatorZoneFocus,
+  })
 
   // Ref for ChatDisplay navigation (exposed via forwardRef)
   const chatDisplayRef = React.useRef<ChatDisplayHandle>(null)
@@ -819,9 +854,6 @@ function AppShellContent({
     navigate(routes.view.automations({ automationId, type }))
   }, [navState, navigate])
 
-  // Focus zone management
-  const { focusZone, focusNextZone, focusPreviousZone } = useFocusContext()
-
   // Register focus zones
   const { zoneRef: sidebarRef, isFocused: sidebarFocused } = useFocusZone({ zoneId: 'sidebar' })
 
@@ -991,54 +1023,6 @@ function AppShellContent({
     document.addEventListener('paste', handleGlobalPaste)
     return () => document.removeEventListener('paste', handleGlobalPaste)
   }, [focusedSessionId, session.selected])
-
-  // Resize effect for sidebar, session list, browser host lane, and metadata right sidebar.
-  React.useEffect(() => {
-    if (!isResizing) return
-
-    const handleMouseMove = (e: MouseEvent) => {
-      if (isResizing === 'sidebar') {
-        const newWidth = Math.min(Math.max(e.clientX, 180), 320)
-        setSidebarWidth(newWidth)
-        if (resizeHandleRef.current) {
-          const rect = resizeHandleRef.current.getBoundingClientRect()
-          setSidebarHandleY(e.clientY - rect.top)
-        }
-      } else if (isResizing === 'session-list') {
-        const offset = displayedSidebarWidth
-        const newWidth = Math.min(Math.max(e.clientX - offset, 240), 480)
-        setSessionListWidth(newWidth)
-        if (sessionListHandleRef.current) {
-          const rect = sessionListHandleRef.current.getBoundingClientRect()
-          setSessionListHandleY(e.clientY - rect.top)
-        }
-      }
-    }
-
-    const handleMouseUp = () => {
-      if (isResizing === 'sidebar') {
-        storage.set(storage.KEYS.sidebarWidth, sidebarWidth)
-        setSidebarHandleY(null)
-      } else if (isResizing === 'session-list') {
-        storage.set(storage.KEYS.sessionListWidth, sessionListWidth)
-        setSessionListHandleY(null)
-      }
-      setIsResizing(null)
-    }
-
-    document.addEventListener('mousemove', handleMouseMove)
-    document.addEventListener('mouseup', handleMouseUp)
-
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove)
-      document.removeEventListener('mouseup', handleMouseUp)
-    }
-  }, [
-    isResizing,
-    sidebarWidth,
-    sessionListWidth,
-    displayedSidebarWidth,
-  ])
 
   // Spring transition config - shared between sidebar and header
   // Critical damping (no bounce): damping = 2 * sqrt(stiffness * mass)
@@ -1667,23 +1651,26 @@ function AppShellContent({
   // Optional sourceType param allows filter-aware context (from subcategory menus or filtered views)
   const openAddSource = useCallback((sourceType?: 'api' | 'mcp' | 'local') => {
     captureContextMenuPosition()
+    dismissNavigation()
     const key = sourceType ? `add-source-${sourceType}` as const : 'add-source' as const
     setTimeout(() => setEditPopoverOpen(key), 50)
-  }, [captureContextMenuPosition])
+  }, [captureContextMenuPosition, dismissNavigation])
 
   // Handler for "Add Skill" context menu action
   // Opens the EditPopover for adding a new skill
   const openAddSkill = useCallback(() => {
     captureContextMenuPosition()
+    dismissNavigation()
     setTimeout(() => setEditPopoverOpen('add-skill'), 50)
-  }, [captureContextMenuPosition])
+  }, [captureContextMenuPosition, dismissNavigation])
 
   // Handler for "Add Automation" context menu action
   // Opens the EditPopover for adding a new automation
   const openAddAutomation = useCallback((category?: AutomationCreationCategory) => {
     captureContextMenuPosition()
+    dismissNavigation()
     setTimeout(() => setEditPopoverOpen(automationCreationKey(category)), 50)
-  }, [captureContextMenuPosition])
+  }, [captureContextMenuPosition, dismissNavigation])
 
   const reopenCreationJob = useCallback((contextKey: string) => {
     const supportedKeys: ControlledEditPopoverKey[] = [
@@ -1718,8 +1705,9 @@ function AppShellContent({
   const [createProjectDialogOpen, setCreateProjectDialogOpen] = useState(false)
   const openAddProject = useCallback(() => {
     if (!activeWorkspace?.id) return
+    dismissNavigation()
     setCreateProjectDialogOpen(true)
-  }, [activeWorkspace?.id])
+  }, [activeWorkspace?.id, dismissNavigation])
   const handleCreateProjectSubmit = useCallback(async (input: { name: string; workingDirectory: string }) => {
     if (!activeWorkspace?.id) return
     setCreateProjectDialogOpen(false)
@@ -1982,7 +1970,7 @@ function AppShellContent({
 
   return (
     <AppShellProvider value={appShellContextValue}>
-      <Dialog modal={false} open={hideSplitNavigation && navigationOpen} onOpenChange={setNavigationOpen}>
+      <Dialog modal={false} open={hideSplitNavigation && navigationOpen} onOpenChange={handleNavigationOpenChange}>
         {/* === TOP BAR === */}
         <CreationJobsHost
           workspaceId={activeWorkspaceId}
@@ -2460,6 +2448,7 @@ function AppShellContent({
                   onSessionStatusChange={onSessionStatusChange}
                   onRename={onRenameSession}
                   onFocusChatInput={(targetSessionId) => {
+                    dismissNavigation()
                     focusChatInputForSession(targetSessionId ?? focusedSessionId ?? session.selected)
                   }}
                   onSessionSelect={(selectedMeta) => {
@@ -2475,6 +2464,7 @@ function AppShellContent({
                   }}
                   sessionOptions={sessionOptions}
                   searchActive={searchActive}
+                  searchFocusRequest={searchFocusRequest}
                   searchQuery={searchQuery}
                   onSearchChange={setSearchQuery}
                   onSearchClose={() => {
@@ -2511,6 +2501,8 @@ function AppShellContent({
             frame: workspaceFrameRef.current,
             sidebarWidth,
             navigatorWidth: sessionListWidth,
+            onOpenAutoFocus: handleDrawerOpenAutoFocus,
+            onCloseAutoFocus: handleDrawerCloseAutoFocus,
           } : undefined}
           navigatorWidth={displayedNavigatorWidth}
           isSidebarAndNavigatorHidden={effectiveSidebarAndNavigatorHidden}
@@ -2524,7 +2516,11 @@ function AppShellContent({
         {!chromeHidden && displayedSidebarWidth > 0 && (
         <div
           ref={resizeHandleRef}
-          onMouseDown={(e) => { e.preventDefault(); setIsResizing('sidebar') }}
+          onMouseDown={(e) => {
+            if (e.button !== 0) return
+            e.preventDefault()
+            startResize('sidebar', e.clientX)
+          }}
           onMouseMove={(e) => {
             if (resizeHandleRef.current) {
               const rect = resizeHandleRef.current.getBoundingClientRect()
@@ -2555,7 +2551,11 @@ function AppShellContent({
         {!chromeHidden && displayedNavigatorWidth > 0 && (
         <div
           ref={sessionListHandleRef}
-          onMouseDown={(e) => { e.preventDefault(); setIsResizing('session-list') }}
+          onMouseDown={(e) => {
+            if (e.button !== 0) return
+            e.preventDefault()
+            startResize('session-list', e.clientX)
+          }}
           onMouseMove={(e) => {
             if (sessionListHandleRef.current) {
               const rect = sessionListHandleRef.current.getBoundingClientRect()

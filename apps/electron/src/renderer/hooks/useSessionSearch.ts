@@ -47,6 +47,8 @@ export interface CollapsedGroupMeta {
 export interface UseSessionSearchOptions {
   items: SessionMeta[]
   searchActive: boolean
+  /** Incremented whenever search is explicitly requested (e.g. Cmd/Ctrl+F) to re-focus the input */
+  searchFocusRequest?: number
   searchQuery: string
   workspaceId?: string
   currentFilter?: SessionFilter
@@ -290,6 +292,7 @@ export function sessionMatchesCurrentFilter(
 export function useSessionSearch({
   items,
   searchActive,
+  searchFocusRequest,
   searchQuery,
   workspaceId,
   currentFilter,
@@ -387,7 +390,7 @@ export function useSessionSearch({
     if (searchActive) {
       searchInputRef.current?.focus()
     }
-  }, [searchActive])
+  }, [searchActive, searchFocusRequest])
 
   // --- Data pipeline ---
 
