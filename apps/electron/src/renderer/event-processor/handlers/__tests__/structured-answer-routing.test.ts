@@ -93,3 +93,67 @@ test('refresh identifies a new user turn after history and ignores old completio
   const stale = send(base, { type: 'complete', sessionId: 's', answerRunId: 'old-run', answerRoutingVersion: 1 }).session
   expect(missingCommittedAnswerRun(stale)).toBeUndefined()
 })
+
+test('regenerating on a streaming connection after a rolled-back explicit-v1 retry displays the final body (261130-bright-bobcat)', () => {
+  const userMsg = { id: 'u-target', role: 'user' as const, content: 'orca的star数似乎比herdr高很多', timestamp: 100 }
+  const errMsg = { id: 'err-prev', role: 'error' as const, content: 'Connection error.', timestamp: 101 }
+  let state: SessionState = {
+    session: {
+      id: 's', workspaceId: 'w', workspaceName: 'Test', lastMessageAt: 101, isProcessing: false,
+      messages: [userMsg, errMsg],
+    },
+    streaming: null,
+  }
+
+  // Simulate a failed explicit-v1 retry that rolled back and even emitted a stale complete with answerRunId/answerRoutingVersion
+  state = send(state, { type: 'regenerate_started', sessionId: 's', runId: 'regen-1' })
+  state = send(state, { type: 'messages_truncated', sessionId: 's', keepThroughMessageId: userMsg.id, runId: 'regen-1' })
+  state = send(state, { type: 'error', sessionId: 's', error: '550 status code', timestamp: 102 })
+  state = send(state, { type: 'messages_restored', sessionId: 's', messages: [userMsg, errMsg], runId: 'regen-1' })
+  state = send(state, { type: 'complete', sessionId: 's', answerRunId: 'stale-explicit-run', answerRoutingVersion: 1 })
+
+  // Switch to streaming connection (legacy protocol, no answerRunId) and regenerate
+  state = send(state, { type: 'regenerate_started', sessionId: 's', runId: 'regen-2' })
+  state = send(state, { type: 'messages_truncated', sessionId: 's', keepThroughMessageId: userMsg.id, runId: 'regen-2' })
+  expect(state.session.messages[0]).not.toHaveProperty('answerRunId')
+  expect(state.session.messages[0]).not.toHaveProperty('answerProtocol')
+  expect(state.session.messages[0]).not.toHaveProperty('answerRoutingVersion')
+
+  state = send(state, { type: 'text_delta', sessionId: 's', delta: 'Let me check GitHub.', phase: 'intermediate', streamKind: 'thinking', presentationProtocol: 'legacy', turnId: 'pi-turn-1__think0' })
+  state = send(state, { type: 'text_complete', sessionId: 's', text: 'Let me check GitHub.', isIntermediate: true, phase: 'intermediate', streamKind: 'thinking', presentationProtocol: 'legacy', turnId: 'pi-turn-1__think0', messageId: 'think-0', timestamp: 200 })
+  state = send(state, { type: 'tool_start', sessionId: 's', toolName: 'Bash', toolUseId: 'call-1', toolInput: { command: 'curl ...' }, turnId: 'pi-turn-1', timestamp: 201 })
+  state = send(state, { type: 'tool_result', sessionId: 's', toolUseId: 'call-1', toolName: 'Bash', result: '147459', isError: false, turnId: 'pi-turn-1', timestamp: 202 })
+
+  const finalBody = '你说得对，我查了实时数据确认了这一点 —— **Orca 的 star 数差不多是 Herdr 的 2.7 倍**。'
+  state = send(state, { type: 'text_delta', sessionId: 's', delta: finalBody, phase: 'unclassified', presentationProtocol: 'legacy', turnId: 'pi-turn-1__m4' })
+  const liveTurn = groupMessagesByTurn(state.session.messages, { isSessionProcessing: true }).find(t => t.type === 'assistant')!
+  expect(liveTurn.response?.text).toBe(finalBody)
+
+  state = send(state, { type: 'text_complete', sessionId: 's', text: finalBody, isIntermediate: false, phase: 'unclassified', presentationProtocol: 'legacy', turnId: 'pi-turn-1__m4', messageId: 'final-msg', timestamp: 210 })
+  state = send(state, { type: 'complete', sessionId: 's' })
+
+  const finalTurn = groupMessagesByTurn(state.session.messages, { isSessionProcessing: false }).find(t => t.type === 'assistant')!
+  expect(finalTurn.response).toMatchObject({ text: finalBody, messageId: 'final-msg', isStreaming: false })
+  expect(finalTurn.isComplete).toBe(true)
+  expect(finalTurn.activities.some(a => a.content === finalBody)).toBe(false)
+  expect(missingCommittedAnswerRun(state.session)).toBeUndefined()
+})
+
+test('stale explicit-v1 complete metadata does not poison a turn that already has a completed streaming final', () => {
+  const base: SessionState = {
+    session: {
+      id: 's', workspaceId: 'w', workspaceName: 'Test', lastMessageAt: 2, isProcessing: false,
+      messages: [
+        { id: 'u', role: 'user', content: '问题', timestamp: 1 },
+        { id: 'a', role: 'assistant', content: '已完成正文', timestamp: 2, isIntermediate: false, phase: 'unclassified', presentationProtocol: 'legacy' },
+      ],
+    },
+    streaming: null,
+  }
+  const next = send(base, { type: 'complete', sessionId: 's', answerRunId: 'stale-run', answerRoutingVersion: 1 }).session
+  expect(next.messages[0]?.answerRunId).toBeUndefined()
+  expect(next.messages[0]?.answerRoutingVersion).toBeUndefined()
+  const turn = groupMessagesByTurn(next.messages, { isSessionProcessing: false }).find(t => t.type === 'assistant')!
+  expect(turn.response?.text).toBe('已完成正文')
+  expect(missingCommittedAnswerRun(next)).toBeUndefined()
+})

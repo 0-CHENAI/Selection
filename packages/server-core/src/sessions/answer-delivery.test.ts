@@ -1130,4 +1130,180 @@ describe('explicit answer delivery lifecycle (#330)', () => {
     expect(events.some(e => e.type === 'messages_restored')).toBe(false)
   })
 
+  it('clears answerDelivery on regenerate rollback and clears stale explicit-v1 metadata when regenerating on streaming (261130-bright-bobcat)', async () => {
+    let activeConnection: config.LlmConnection = {
+      slug: 'deepseek-explicit',
+      name: 'DeepSeek',
+      providerType: 'pi',
+      authType: 'api_key',
+      createdAt: 1,
+    } as config.LlmConnection
+    const getConn = spyOn(config, 'getLlmConnection').mockImplementation(() => activeConnection)
+    try {
+      managed.llmConnection = 'deepseek-explicit'
+      managed.messages = [
+        { id: 'u-prev', role: 'user', content: '你知道herdr和Orca么？', timestamp: 1 },
+        { id: 'a-prev', role: 'assistant', content: '知道，两者定位不同。', timestamp: 2, isIntermediate: false, phase: 'unclassified', presentationProtocol: 'legacy', turnId: 'pi-turn-1__m5' },
+        { id: 'u-target', role: 'user', content: 'orca的star数似乎比herdr高很多', timestamp: 3 },
+        { id: 'err-prev', role: 'error', content: 'Connection error.', timestamp: 4 },
+      ]
+
+      // 1) Retry on explicit-v1 connection fails and rolls back
+      install(async function* () {
+        yield { type: 'error', message: '550 status code (no body)' }
+        yield { type: 'complete' }
+      })
+      await manager.regenerateLastResponse(managed.id)
+      for (let i = 0; i < 200 && managed.isProcessing; i++) await new Promise(resolve => setTimeout(resolve, 5))
+      expect(managed.isProcessing).toBe(false)
+      expect(managed.answerDelivery).toBeUndefined()
+
+      const restoredIdx = events.findIndex(e => e.type === 'messages_restored')
+      expect(restoredIdx).toBeGreaterThan(-1)
+      const rollbackComplete = events.slice(restoredIdx + 1).find(e => e.type === 'complete')
+      expect(rollbackComplete).toBeDefined()
+      expect(rollbackComplete.answerRunId).toBeUndefined()
+      expect(rollbackComplete.answerRoutingVersion).toBeUndefined()
+
+      // 2) Switch to streaming connection (e.g., ORDER / Opus) and retry
+      activeConnection = {
+        slug: 'order-streaming',
+        name: 'ORDER',
+        providerType: 'pi_compat',
+        authType: 'api_key_with_endpoint',
+        answerDelivery: 'streaming',
+        createdAt: 1,
+      } as config.LlmConnection
+      managed.llmConnection = 'order-streaming'
+      events.length = 0
+
+      const finalBody = '你说得对，我查了实时数据确认了这一点 —— **Orca 的 star 数差不多是 Herdr 的 2.7 倍**。'
+      install(async function* () {
+        yield { type: 'text_delta', text: 'Let me check GitHub.', phase: 'intermediate', streamKind: 'thinking', presentationProtocol: 'legacy', turnId: 'pi-turn-1__think0' }
+        yield { type: 'text_complete', text: 'Let me check GitHub.', isIntermediate: true, phase: 'intermediate', streamKind: 'thinking', presentationProtocol: 'legacy', turnId: 'pi-turn-1__think0' }
+        yield { type: 'tool_start', toolName: 'Bash', toolUseId: 'call_00_orca', input: { command: 'curl https://api.github.com/repos/stablyai/orca' }, turnId: 'pi-turn-1' }
+        yield { type: 'tool_result', toolUseId: 'call_00_orca', toolName: 'Bash', result: '{"stargazers_count":147459}', isError: false, turnId: 'pi-turn-1' }
+        yield { type: 'text_delta', text: finalBody, phase: 'unclassified', presentationProtocol: 'legacy', turnId: 'pi-turn-1__m4' }
+        yield { type: 'text_complete', text: finalBody, isIntermediate: false, phase: 'unclassified', presentationProtocol: 'legacy', turnId: 'pi-turn-1__m4' }
+        yield { type: 'complete' }
+      })
+
+      await manager.regenerateLastResponse(managed.id)
+      for (let i = 0; i < 200 && managed.isProcessing; i++) await new Promise(resolve => setTimeout(resolve, 5))
+      expect(managed.isProcessing).toBe(false)
+      await manager.flushSession(managed.id)
+
+      const stored = loadStoredSession(root, managed.id)!
+      const storedUser = stored.messages.find(m => m.id === 'u-target')
+      expect(storedUser?.answerProtocol).toBeUndefined()
+      expect(storedUser?.answerRunId).toBeUndefined()
+      expect(storedUser?.answerRoutingVersion).toBeUndefined()
+      const storedFinal = stored.messages.at(-1)
+      expect(storedFinal).toMatchObject({ type: 'assistant', content: finalBody, isIntermediate: false })
+      expect(events.find(e => e.type === 'complete')?.answerRunId).toBeUndefined()
+    } finally {
+      getConn.mockRestore()
+    }
+  })
+
+  it('strips persisted explicit-v1 routing fields from a user message when regenerated on a streaming connection', async () => {
+    let activeConnection: config.LlmConnection = {
+      slug: 'deepseek-explicit',
+      name: 'DeepSeek',
+      providerType: 'pi',
+      authType: 'api_key',
+      createdAt: 1,
+    } as config.LlmConnection
+    const getConn = spyOn(config, 'getLlmConnection').mockImplementation(() => activeConnection)
+    try {
+      managed.llmConnection = 'deepseek-explicit'
+      // Initial turn on explicit-v1 stamps answerProtocol / answerRunId / answerRoutingVersion onto user message
+      install(async function* () {
+        yield { type: 'error', message: '550 status code (no body)' }
+        yield { type: 'complete' }
+      })
+      await manager.sendMessage(managed.id, 'orca的star数似乎比herdr高很多')
+      await manager.flushSession(managed.id)
+      expect(managed.answerDelivery).toBeUndefined()
+      const initialUser = loadStoredSession(root, managed.id)?.messages.find(m => m.type === 'user')
+      expect(initialUser?.answerProtocol).toBe('explicit-v1')
+      expect(initialUser?.answerRunId).toBeTruthy()
+      expect(initialUser?.answerRoutingVersion).toBe(1)
+
+      // Switch to streaming connection and regenerate the same user message
+      activeConnection = {
+        slug: 'order-streaming',
+        name: 'ORDER',
+        providerType: 'pi_compat',
+        authType: 'api_key_with_endpoint',
+        answerDelivery: 'streaming',
+        createdAt: 1,
+      } as config.LlmConnection
+      managed.llmConnection = 'order-streaming'
+      events.length = 0
+
+      const streamingReply = 'Orca 的 star 数差不多是 Herdr 的 2.7 倍。'
+      install(async function* () {
+        yield { type: 'text_delta', text: streamingReply, phase: 'unclassified', presentationProtocol: 'legacy', turnId: 'pi-turn-1__m0' }
+        yield { type: 'text_complete', text: streamingReply, isIntermediate: false, phase: 'unclassified', presentationProtocol: 'legacy', turnId: 'pi-turn-1__m0' }
+        yield { type: 'complete' }
+      })
+      await manager.regenerateLastResponse(managed.id)
+      for (let i = 0; i < 200 && !events.some(e => e.type === 'complete'); i++) await new Promise(resolve => setTimeout(resolve, 5))
+      expect(managed.isProcessing).toBe(false)
+      await manager.flushSession(managed.id)
+
+      const stored = loadStoredSession(root, managed.id)!
+      const storedUser = stored.messages.find(m => m.type === 'user')
+      expect(storedUser?.answerProtocol).toBeUndefined()
+      expect(storedUser?.answerRunId).toBeUndefined()
+      expect(storedUser?.answerRoutingVersion).toBeUndefined()
+      expect(storedUser?.answerRecoveryAttempted).toBeUndefined()
+      expect(stored.messages.at(-1)).toMatchObject({ type: 'assistant', content: streamingReply, isIntermediate: false })
+    } finally {
+      getConn.mockRestore()
+    }
+  })
+
+  it('does not leak prior explicit-v1 answerDelivery onto complete when a subsequent streaming turn fails early', async () => {
+    let activeConnection: config.LlmConnection = {
+      slug: 'deepseek-explicit',
+      name: 'DeepSeek',
+      providerType: 'pi',
+      authType: 'api_key',
+      createdAt: 1,
+    } as config.LlmConnection
+    const getConn = spyOn(config, 'getLlmConnection').mockImplementation(() => activeConnection)
+    try {
+      managed.llmConnection = 'deepseek-explicit'
+      install(async function* () {
+        await control!.submit(submission)
+        yield { type: 'complete' }
+      })
+      await manager.sendMessage(managed.id, '第一轮')
+      expect(managed.answerDelivery).toBeUndefined()
+
+      // Switch to streaming and fail inside getOrCreateAgent before answerDelivery setup
+      activeConnection = {
+        slug: 'order-streaming',
+        name: 'ORDER',
+        providerType: 'pi_compat',
+        authType: 'api_key_with_endpoint',
+        answerDelivery: 'streaming',
+        createdAt: 1,
+      } as config.LlmConnection
+      managed.llmConnection = 'order-streaming'
+      events.length = 0
+      ;(manager as any).getOrCreateAgent = async () => { throw new Error('agent bootstrap failed') }
+
+      await manager.sendMessage(managed.id, '第二轮')
+      const completeEvent = events.find(e => e.type === 'complete')
+      expect(completeEvent).toBeDefined()
+      expect(completeEvent.answerRunId).toBeUndefined()
+      expect(completeEvent.answerRoutingVersion).toBeUndefined()
+    } finally {
+      getConn.mockRestore()
+    }
+  })
+
 })
