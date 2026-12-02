@@ -9,6 +9,7 @@ export function ConfirmationHost() {
   const { t } = useTranslation()
   const request = useSyncExternalStore(confirmationController.subscribe, confirmationController.getSnapshot)
   const cancelRef = useRef<HTMLButtonElement>(null)
+  const confirmRef = useRef<HTMLButtonElement>(null)
   const returnFocus = useRef<HTMLElement | null>(null)
   const lastRequest = useRef(request)
   if (request) lastRequest.current = request
@@ -33,7 +34,11 @@ export function ConfirmationHost() {
       onOpenAutoFocus={event => {
         event.preventDefault()
         returnFocus.current = request?.returnFocus ?? null
-        cancelRef.current?.focus()
+        if (request?.hideCancel) {
+          confirmRef.current?.focus()
+        } else {
+          cancelRef.current?.focus()
+        }
       }}
       onCloseAutoFocus={event => { event.preventDefault(); if (returnFocus.current?.isConnected) returnFocus.current.focus() }}
     >
@@ -72,8 +77,11 @@ export function ConfirmationHost() {
         </label>
       )}
       <AlertDialogFooter className="shrink-0 flex-row flex-wrap justify-end border-t border-border pt-4">
-        <Button ref={cancelRef} variant="outline" onClick={() => confirmationController.settle(false)}>{displayed?.cancelLabel}</Button>
+        {!displayed?.hideCancel && (
+          <Button ref={cancelRef} variant="outline" onClick={() => confirmationController.settle(false)}>{displayed?.cancelLabel}</Button>
+        )}
         <Button
+          ref={confirmRef}
           variant={displayed?.destructive ? 'destructive' : 'default'}
           disabled={!canConfirm}
           onClick={() => { if (canConfirm) confirmationController.settle(true) }}

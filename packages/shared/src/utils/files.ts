@@ -139,7 +139,7 @@ const AUDIO_EXTENSIONS: Record<string, string> = {
   '.webm': 'audio/webm',
 };
 
-const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20MB limit
+const MAX_FILE_SIZE = 200 * 1024 * 1024; // 200MB limit
 const MAX_TEXT_SIZE = 100 * 1024; // 100KB for text files
 
 // Claude API image limits - images exceeding these will fail silently
@@ -534,7 +534,19 @@ export function imageAttachmentsMissingBytes(
   )
 }
 
-export function readFileAttachment(filePath: string): FileAttachment | null {
+export interface ReadFileAttachmentOptions {
+  /**
+   * Whether to populate `base64` for binary non-image files (`pdf`, `office`, `audio`).
+   * Defaults to `true` for backwards compatibility; desktop draft hydration sets `false`
+   * so large path-backed attachments (up to 200MB) stay lightweight until stored.
+   */
+  includeBinaryBase64?: boolean;
+}
+
+export function readFileAttachment(
+  filePath: string,
+  options?: ReadFileAttachmentOptions,
+): FileAttachment | null {
   try {
     const resolved = resolvePath(filePath);
 
@@ -549,9 +561,10 @@ export function readFileAttachment(filePath: string): FileAttachment | null {
     }
 
     if (stats.size > MAX_FILE_SIZE) {
-      throw new Error(`File too large: ${basename(resolved)} (${Math.round(stats.size / 1024 / 1024)}MB > 20MB limit)`);
+      throw new Error(`File too large: ${basename(resolved)} (${Math.round(stats.size / 1024 / 1024)}MB > 200MB limit)`);
     }
 
+    const includeBinaryBase64 = options?.includeBinaryBase64 !== false;
     const type = getFileType(resolved);
     const mimeType = getMimeType(resolved);
     const name = basename(resolved);
@@ -579,20 +592,26 @@ export function readFileAttachment(filePath: string): FileAttachment | null {
         attachment.text = readFileSync(resolved, 'utf-8');
       }
     } else if (type === 'pdf') {
-      // Read PDF as base64
-      const buffer = readFileSync(resolved);
-      attachment.base64 = buffer.toString('base64');
+      if (includeBinaryBase64) {
+        // Read PDF as base64
+        const buffer = readFileSync(resolved);
+        attachment.base64 = buffer.toString('base64');
+      }
     } else if (type === 'office') {
-      // Read Office files as base64 (will be converted to markdown later)
-      const buffer = readFileSync(resolved);
-      attachment.base64 = buffer.toString('base64');
+      if (includeBinaryBase64) {
+        // Read Office files as base64
+        const buffer = readFileSync(resolved);
+        attachment.base64 = buffer.toString('base64');
+      }
     } else if (type === 'audio') {
-      // Read audio as base64 — backends that recognize 'audio' decide how to
-      // forward it (transcription, native audio input, etc). Backends that
-      // don't recognize 'audio' fall through to their existing 'unknown'
-      // branches so the attachment is at least visible.
-      const buffer = readFileSync(resolved);
-      attachment.base64 = buffer.toString('base64');
+      if (includeBinaryBase64) {
+        // Read audio as base64 — backends that recognize 'audio' decide how to
+        // forward it (transcription, native audio input, etc). Backends that
+        // don't recognize 'audio' fall through to their existing 'unknown'
+        // branches so the attachment is at least visible.
+        const buffer = readFileSync(resolved);
+        attachment.base64 = buffer.toString('base64');
+      }
     }
 
     return attachment;

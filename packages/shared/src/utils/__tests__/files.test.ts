@@ -1,5 +1,5 @@
 import { describe, test, expect, afterEach } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Buffer } from 'node:buffer'
@@ -95,6 +95,20 @@ describe('readFileAttachment — audio fixture', () => {
     expect(att).not.toBeNull()
     expect(att?.type).toBe('text')
     expect(att?.text).toBe('hello world')
+    expect(att?.base64).toBeUndefined()
+  })
+
+  test('can omit base64 for binary Office documents when includeBinaryBase64 is false', () => {
+    const dir = makeTmp()
+    const path = join(dir, 'large-deck.pptx')
+    const bytes = Buffer.from('PK\x03\x04fake-pptx-bytes')
+    writeFileSync(path, bytes)
+
+    const att = readFileAttachment(path, { includeBinaryBase64: false })
+    expect(att).not.toBeNull()
+    expect(att?.type).toBe('office')
+    expect(att?.path).toBe(path)
+    expect(att?.size).toBe(bytes.byteLength)
     expect(att?.base64).toBeUndefined()
   })
 })
@@ -325,14 +339,15 @@ describe('hydrateAttachmentBytes', () => {
   test('keeps a path-only image when the file is over the size limit', () => {
     const dir = makeTmp()
     const path = join(dir, 'huge.png')
-    writeFileSync(path, Buffer.alloc(21 * 1024 * 1024))
+    writeFileSync(path, '')
+    truncateSync(path, 200 * 1024 * 1024 + 1)
     const attachment = {
       type: 'image' as const,
       path,
       storedPath: path,
       name: 'huge.png',
       mimeType: 'image/png',
-      size: 21 * 1024 * 1024,
+      size: 200 * 1024 * 1024 + 1,
     }
     expect(hydrateAttachmentBytes([attachment])).toEqual([attachment])
   })

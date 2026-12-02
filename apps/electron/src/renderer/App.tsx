@@ -100,7 +100,7 @@ import { windowsCaptionInsetStyle } from '@/lib/windows-caption-inset'
 import { rendererLog } from '@/lib/logger'
 import { ActionRegistryProvider } from '@/actions'
 import { toast } from 'sonner'
-import { findAttachmentSizeProblem, formatAttachmentSizeProblem } from '@/lib/attachment-size'
+import { findAttachmentSizeProblem, showAttachmentSizeAlert } from '@/lib/attachment-size'
 import { assessDelegateCommandSubmission } from '@/components/app-shell/input/delegate-command'
 import { useAdvancedSettings } from '@/hooks/useAdvancedSettings'
 
@@ -1387,7 +1387,7 @@ export default function App() {
       if (attachments?.length) {
         const tooLarge = findAttachmentSizeProblem(attachments)
         if (tooLarge) {
-          toast.warning(formatAttachmentSizeProblem(tooLarge, t))
+          showAttachmentSizeAlert(tooLarge, t)
           return false
         }
         // Store each attachment to disk and generate image thumbnails.
@@ -1447,12 +1447,15 @@ export default function App() {
           // Never forward a Markdown sidecar for Office documents. This also
           // protects mixed-version development sessions where an older main
           // process may still return the legacy markdownPath field.
-          // If image was resized, use the resized base64 for the model API.
+          // Images keep resizedBase64 for the model API; non-image files already
+          // live on disk at stored.storedPath so we drop redundant base64 before sendMessage.
+          const isImage = (stored.type || att.type) === 'image'
+            || (stored.mimeType || att.mimeType)?.startsWith('image/') === true
           return {
             ...att,
             storedPath: stored.storedPath,
             markdownPath: stored.type === 'office' ? undefined : stored.markdownPath,
-            base64: stored.resizedBase64 ?? att.base64,
+            base64: isImage ? (stored.resizedBase64 ?? att.base64) : undefined,
             mimeType: stored.mimeType || att.mimeType,
             ...(stored.originalPath ? {
               originalPath: stored.originalPath,

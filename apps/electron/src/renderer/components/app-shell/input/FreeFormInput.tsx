@@ -7,7 +7,7 @@ import * as React from 'react'
 import { useTranslation } from "react-i18next"
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
 import { toast } from 'sonner'
-import { findAttachmentSizeProblem, formatAttachmentSizeProblem } from '@/lib/attachment-size'
+import { findAttachmentSizeProblem, showAttachmentSizeAlert } from '@/lib/attachment-size'
 import { clipboardFiles } from '@/lib/clipboard-files'
 import { droppedFilesFromDataTransfer, hasFileDragType } from '@/lib/external-file-drag'
 import { useComposerFileDropSink } from '@/components/app-shell/ChatPaneFileDrop'
@@ -1428,17 +1428,43 @@ export function FreeFormInput({
     e.stopPropagation()
   }
 
-  // Helper to read a File using FileReader API
+  // Helper to read a File as an attachment (fast path-backed for large local non-image/non-text files)
   const readFileAsAttachment = async (file: File, overrideName?: string): Promise<FileAttachment | null> => {
-    const tooLarge = findAttachmentSizeProblem([{ name: overrideName || file.name, size: file.size, type: file.type }])
+    const fileName = overrideName || file.name
+    const candidate = { name: fileName, size: file.size, type: file.type }
+    const tooLarge = findAttachmentSizeProblem([candidate])
+      ?? findAttachmentSizeProblem([...attachmentsRef.current, candidate])
     if (tooLarge) {
-      toast.warning(formatAttachmentSizeProblem(tooLarge, t))
+      showAttachmentSizeAlert(tooLarge, t)
       return null
     }
+
+    let type: FileAttachment['type'] = 'unknown'
+    if (file.type.startsWith('image/')) type = 'image'
+    else if (file.type === 'application/pdf' || /\.pdf$/i.test(fileName)) type = 'pdf'
+    else if (file.type.includes('text') || fileName.match(/\.(txt|md|json|js|ts|tsx|py|css|html)$/i)) type = 'text'
+    else if (file.type.includes('officedocument') || fileName.match(/\.(docx?|xlsx?|pptx?)$/i)) type = 'office'
+    else if (file.type.startsWith('audio/') || fileName.match(/\.(mp3|m4a|ogg|oga|opus|aac|wav|flac|weba|webm)$/i)) type = 'audio'
+
+    const mimeType = file.type || 'application/octet-stream'
+
     // Capture the absolute OS path at attach time. Works for <input type="file"> and
     // OS drag-drop; returns null for clipboard paste and web-drag (no disk origin).
     // When null, the draft layer falls back to persisting content inline (Track C).
     const realPath = hasElectronAPI ? window.electronAPI.getFilePath?.(file) ?? null : null
+
+    // For path-backed local desktop binary files (Office, PDF, audio, etc.), skip
+    // reading up to 200MB into renderer RAM / base64 — STORE_ATTACHMENT copies
+    // directly from disk when sending.
+    if (realPath && type !== 'image' && type !== 'text') {
+      return {
+        type,
+        path: realPath,
+        name: fileName,
+        mimeType,
+        size: file.size,
+      }
+    }
 
     return new Promise((resolve) => {
       const reader = new FileReader()
@@ -1454,15 +1480,6 @@ export function FreeFormInput({
         }
         const base64 = btoa(binary)
 
-        let type: FileAttachment['type'] = 'unknown'
-        const fileName = overrideName || file.name
-        if (file.type.startsWith('image/')) type = 'image'
-        else if (file.type === 'application/pdf') type = 'pdf'
-        else if (file.type.includes('text') || fileName.match(/\.(txt|md|json|js|ts|tsx|py|css|html)$/i)) type = 'text'
-        else if (file.type.includes('officedocument') || fileName.match(/\.(docx?|xlsx?|pptx?)$/i)) type = 'office'
-
-        const mimeType = file.type || 'application/octet-stream'
-
         // For text files, decode the ArrayBuffer as UTF-8 text
         let text: string | undefined
         if (type === 'text') {
@@ -1470,7 +1487,7 @@ export function FreeFormInput({
         }
 
         let thumbnailBase64: string | undefined
-        if (hasElectronAPI) {
+        if (hasElectronAPI && type === 'image') {
           try {
             const thumb = await window.electronAPI.generateThumbnail(base64, mimeType)
             if (thumb) thumbnailBase64 = thumb
@@ -1539,7 +1556,7 @@ export function FreeFormInput({
   }, []) // No deps needed - uses ref
 
   const ingestDroppedFiles = async (files: File[]) => {
-    setLoadingCount(files.length)
+    setLoadingCount(prev => prev + files.length)
     for (const file of files) {
       await processFileAttachment(file)
     }
@@ -1578,7 +1595,7 @@ export function FreeFormInput({
     if (attachments.length > 0) {
       const tooLarge = findAttachmentSizeProblem(attachments)
       if (tooLarge) {
-        toast.warning(formatAttachmentSizeProblem(tooLarge, t))
+        showAttachmentSizeAlert(tooLarge, t)
         return false
       }
     }

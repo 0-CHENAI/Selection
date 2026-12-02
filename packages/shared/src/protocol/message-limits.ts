@@ -12,7 +12,10 @@
  * Browser-safe: no Node imports.
  */
 
-export const NODE_WS_MAX_MESSAGE_BYTES = 100 * 1024 * 1024
+/** Desktop attachment size cap: 200 MiB (matches binary MB reported by Windows/OS file managers). */
+export const MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024
+/** Sized to carry a base64-encoded 200 MiB attachment (~267 MiB) plus metadata overhead. */
+export const NODE_WS_MAX_MESSAGE_BYTES = 300 * 1024 * 1024
 export const BUN_WS_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 /** Assumed for a server that does not advertise its limit (older versions): the smaller one. */
 export const DEFAULT_MAX_MESSAGE_BYTES = BUN_WS_MAX_MESSAGE_BYTES
@@ -32,13 +35,12 @@ export function runtimeMaxMessageBytes(): number {
 export const MAX_SENT_IMAGE_BYTES = 5 * 1024 * 1024
 
 /**
- * Raw attachment bytes one message can carry. Sending uploads each file
- * (`storeAttachment`), then sends all of them again as base64 (4/3 of the raw
- * size) in one `sendMessage` call, which also carries thumbnails, text and
- * metadata: 70% of the message limit keeps that call under it.
+ * Raw attachment bytes one message can carry. Capped at MAX_ATTACHMENT_BYTES
+ * (200 MB) on desktop, and 70% of the WebSocket message limit on smaller
+ * runtimes (e.g. Bun's 16 MiB frame cap) to leave room for base64 + metadata.
  */
 export function maxAttachmentBytes(maxMessageBytes: number): number {
-  return Math.floor(maxMessageBytes * 0.7)
+  return Math.min(MAX_ATTACHMENT_BYTES, Math.floor(maxMessageBytes * 0.7))
 }
 
 export interface AttachmentSizeInput {
@@ -91,4 +93,10 @@ export function formatAttachmentBytes(bytes: number): string {
   if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`
   if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`
   return `${bytes} B`
+}
+
+/** Human-readable cap label: renders the 200 MiB desktop cap cleanly as "200MB". */
+export function formatAttachmentLimit(limitBytes: number): string {
+  if (limitBytes === MAX_ATTACHMENT_BYTES) return '200MB'
+  return formatAttachmentBytes(limitBytes)
 }
