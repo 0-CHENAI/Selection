@@ -4,7 +4,7 @@
  * Uses our DeepSeek Harness-aligned `PdfDocumentViewer` (offline worker + local CMaps /
  * standard fonts / WASM, double-buffered offscreen canvas, serialized render queue,
  * IntersectionObserver lazy rendering, Fit-to-Width + 50%–300% zoom, selectable text layer)
- * paired with a compact, single-row, zero-overlap toolbar header (`DocumentPreviewHeader`).
+ * paired with a responsive document toolbar (`DocumentPreviewHeader`).
  */
 
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
@@ -12,8 +12,9 @@ import { useTranslation } from 'react-i18next'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
   AlertTriangle,
+  Check,
+  Ellipsis,
   ExternalLink,
-  FileText,
   Maximize2,
   Minimize2,
   Minus,
@@ -21,6 +22,14 @@ import {
   RotateCw,
   X,
 } from 'lucide-react'
+import './DocumentPreviewHeader.css'
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  StyledDropdownMenuContent,
+  StyledDropdownMenuItem,
+  StyledDropdownMenuSeparator,
+} from '../ui/StyledDropdown'
 import { ItemNavigator } from './ItemNavigator'
 import { usePlatform } from '../../context/PlatformContext'
 import { cn } from '../../lib/utils'
@@ -36,12 +45,16 @@ interface PreviewItem {
   label?: string
 }
 
-/** Extract just the filename from POSIX or Windows paths. */
+/** Display name for a local file, including session attachments saved as UUID_name. */
 export function extractPreviewFileName(filePath: string): string {
   const trimmed = filePath.trim()
   if (!trimmed) return ''
   const parts = trimmed.split(/[/\\]+/).filter(Boolean)
-  return parts[parts.length - 1] ?? trimmed
+  const name = parts[parts.length - 1] ?? trimmed
+  if (parts.at(-2) === 'attachments' && parts.at(-4) === 'sessions') {
+    return name.replace(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}_(?=.)/i, '')
+  }
+  return name
 }
 
 export interface FontNoticeProps {
@@ -244,13 +257,6 @@ export interface DocumentPreviewHeaderProps {
   className?: string
 }
 
-/**
- * Single-row 40px compact document preview toolbar modeled after DeepSeek Harness `PreviewFrame`.
- *
- * Layout guarantees zero overlap and zero vertical text wrapping at any width >= 320px:
- * - Left (`flex-1 min-w-0 overflow-hidden`): short format pill + truncated filename (tooltip = full path)
- * - Right (`shrink-0 flex items-center gap-1 whitespace-nowrap`): compact zoom + FontNotice + icon actions
- */
 export function DocumentPreviewHeader({
   filePath,
   formatLabel,
@@ -295,154 +301,181 @@ export function DocumentPreviewHeader({
   const closeLabel = t('common.closeEsc', { defaultValue: isZh ? '关闭 (Esc)' : 'Close (Esc)' })
   const pageCountLabel = numPages > 0 ? (isZh ? `${numPages} 页` : `${numPages}p`) : null
 
+  // Keep the final word or extension visible while the start ellipsizes to fit the panel.
+  const suffix = fileName.match(/(?: [^ .]{1,12})?\.[^ .]{1,8}$/u)?.[0] ?? ''
+  const fileActions = [
+    { id: 'pdf-reload-button', label: reloadLabel, run: onReload, icon: RotateCw, busy: isBusy },
+    { id: 'pdf-open-external-button', label: openExternalLabel, run: onOpenExternal, icon: ExternalLink },
+  ].filter(action => action.run)
+  const hasNavigator = items && items.length > 1 && onSelectItem
+  const moreLabel = t('common.more', { defaultValue: isZh ? '更多操作' : 'More actions' })
+
   return (
     <header
       data-testid="document-preview-header"
       className={cn(
-        'h-10 shrink-0 flex items-center justify-between gap-2 px-3 border-b border-foreground/10 bg-background select-none',
+        'document-preview-header relative z-10 shrink-0 border-b border-foreground/10 bg-background select-none',
         className,
       )}
       style={style}
     >
-      {/* Left: format pill + filename ONLY (never full Windows path!) */}
-      <div className="flex flex-1 min-w-0 items-center gap-2 overflow-hidden">
-        <span
-          data-testid="document-preview-format-badge"
-          className={cn(
-            'inline-flex h-5 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] font-semibold tracking-wide border whitespace-nowrap',
-            formatBadgeColorClass(badgeText),
-          )}
-        >
-          <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
-          {badgeText}
-        </span>
-
-        <span
-          data-testid="document-preview-filename"
-          title={filePath}
-          className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground"
-        >
-          {fileName}
-        </span>
-
-        {pageCountLabel && (
+      <div className="document-preview-header-layout">
+        <div className="document-preview-title flex min-w-0 items-center gap-2.5">
           <span
-            data-testid="document-preview-page-count"
-            className="hidden sm:inline shrink-0 whitespace-nowrap text-[11px] tabular-nums text-muted-foreground"
+            data-testid="document-preview-format-badge"
+            className={cn(
+              'inline-flex h-5 shrink-0 items-center rounded px-1.5 text-[10px] font-semibold tracking-wide border whitespace-nowrap',
+              formatBadgeColorClass(badgeText),
+            )}
           >
-            {pageCountLabel}
+            {badgeText}
           </span>
-        )}
-      </div>
 
-      {/* Right: compact non-wrapping controls */}
-      <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
-        {items && items.length > 1 && onSelectItem && (
-          <ItemNavigator items={items} activeIndex={activeIndex} onSelect={onSelectItem} size="sm" />
-        )}
-
-        {/* Compact Zoom Controls */}
-        <div
-          className="inline-flex shrink-0 items-center rounded-[6px] border border-foreground/10 bg-background"
-          role="group"
-          aria-label={isZh ? '缩放控制' : 'Zoom controls'}
-        >
-          <button
-            type="button"
-            data-testid="pdf-zoom-out"
-            onClick={onZoomOut}
-            disabled={!canZoom || zoomScale <= PDF_MIN_ZOOM}
-            title={zoomOutLabel}
-            aria-label={zoomOutLabel}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-l-[5px] text-foreground/75 hover:bg-foreground/[0.06] disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          <span
+            data-testid="document-preview-filename"
+            title={filePath}
+            className="document-preview-filename flex w-full min-w-0 max-w-[30ch] text-[13px] font-medium text-foreground"
           >
-            <Minus className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            data-testid="pdf-zoom-reset"
-            onClick={onZoomReset}
-            disabled={!canZoom}
-            title={zoomResetTitle}
-            aria-label={zoomResetTitle}
-            className="inline-flex h-7 shrink-0 items-center justify-center px-1.5 text-[11px] font-medium tabular-nums whitespace-nowrap text-foreground/80 hover:bg-foreground/[0.06] disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            {isFitWidth ? (isZh ? '适应' : 'Fit') : `${Math.round(zoomScale * 100)}%`}
-          </button>
-          <button
-            type="button"
-            data-testid="pdf-zoom-in"
-            onClick={onZoomIn}
-            disabled={!canZoom || zoomScale >= PDF_MAX_ZOOM}
-            title={zoomInLabel}
-            aria-label={zoomInLabel}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-r-[5px] text-foreground/75 hover:bg-foreground/[0.06] disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
+            <span className="truncate">{fileName.slice(0, fileName.length - suffix.length)}</span>
+            {suffix && <span className="max-w-[55%] shrink-0 truncate whitespace-pre">{suffix}</span>}
+          </span>
         </div>
 
-        {/* Compact missing-fonts warning icon button right before Reload */}
-        <FontNotice missingFonts={missingFonts} />
+        <div className="document-preview-reading flex items-center gap-2">
+          {pageCountLabel && (
+            <span
+              data-testid="document-preview-page-count"
+              className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-muted-foreground"
+            >
+              {pageCountLabel}
+            </span>
+          )}
 
-        {/* Reload icon button */}
-        {onReload && (
-          <button
-            type="button"
-            data-testid="pdf-reload-button"
-            onClick={onReload}
-            disabled={isBusy}
-            title={reloadLabel}
-            aria-label={reloadLabel}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-foreground/75 hover:bg-foreground/[0.06] hover:text-foreground disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          {hasNavigator && (
+            <div className="document-preview-inline-action">
+              <ItemNavigator items={items} activeIndex={activeIndex} onSelect={onSelectItem} size="sm" />
+            </div>
+          )}
+
+          {/* Compact Zoom Controls */}
+          <div
+            className="inline-flex shrink-0 items-center rounded-[6px] bg-foreground/[0.04]"
+            role="group"
+            aria-label={isZh ? '缩放控制' : 'Zoom controls'}
           >
-            <RotateCw className={cn('h-3.5 w-3.5', isBusy && 'animate-spin')} aria-hidden="true" />
-          </button>
-        )}
+            <button
+              type="button"
+              data-testid="pdf-zoom-out"
+              onClick={onZoomOut}
+              disabled={!canZoom || zoomScale <= PDF_MIN_ZOOM}
+              title={zoomOutLabel}
+              aria-label={zoomOutLabel}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-l-[5px] text-foreground/75 hover:bg-foreground/[0.06] disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-testid="pdf-zoom-reset"
+              onClick={onZoomReset}
+              disabled={!canZoom}
+              title={zoomResetTitle}
+              aria-label={zoomResetTitle}
+              className="inline-flex h-7 shrink-0 items-center justify-center px-1.5 text-[11px] font-medium tabular-nums whitespace-nowrap text-foreground/80 hover:bg-foreground/[0.06] disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              {isFitWidth ? (isZh ? '适应' : 'Fit') : `${Math.round(zoomScale * 100)}%`}
+            </button>
+            <button
+              type="button"
+              data-testid="pdf-zoom-in"
+              onClick={onZoomIn}
+              disabled={!canZoom || zoomScale >= PDF_MAX_ZOOM}
+              title={zoomInLabel}
+              aria-label={zoomInLabel}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-r-[5px] text-foreground/75 hover:bg-foreground/[0.06] disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
 
-        {/* Open in native default app — pure icon + tooltip (never vertical wrapped text!) */}
-        {onOpenExternal && (
+        <div className="document-preview-file-actions flex items-center justify-end gap-1">
+          <FontNotice className="document-preview-font-notice" missingFonts={missingFonts} />
+
+          {fileActions.map(({ id, label, run, icon: Icon, busy }) => (
+            <button
+              key={id}
+              type="button"
+              data-testid={id}
+              onClick={run}
+              disabled={busy}
+              title={label}
+              aria-label={label}
+              className="document-preview-inline-action inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-foreground/75 hover:bg-foreground/[0.06] hover:text-foreground disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <Icon className={cn('h-3.5 w-3.5', busy && 'animate-spin')} aria-hidden="true" />
+            </button>
+          ))}
+          {(fileActions.length > 0 || hasNavigator) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  title={moreLabel}
+                  aria-label={moreLabel}
+                  className="document-preview-more h-7 w-7 items-center justify-center rounded-[6px] text-foreground/75 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <Ellipsis className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </DropdownMenuTrigger>
+              <StyledDropdownMenuContent align="end" style={{ zIndex: 'var(--z-floating-menu, 400)' }}>
+                {fileActions.map(({ id, label, run, icon: Icon, busy }) => (
+                  <StyledDropdownMenuItem key={id} onSelect={run} disabled={busy}>
+                    <Icon aria-hidden="true" />{label}
+                  </StyledDropdownMenuItem>
+                ))}
+                {hasNavigator && fileActions.length > 0 && <StyledDropdownMenuSeparator />}
+                {hasNavigator && items.map((item, index) => (
+                  <StyledDropdownMenuItem key={index} onSelect={() => onSelectItem(index)}>
+                    <span className="max-w-56 flex-1 truncate">{item.label || extractPreviewFileName(item.src)}</span>
+                    {index === activeIndex && <Check aria-hidden="true" />}
+                  </StyledDropdownMenuItem>
+                ))}
+              </StyledDropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </div>
+
+        <div className="document-preview-window-actions flex items-center justify-end gap-1">
+          {onToggleMaximize && (
+            <button
+              type="button"
+              data-testid="pdf-maximize-button"
+              onClick={onToggleMaximize}
+              title={maximizeLabel}
+              aria-label={maximizeLabel}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-foreground/75 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              {isMaximized ? (
+                <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          )}
+
+          {/* Close button */}
           <button
             type="button"
-            data-testid="pdf-open-external-button"
-            onClick={onOpenExternal}
-            title={openExternalLabel}
-            aria-label={openExternalLabel}
+            data-testid="pdf-close-button"
+            onClick={onClose}
+            title={closeLabel}
+            aria-label={closeLabel}
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-foreground/75 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
-            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
-        )}
-
-        {/* Expand / restore toggle (right-side drawer) */}
-        {onToggleMaximize && (
-          <button
-            type="button"
-            data-testid="pdf-maximize-button"
-            onClick={onToggleMaximize}
-            title={maximizeLabel}
-            aria-label={maximizeLabel}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-foreground/75 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            {isMaximized ? (
-              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-          </button>
-        )}
-
-        {/* Close button */}
-        <button
-          type="button"
-          data-testid="pdf-close-button"
-          onClick={onClose}
-          title={closeLabel}
-          aria-label={closeLabel}
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-foreground/75 hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <X className="h-4 w-4" aria-hidden="true" />
-        </button>
+        </div>
       </div>
     </header>
   )

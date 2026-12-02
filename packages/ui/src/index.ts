@@ -189,6 +189,9 @@ export {
   OverlayLayerProvider,
   useOverlayLayer,
   tooltipZIndexClass,
+  menuZIndexClass,
+  DEFAULT_MENU_Z_CLASS,
+  NESTED_MENU_Z_CLASS,
   ERROR_TOOLTIP_CONTENT_CLASS,
 } from './components/overlay-layer'
 

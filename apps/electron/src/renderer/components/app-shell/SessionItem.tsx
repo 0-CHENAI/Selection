@@ -12,7 +12,6 @@ import { EntityListBadge } from "@/components/ui/entity-list-badge"
 import { SessionMenu } from "./SessionMenu"
 import { BatchSessionMenu } from "./BatchSessionMenu"
 import { CompactSessionMenu } from "./CompactSessionMenu"
-import { SessionProjectColorWrapper } from "./SessionProjectColorWrapper"
 import { hasTransferTargets } from "./transfer-targets"
 import { DEFAULT_PROJECT_COLOR_TREATMENT } from "@/utils/project-colors"
 import { getSessionTitle, getSessionPreviewText, highlightMatch, hasUnreadMeta, shortTimeLocale } from "@/utils/session"
@@ -100,7 +99,6 @@ export function SessionItem({
   }
 
   return (
-    <SessionProjectColorWrapper color={projectColor} treatment={DEFAULT_PROJECT_COLOR_TREATMENT}>
     <EntityRow
       className="session-item"
       dataAttributes={{ 'data-session-id': item.id }}
@@ -108,10 +106,8 @@ export function SessionItem({
       separatorClassName="pl-[38px] pr-4"
       isSelected={isSelected}
       isInMultiSelect={isInMultiSelect}
-      // When a project stripe is drawn at the leading edge, suppress EntityRow's
-      // own blue selection bar so they don't stack. The row's background tint
-      // continues to convey "selected".
-      suppressSelectionBar={!!projectColor}
+      indicatorColor={projectColor}
+      tintIndicatorBackground={DEFAULT_PROJECT_COLOR_TREATMENT === 'stripe-tint'}
       onMouseDown={handleClick}
       buttonProps={{
         ...itemProps,
@@ -209,6 +205,5 @@ export function SessionItem({
         </span>
       ) : undefined}
     />
-    </SessionProjectColorWrapper>
   )
 }

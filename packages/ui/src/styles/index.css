@@ -272,10 +272,12 @@ html[data-font="inter"] {
   --font-mono: var(--font-mono);
   --font-serif: var(--font-serif);
 
+  --z-index-dropdown: var(--z-dropdown);
   --z-index-tooltip: var(--z-tooltip);
   --z-index-modal: var(--z-modal);
   --z-index-nested-tooltip: var(--z-nested-tooltip);
   --z-index-overlay: var(--z-overlay);
+  --z-index-floating-menu: var(--z-floating-menu);
 
   --shadow-2xs: var(--shadow-2xs);
   --shadow-xs: var(--shadow-xs);

@@ -7,13 +7,14 @@
  *   Windows min/max/close caption controls or macOS traffic lights
  * - Left-edge drag resize sash with comfortable defaults (48% viewport, 440–680px)
  *   and automatic narrow-window overlay fallback (< 900px)
- * - Header Maximize/Restore toggle (`⤢`/`⤡`), Esc to dismiss, compact single-row toolbar
+ * - Header Maximize/Restore toggle (`⤢`/`⤡`), Esc to dismiss, responsive toolbar
  * - Pure read-only: no editing, no selection capsule, no conflict guard, no templates
  */
 
 import * as React from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { motion, useIsPresent, useReducedMotion } from 'motion/react'
 import {
   DocumentPreviewHeader,
   PdfDocumentViewer,
@@ -21,9 +22,12 @@ import {
   PDF_MAX_ZOOM,
   PDF_ZOOM_STEP,
   getOfficeFormatLabel,
+  panelPushTransition,
 } from '@craft-agent/ui'
 import { fetchOfficePdfPreview, type OfficePdfPreviewPayload } from '@/lib/office-pdf-preview'
 import { cn } from '@/lib/utils'
+import { PanelResizeHandle } from './PanelResizeHandle'
+import { PANEL_EDGE_INSET, RADIUS_EDGE, RADIUS_INNER } from './panel-constants'
 import {
   computeDocumentDrawerLayout,
   DRAWER_MIN_WIDTH,
@@ -57,6 +61,8 @@ export interface DocumentPreviewDrawerProps {
   loadPdfData: (path: string) => Promise<Uint8Array>
   /** Open the original file in the system default application */
   onOpenExternal?: (path: string) => Promise<void | boolean> | void
+  /** Keep the split layout active until the exit animation finishes. */
+  onMountedChange: (mounted: boolean) => void
   /** Close the drawer */
   onClose: () => void
   theme: 'light' | 'dark'
@@ -69,8 +75,19 @@ export function DocumentPreviewDrawer({
   loadPdfData,
   onOpenExternal,
   onClose,
+  onMountedChange,
   theme,
 }: DocumentPreviewDrawerProps) {
+  const isPresent = useIsPresent()
+  const reduceMotion = useReducedMotion()
+  const drawerRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (drawerRef.current) drawerRef.current.inert = !isPresent
+  }, [isPresent])
+  useLayoutEffect(() => {
+    onMountedChange(true)
+    return () => onMountedChange(false)
+  }, [onMountedChange])
   const { t, i18n } = useTranslation()
   const isZh = (i18n.language || '').toLowerCase().startsWith('zh')
 
@@ -80,7 +97,7 @@ export function DocumentPreviewDrawer({
   )
   const [preferredWidth, setPreferredWidth] = useState<number | null>(null)
   const [isMaximized, setIsMaximized] = useState(false)
-  const [isResizing, setIsResizing] = useState(false)
+  const [drag, setDrag] = useState<{ startX: number; startWidth: number } | null>(null)
 
   // Document & viewer state
   const [officePayload, setOfficePayload] = useState<OfficePdfPreviewPayload | null>(null)
@@ -163,6 +180,7 @@ export function DocumentPreviewDrawer({
 
   // Escape closes the drawer (bubble phase so FontNotice's capture-phase Escape runs first)
   useEffect(() => {
+    if (!isPresent) return
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
       event.preventDefault()
@@ -171,46 +189,37 @@ export function DocumentPreviewDrawer({
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onClose])
+  }, [isPresent, onClose])
 
   const layout = computeDocumentDrawerLayout(viewportWidth, preferredWidth, isMaximized)
 
-  // Left-edge drag resize handler
-  const handleResizePointerDown = useCallback(
-    (event: React.MouseEvent<HTMLDivElement>) => {
-      if (layout.mode !== 'docked') return
-      event.preventDefault()
-      const startX = event.clientX
-      const startWidth = layout.width
-      setIsResizing(true)
+  // Release the global drag state even if the window loses focus or navigation unmounts the drawer.
+  useLayoutEffect(() => {
+    if (!drag) return
+    if (!isPresent || layout.mode !== 'docked') {
+      setDrag(null)
+      return
+    }
+    const { cursor, userSelect } = document.body.style
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
 
-      const prevCursor = document.body.style.cursor
-      const prevUserSelect = document.body.style.userSelect
-      document.body.style.cursor = 'col-resize'
-      document.body.style.userSelect = 'none'
-
-      const handleMouseMove = (moveEvent: MouseEvent) => {
-        const delta = startX - moveEvent.clientX
-        const nextWidth = Math.max(
-          layout.minWidth,
-          Math.min(layout.maxWidth, startWidth + delta),
-        )
-        setPreferredWidth(nextWidth)
-      }
-
-      const handleMouseUp = () => {
-        setIsResizing(false)
-        document.body.style.cursor = prevCursor
-        document.body.style.userSelect = prevUserSelect
-        window.removeEventListener('mousemove', handleMouseMove)
-        window.removeEventListener('mouseup', handleMouseUp)
-      }
-
-      window.addEventListener('mousemove', handleMouseMove)
-      window.addEventListener('mouseup', handleMouseUp)
-    },
-    [layout.mode, layout.width, layout.minWidth, layout.maxWidth],
-  )
+    const move = (event: MouseEvent) => {
+      const width = drag.startWidth + drag.startX - event.clientX
+      setPreferredWidth(Math.max(layout.minWidth, Math.min(layout.maxWidth, width)))
+    }
+    const stop = () => setDrag(null)
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', stop)
+    window.addEventListener('blur', stop)
+    return () => {
+      document.body.style.cursor = cursor
+      document.body.style.userSelect = userSelect
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', stop)
+      window.removeEventListener('blur', stop)
+    }
+  }, [drag, isPresent, layout.mode, layout.minWidth, layout.maxWidth])
 
   const handleResizeDoubleClick = useCallback(() => {
     setPreferredWidth(null)
@@ -249,75 +258,88 @@ export function DocumentPreviewDrawer({
   })
 
   const isOverlay = layout.mode === 'overlay'
+  // A negative trailing margin releases chat space while the document keeps its render width.
+  const hidden = { marginRight: isOverlay ? 0 : -layout.width, x: isOverlay ? layout.width : 0, opacity: 0 }
 
   return (
-    <aside
-      data-testid="document-preview-drawer"
-      data-preview-mode={layout.mode}
-      aria-label={isZh ? '文档预览' : 'Document preview'}
+    <motion.div
+      initial={hidden}
+      animate={{ marginRight: 0, x: 0, opacity: 1 }}
+      exit={hidden}
+      transition={panelPushTransition(reduceMotion)}
+      ref={drawerRef}
       className={cn(
-        'flex flex-col min-w-0 min-h-0 bg-background overflow-hidden',
-        isOverlay
-          ? 'absolute inset-0 z-modal border-t border-foreground/10 shadow-strong'
-          : 'relative shrink-0 h-full border-l border-foreground/10 shadow-middle',
-        !isResizing && !isOverlay && 'transition-[width] duration-150 ease-out',
+        'flex min-w-0 min-h-0',
+        isOverlay ? 'absolute inset-0 z-modal' : 'relative shrink-0',
+        !drag && !isOverlay && 'transition-[width] duration-150 ease-out',
       )}
-      style={isOverlay ? undefined : { width: layout.width }}
+      style={isOverlay ? undefined : {
+        width: layout.width,
+        paddingRight: PANEL_EDGE_INSET,
+        paddingBottom: PANEL_EDGE_INSET,
+      }}
     >
-      {/* Left-edge drag resize handle (docked side-by-side mode only) */}
       {!isOverlay && (
-        <div
+        <PanelResizeHandle
+          standalone
+          className="z-panel"
           role="separator"
           aria-orientation="vertical"
           aria-label={isZh ? '调整预览栏宽度' : 'Resize preview panel'}
           data-testid="document-preview-resize-handle"
-          onMouseDown={handleResizePointerDown}
+          onMouseDown={event => {
+            if (event.button !== 0) return
+            event.preventDefault()
+            setDrag({ startX: event.clientX, startWidth: layout.width })
+          }}
           onDoubleClick={handleResizeDoubleClick}
-          className="group absolute inset-y-0 left-0 z-20 w-2 -translate-x-1/2 cursor-col-resize flex items-center justify-center"
-        >
-          <div
-            className={cn(
-              'h-full w-[2px] transition-colors',
-              isResizing
-                ? 'bg-accent/70'
-                : 'bg-transparent group-hover:bg-foreground/20',
-            )}
-          />
-        </div>
+        />
       )}
+      <aside
+        data-testid="document-preview-drawer"
+        data-preview-mode={layout.mode}
+        aria-label={isZh ? '文档预览' : 'Document preview'}
+        className={cn(
+          'flex flex-1 flex-col min-w-0 min-h-0 bg-background overflow-hidden',
+          isOverlay ? 'border-t border-foreground/10 shadow-strong' : 'shadow-middle',
+        )}
+        style={isOverlay ? undefined : {
+          borderRadius: RADIUS_INNER,
+          borderBottomRightRadius: RADIUS_EDGE,
+        }}
+      >
+        <DocumentPreviewHeader
+          filePath={filePath}
+          formatLabel={formatLabel}
+          numPages={numPages}
+          zoomScale={zoomScale}
+          canZoom={Boolean(activePdfData && activePdfData.byteLength > 0 && !loadError)}
+          onZoomOut={handleZoomOut}
+          onZoomReset={handleZoomReset}
+          onZoomIn={handleZoomIn}
+          missingFonts={missingFonts}
+          isBusy={isBusy}
+          onReload={handleReload}
+          onOpenExternal={handleOpenExternal}
+          isMaximized={isMaximized}
+          onToggleMaximize={handleToggleMaximize}
+          onClose={onClose}
+        />
 
-      {/* Single-row compact header (40px, zero overlap, filename only) */}
-      <DocumentPreviewHeader
-        filePath={filePath}
-        formatLabel={formatLabel}
-        numPages={numPages}
-        zoomScale={zoomScale}
-        canZoom={Boolean(activePdfData && activePdfData.byteLength > 0 && !loadError)}
-        onZoomOut={handleZoomOut}
-        onZoomReset={handleZoomReset}
-        onZoomIn={handleZoomIn}
-        missingFonts={missingFonts}
-        isBusy={isBusy}
-        onReload={handleReload}
-        onOpenExternal={handleOpenExternal}
-        isMaximized={isMaximized}
-        onToggleMaximize={handleToggleMaximize}
-        onClose={onClose}
-      />
-
-      {/* Offline double-buffered PDF renderer */}
-      <PdfDocumentViewer
-        pdfData={activePdfData}
-        zoomScale={zoomScale}
-        onZoomChange={setZoomScale}
-        onPageCountChange={setNumPages}
-        isLoading={isBusy}
-        loadingLabel={previewType === 'office' ? convertingLabel : undefined}
-        error={loadError}
-        onRetry={handleReload}
-        onOpenExternal={handleOpenExternal}
-        theme={theme}
-      />
-    </aside>
+        {/* Offline double-buffered PDF renderer */}
+        <PdfDocumentViewer
+          pdfData={activePdfData}
+          zoomScale={zoomScale}
+          onZoomChange={setZoomScale}
+          onPageCountChange={setNumPages}
+          isLoading={isBusy}
+          loadingLabel={previewType === 'office' ? convertingLabel : undefined}
+          error={loadError}
+          onRetry={handleReload}
+          onOpenExternal={handleOpenExternal}
+          theme={theme}
+        />
+      </aside>
+    </motion.div>
   )
 }

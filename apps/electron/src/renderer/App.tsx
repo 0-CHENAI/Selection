@@ -4,6 +4,7 @@ import { missingCommittedAnswerRun, recoverCommittedAnswer } from './event-proce
 import { refreshSessionSnapshot, type SessionRefreshResult } from './lib/session-refresh'
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { AnimatePresence } from 'motion/react'
 import { useTheme } from '@/hooks/useTheme'
 import type { ThemeOverrides } from '@config/theme'
 import { useSetAtom, useStore, useAtomValue, useAtom } from 'jotai'
@@ -72,7 +73,7 @@ import {
   showBackgroundFinishedChipAtom,
   pushBackgroundFinishedAtom,
 } from '@/atoms/background-finished'
-import { visibleSessionIdsAtom } from '@/atoms/panel-stack'
+import { focusedPanelRouteAtom, visibleSessionIdsAtom } from '@/atoms/panel-stack'
 import { getSessionTitle } from '@/utils/session'
 import { extractBadges } from '@/lib/mentions'
 import { getDefaultStore } from 'jotai'
@@ -84,7 +85,7 @@ import {
   DocumentFormattedMarkdownOverlay,
   JSONPreviewOverlay,
 } from '@craft-agent/ui'
-import { useLinkInterceptor, type FilePreviewState } from '@/hooks/useLinkInterceptor'
+import { getDocumentPreviewOwner, useLinkInterceptor, type FilePreviewState } from '@/hooks/useLinkInterceptor'
 import { openHtmlFileWithFallback } from '@/lib/open-html-file'
 import { useTransportConnectionState } from '@/hooks/useTransportConnectionState'
 import { useStaleSessionRecovery } from '@/hooks/useStaleSessionRecovery'
@@ -328,6 +329,8 @@ export default function App() {
   }, [])
 
   // App state: loading -> check auth -> onboarding or ready
+  const workspaceFrameRef = useRef<HTMLDivElement>(null)
+  const [documentDrawerMounted, setDocumentDrawerMounted] = useState(false)
   const [appState, setAppState] = useState<AppState>('loading')
   const [setupNeeds, setSetupNeeds] = useState<SetupNeeds | null>(null)
 
@@ -1808,7 +1811,10 @@ export default function App() {
   // Centralized link interceptor: classifies file types and decides whether to
   // show an in-app preview overlay or open externally. Replaces the old
   // handleOpenFile/handleOpenUrl that always opened in external apps.
+  const focusedRoute = useAtomValue(focusedPanelRouteAtom)
+  const previewOwner = useMemo(() => getDocumentPreviewOwner(windowWorkspaceId, focusedRoute), [windowWorkspaceId, focusedRoute])
   const linkInterceptor = useLinkInterceptor({
+    previewScope: previewOwner?.scope ?? null,
     openHtmlFile: async (path) => {
       try {
         const destination = await openHtmlFileWithFallback(path, window.electronAPI)
@@ -2233,6 +2239,8 @@ export default function App() {
 
   // Show splash until exit animation completes
   const showSplash = !splashHidden
+  const preview = linkInterceptor.previewState
+  const documentPreview = preview?.type === 'office' || preview?.type === 'pdf' ? preview : null
 
   // Ready state - main app with splash overlay during data loading
     return (
@@ -2277,7 +2285,7 @@ export default function App() {
                 onRetry={handleReconnectTransport}
               />
             )}
-            <div className="relative min-w-0 flex-1 min-h-0 flex">
+            <div ref={workspaceFrameRef} className="relative min-w-0 flex-1 min-h-0 flex overflow-x-clip">
               <div className="min-w-0 flex-1">
               {sessionLoadError ? (
                 <SessionLoadErrorScreen
@@ -2287,6 +2295,8 @@ export default function App() {
               ) : (
                 <AppShell
                   contextValue={appShellContextValue}
+                  workspaceFrameRef={workspaceFrameRef}
+                  hasTrailingPanel={Boolean(documentPreview) || documentDrawerMounted}
                   defaultLayout={[20, 32, 48]}
                   menuNewChatTrigger={menuNewChatTrigger}
                   isFocusedMode={isFocusedMode}
@@ -2294,18 +2304,21 @@ export default function App() {
               )}
               </div>
               {/* Right-side expandable document preview drawer for Office & PDF files (DeepSeek Harness pattern) */}
-              {linkInterceptor.previewState &&
-                (linkInterceptor.previewState.type === 'office' || linkInterceptor.previewState.type === 'pdf') && (
+              <AnimatePresence key={previewOwner?.scope}>
+                {documentPreview && (
                   <DocumentPreviewDrawer
-                    previewType={linkInterceptor.previewState.type}
-                    filePath={linkInterceptor.previewState.filePath}
-                    sessionId={sessionSelection.selected ?? undefined}
+                    key="document-preview"
+                    onMountedChange={setDocumentDrawerMounted}
+                    previewType={documentPreview.type}
+                    filePath={documentPreview.filePath}
+                    sessionId={previewOwner?.sessionId}
                     loadPdfData={linkInterceptor.readFileBinary}
                     onOpenExternal={linkInterceptor.openFileExternal}
                     onClose={linkInterceptor.closePreview}
                     theme={isDark ? 'dark' : 'light'}
                   />
                 )}
+              </AnimatePresence>
             </div>
             <ResetConfirmationDialog
               open={showResetDialog}

@@ -41,6 +41,14 @@ describe('extractPreviewFileName', () => {
     expect(extractPreviewFileName('/Users/dev/docs/report.pdf')).toBe('report.pdf')
     expect(extractPreviewFileName('deck.pptx')).toBe('deck.pptx')
   })
+
+  it('hides the storage prefix only for files in session attachments', () => {
+    const stored = '4177f9e4-c6bc-440e-a435-9f125cbee758_NLP Pipeline.docx'
+    expect(extractPreviewFileName(`/workspaces/demo/sessions/s1/attachments/${stored}`)).toBe('NLP Pipeline.docx')
+    expect(extractPreviewFileName(`C:\\ws\\sessions\\s1\\attachments\\${stored}`)).toBe('NLP Pipeline.docx')
+    expect(extractPreviewFileName(`/docs/${stored}`)).toBe(stored)
+    expect(extractPreviewFileName('/sessions/s1/attachments/2026_report.pdf')).toBe('2026_report.pdf')
+  })
 })
 
 describe('normalizeMissingFonts', () => {
@@ -95,11 +103,12 @@ describe('DocumentPreviewHeader', () => {
     )
 
     // Filename displayed without full Windows directory prefix inside text node
-    expect(html).toContain('>青年科技论坛-变电AI识图建模系统-项目竞赛.pptx<')
+    expect(html).toContain('>青年科技论坛-变电AI识图建模系统-项目竞赛<')
+    expect(html).toContain('>.pptx<')
     expect(html).not.toContain('>C:\\Users\\CHENAI0')
     // Full path preserved in hover tooltip
     expect(html).toContain(`title="${winPath}"`)
-    // Compact single-row flex controls order: FontNotice -> Reload -> OpenExternal -> Maximize -> Close
+    // File and window controls order: FontNotice -> Reload -> OpenExternal -> Maximize -> Close
     const fontPos = html.indexOf('data-testid="pdf-font-notice-trigger"')
     const reloadPos = html.indexOf('data-testid="pdf-reload-button"')
     const openPos = html.indexOf('data-testid="pdf-open-external-button"')

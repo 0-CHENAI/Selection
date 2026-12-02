@@ -939,8 +939,8 @@ html.dark[data-scenic] .fullscreen-overlay-background {
 }
 
 /* Dialog content */
-[role="dialog"][data-state],
-[data-radix-dialog-content] {
+[role="dialog"][data-state]:not([data-navigation-overlay]),
+[data-radix-dialog-content]:not([data-navigation-overlay]) {
   animation: none !important;
 }
 

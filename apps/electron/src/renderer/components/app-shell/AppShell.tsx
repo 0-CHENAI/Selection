@@ -83,7 +83,9 @@ import { type SessionStatusId, type SessionStatus, statusConfigsToSessionStatuse
 import { useStatuses } from "@/hooks/useStatuses"
 import { useLabels } from "@/hooks/useLabels"
 import { useViews } from "@/hooks/useViews"
-import { useContainerBreakpoint } from "@/hooks/useContainerBreakpoint"
+import { useWorkspaceBreakpoints } from "./useWorkspaceBreakpoints"
+import { useColumnResize } from "./useColumnResize"
+import { useSplitNavigationController } from "./useSplitNavigationController"
 import { findLabelById, sortLabelsForDisplay } from "@craft-agent/shared/labels"
 import { resolveEntityColor } from "@craft-agent/shared/colors"
 import * as storage from "@/lib/local-storage"
@@ -182,6 +184,8 @@ interface AppShellProps {
   menuNewChatTrigger?: number
   /** Focused mode - hides sidebars, shows only the chat content */
   isFocusedMode?: boolean
+  workspaceFrameRef: React.RefObject<HTMLDivElement | null>
+  hasTrailingPanel?: boolean
 }
 
 /**
@@ -211,6 +215,8 @@ function AppShellContent({
   defaultCollapsed = false,
   menuNewChatTrigger,
   isFocusedMode = false,
+  workspaceFrameRef,
+  hasTrailingPanel = false,
 }: AppShellProps) {
   // Destructure commonly used values from context
   // Note: sessions is NOT destructured here - we use sessionMetaMapAtom instead
@@ -275,25 +281,40 @@ function AppShellContent({
     launchHidden: isSidebarAndNavigatorHidden,
   })
 
-  // Auto-compact mode: shell width below mobile threshold hides sidebar/navigator
-  // and switches to single-panel mode. Works in both webui (narrow viewport) and
-  // desktop (narrow window or small screen).
   const shellRef = useRef<HTMLDivElement>(null)
-  const MOBILE_THRESHOLD = 768
-  const isAutoCompact = useContainerBreakpoint(shellRef, MOBILE_THRESHOLD)
+  const { isAutoCompact, hideSplitNavigation } = useWorkspaceBreakpoints(
+    workspaceFrameRef, shellRef, hasTrailingPanel, sidebarWidth, sessionListWidth,
+  )
+  const effectiveSidebarAndNavigatorHidden = isSidebarAndNavigatorHidden || isAutoCompact || hideSplitNavigation
 
-  const effectiveSidebarAndNavigatorHidden = isSidebarAndNavigatorHidden || isAutoCompact
-
-  const [isResizing, setIsResizing] = React.useState<'sidebar' | 'session-list' | null>(null)
   const [sidebarHandleY, setSidebarHandleY] = React.useState<number | null>(null)
   const [sessionListHandleY, setSessionListHandleY] = React.useState<number | null>(null)
   const resizeHandleRef = React.useRef<HTMLDivElement>(null)
   const sessionListHandleRef = React.useRef<HTMLDivElement>(null)
+  const persistSidebarWidth = React.useCallback((width: number) => {
+    storage.set(storage.KEYS.sidebarWidth, width)
+  }, [])
+  const persistSessionListWidth = React.useCallback((width: number) => {
+    storage.set(storage.KEYS.sessionListWidth, width)
+  }, [])
+  const { isResizing, startResize } = useColumnResize({
+    sidebarWidth,
+    setSidebarWidth,
+    sessionListWidth,
+    setSessionListWidth,
+    onPersistSidebarWidth: persistSidebarWidth,
+    onPersistSessionListWidth: persistSessionListWidth,
+    resizeHandleRef,
+    sessionListHandleRef,
+    setSidebarHandleY,
+    setSessionListHandleY,
+  })
   const [session, setSession] = useSession()
   const selectedSessionRef = React.useRef(session.selected)
   selectedSessionRef.current = session.selected
   const { resolvedMode, isDark, setMode } = useTheme()
   const { canGoBack, canGoForward, goBack, goForward, navigateToSource, navigateToSession } = useNavigation()
+  const { focusZone, focusNextZone, focusPreviousZone } = useFocusContext()
 
   // Double-Esc interrupt feature: first Esc shows warning, second Esc interrupts
   const { handleEscapePress } = useEscapeInterrupt()
@@ -314,9 +335,9 @@ function AppShellContent({
       sidebar: isSidebarVisible ? sidebarWidth : 0,
       navigator: sessionListWidth,
     },
-    immersiveLayout || isSidebarAndNavigatorHidden,
+    chromeHidden,
   )
-  const displayedSidebarWidth = isAutoCompact ? 0 : collapsedWidths.sidebar
+  const displayedSidebarWidth = collapsedWidths.sidebar
   const store = useStore()
   const panelStack = useAtomValue(panelStackAtom)
   const panelCount = useAtomValue(panelCountAtom)
@@ -347,6 +368,11 @@ function AppShellContent({
     // Not open in any panel — navigate() updates the focused panel
     navigateToSession(sessionId)
   }, [store, setFocusedPanel, navigateToSession])
+
+  const navigateListedSession = useCallback((sessionId: string) => {
+    if (panelCount > 1) navigateToSessionInPanel(sessionId)
+    else navigateToSession(sessionId)
+  }, [panelCount, navigateToSessionInPanel, navigateToSession])
 
   const sessionsContext = React.useMemo(() => {
     if (isSessionsNavigation(navState)) {
@@ -508,9 +534,29 @@ function AppShellContent({
   const [searchActive, setSearchActive] = React.useState(false)
   const [searchQuery, setSearchQuery] = React.useState('')
 
-  const openSessionSearch = React.useCallback(() => {
-    setSearchActive(true)
-  }, [])
+  const restoreNavigatorZoneFocus = React.useCallback(() => {
+    focusZone('navigator', { intent: 'keyboard', moveFocus: false })
+  }, [focusZone])
+
+  const {
+    navigationOpen,
+    searchFocusRequest,
+    handleNavigationOpenChange,
+    dismissNavigation,
+    openSessionSearch,
+    selectListedSession,
+    handleDrawerOpenAutoFocus,
+    handleDrawerCloseAutoFocus,
+  } = useSplitNavigationController({
+    hideSplitNavigation,
+    isSessionsView: isSessionsNavigation(navState),
+    searchActive,
+    setSearchActive,
+    shellRef,
+    workspaceFrameRef,
+    onNavigateSession: navigateListedSession,
+    onRestoreListFocus: restoreNavigatorZoneFocus,
+  })
 
   // Ref for ChatDisplay navigation (exposed via forwardRef)
   const chatDisplayRef = React.useRef<ChatDisplayHandle>(null)
@@ -808,9 +854,6 @@ function AppShellContent({
     navigate(routes.view.automations({ automationId, type }))
   }, [navState, navigate])
 
-  // Focus zone management
-  const { focusZone, focusNextZone, focusPreviousZone } = useFocusContext()
-
   // Register focus zones
   const { zoneRef: sidebarRef, isFocused: sidebarFocused } = useFocusZone({ zoneId: 'sidebar' })
 
@@ -980,54 +1023,6 @@ function AppShellContent({
     document.addEventListener('paste', handleGlobalPaste)
     return () => document.removeEventListener('paste', handleGlobalPaste)
   }, [focusedSessionId, session.selected])
-
-  // Resize effect for sidebar, session list, browser host lane, and metadata right sidebar.
-  React.useEffect(() => {
-    if (!isResizing) return
-
-    const handleMouseMove = (e: MouseEvent) => {
-      if (isResizing === 'sidebar') {
-        const newWidth = Math.min(Math.max(e.clientX, 180), 320)
-        setSidebarWidth(newWidth)
-        if (resizeHandleRef.current) {
-          const rect = resizeHandleRef.current.getBoundingClientRect()
-          setSidebarHandleY(e.clientY - rect.top)
-        }
-      } else if (isResizing === 'session-list') {
-        const offset = isSidebarVisible ? sidebarWidth : 0
-        const newWidth = Math.min(Math.max(e.clientX - offset, 240), 480)
-        setSessionListWidth(newWidth)
-        if (sessionListHandleRef.current) {
-          const rect = sessionListHandleRef.current.getBoundingClientRect()
-          setSessionListHandleY(e.clientY - rect.top)
-        }
-      }
-    }
-
-    const handleMouseUp = () => {
-      if (isResizing === 'sidebar') {
-        storage.set(storage.KEYS.sidebarWidth, sidebarWidth)
-        setSidebarHandleY(null)
-      } else if (isResizing === 'session-list') {
-        storage.set(storage.KEYS.sessionListWidth, sessionListWidth)
-        setSessionListHandleY(null)
-      }
-      setIsResizing(null)
-    }
-
-    document.addEventListener('mousemove', handleMouseMove)
-    document.addEventListener('mouseup', handleMouseUp)
-
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove)
-      document.removeEventListener('mouseup', handleMouseUp)
-    }
-  }, [
-    isResizing,
-    sidebarWidth,
-    sessionListWidth,
-    isSidebarVisible,
-  ])
 
   // Spring transition config - shared between sidebar and header
   // Critical damping (no bounce): damping = 2 * sqrt(stiffness * mass)
@@ -1656,23 +1651,26 @@ function AppShellContent({
   // Optional sourceType param allows filter-aware context (from subcategory menus or filtered views)
   const openAddSource = useCallback((sourceType?: 'api' | 'mcp' | 'local') => {
     captureContextMenuPosition()
+    dismissNavigation()
     const key = sourceType ? `add-source-${sourceType}` as const : 'add-source' as const
     setTimeout(() => setEditPopoverOpen(key), 50)
-  }, [captureContextMenuPosition])
+  }, [captureContextMenuPosition, dismissNavigation])
 
   // Handler for "Add Skill" context menu action
   // Opens the EditPopover for adding a new skill
   const openAddSkill = useCallback(() => {
     captureContextMenuPosition()
+    dismissNavigation()
     setTimeout(() => setEditPopoverOpen('add-skill'), 50)
-  }, [captureContextMenuPosition])
+  }, [captureContextMenuPosition, dismissNavigation])
 
   // Handler for "Add Automation" context menu action
   // Opens the EditPopover for adding a new automation
   const openAddAutomation = useCallback((category?: AutomationCreationCategory) => {
     captureContextMenuPosition()
+    dismissNavigation()
     setTimeout(() => setEditPopoverOpen(automationCreationKey(category)), 50)
-  }, [captureContextMenuPosition])
+  }, [captureContextMenuPosition, dismissNavigation])
 
   const reopenCreationJob = useCallback((contextKey: string) => {
     const supportedKeys: ControlledEditPopoverKey[] = [
@@ -1707,8 +1705,9 @@ function AppShellContent({
   const [createProjectDialogOpen, setCreateProjectDialogOpen] = useState(false)
   const openAddProject = useCallback(() => {
     if (!activeWorkspace?.id) return
+    dismissNavigation()
     setCreateProjectDialogOpen(true)
-  }, [activeWorkspace?.id])
+  }, [activeWorkspace?.id, dismissNavigation])
   const handleCreateProjectSubmit = useCallback(async (input: { name: string; workingDirectory: string }) => {
     if (!activeWorkspace?.id) return
     setCreateProjectDialogOpen(false)
@@ -1971,6 +1970,7 @@ function AppShellContent({
 
   return (
     <AppShellProvider value={appShellContextValue}>
+      <Dialog modal={false} open={hideSplitNavigation && navigationOpen} onOpenChange={handleNavigationOpenChange}>
         {/* === TOP BAR === */}
         <CreationJobsHost
           workspaceId={activeWorkspaceId}
@@ -1997,6 +1997,7 @@ function AppShellContent({
           canGoForward={canGoForward}
           onToggleSidebar={handleToggleImmersiveMode}
           onToggleFocusMode={handleToggleImmersiveMode}
+          showNavigationTrigger={hideSplitNavigation}
           immersive={immersivePressed}
           afterWorkspace={isSessionsNavigation(navState) ? (
             <BoardListToggle className={isAutoCompact ? '[&_svg]:hidden' : undefined} value={workModeView} onChange={mode => { void switchWorkModeView(mode) }} />
@@ -2012,8 +2013,9 @@ function AppShellContent({
         data-immersive-layout={immersiveLayout ? 'on' : 'off'}
         style={{
           height: '100%',
-          paddingRight: isAutoCompact ? 0 : PANEL_EDGE_INSET,
-          paddingBottom: isAutoCompact ? 0 : PANEL_EDGE_INSET,
+          containerType: hasTrailingPanel && !isAutoCompact ? 'size' : undefined,
+          paddingRight: isAutoCompact || hasTrailingPanel ? 0 : PANEL_EDGE_INSET,
+          paddingBottom: isAutoCompact && !hasTrailingPanel ? 0 : PANEL_EDGE_INSET,
           paddingLeft: 0,
           gap: PANEL_GAP,
         }}
@@ -2022,7 +2024,7 @@ function AppShellContent({
           sidebarSlot={
             <div
               ref={sidebarRef}
-              style={{ width: sidebarWidth }}
+              style={{ width: hideSplitNavigation ? '100%' : sidebarWidth }}
               className="h-full font-sans relative"
               data-focus-zone="sidebar"
               tabIndex={sidebarFocused ? 0 : -1}
@@ -2247,7 +2249,7 @@ function AppShellContent({
           navigatorSlot={
             <div
               data-work-mode-transition="list"
-              style={{ width: isAutoCompact ? '100%' : sessionListWidth }}
+              style={{ width: isAutoCompact || hideSplitNavigation ? '100%' : sessionListWidth }}
               className="h-full flex flex-col min-w-0 relative z-panel"
             >
             <PanelHeader
@@ -2446,6 +2448,7 @@ function AppShellContent({
                   onSessionStatusChange={onSessionStatusChange}
                   onRename={onRenameSession}
                   onFocusChatInput={(targetSessionId) => {
+                    dismissNavigation()
                     focusChatInputForSession(targetSessionId ?? focusedSessionId ?? session.selected)
                   }}
                   onSessionSelect={(selectedMeta) => {
@@ -2461,6 +2464,7 @@ function AppShellContent({
                   }}
                   sessionOptions={sessionOptions}
                   searchActive={searchActive}
+                  searchFocusRequest={searchFocusRequest}
                   searchQuery={searchQuery}
                   onSearchChange={setSearchQuery}
                   onSearchClose={() => {
@@ -2479,7 +2483,7 @@ function AppShellContent({
                   labelFilterMap={labelFilter}
                   projectFilter={projectFilter}
                   focusedSessionId={focusedSessionId}
-                  onNavigateToSession={panelCount > 1 ? navigateToSessionInPanel : undefined}
+                  onNavigateToSession={selectListedSession}
                   hasPendingPrompt={hasPendingPrompt}
                   activeChatMatchInfo={chatMatchInfo}
                 />
@@ -2493,19 +2497,30 @@ function AppShellContent({
             )}
             </div>
           }
+          navigationDrawer={hideSplitNavigation && workspaceFrameRef.current ? {
+            frame: workspaceFrameRef.current,
+            sidebarWidth,
+            navigatorWidth: sessionListWidth,
+            onOpenAutoFocus: handleDrawerOpenAutoFocus,
+            onCloseAutoFocus: handleDrawerCloseAutoFocus,
+          } : undefined}
           navigatorWidth={displayedNavigatorWidth}
           isSidebarAndNavigatorHidden={effectiveSidebarAndNavigatorHidden}
           immersive={immersiveLayout}
-          isRightSidebarVisible={false}
+          isRightSidebarVisible={hasTrailingPanel}
           isCompact={isAutoCompact}
           isResizing={!!isResizing}
         />
 
         {/* Sidebar Resize Handle (absolute, hidden in focused mode) */}
-        {!chromeHidden && (
+        {!chromeHidden && displayedSidebarWidth > 0 && (
         <div
           ref={resizeHandleRef}
-          onMouseDown={(e) => { e.preventDefault(); setIsResizing('sidebar') }}
+          onMouseDown={(e) => {
+            if (e.button !== 0) return
+            e.preventDefault()
+            startResize('sidebar', e.clientX)
+          }}
           onMouseMove={(e) => {
             if (resizeHandleRef.current) {
               const rect = resizeHandleRef.current.getBoundingClientRect()
@@ -2518,9 +2533,7 @@ function AppShellContent({
             width: PANEL_SASH_HIT_WIDTH,
             top: PANEL_STACK_VERTICAL_OVERFLOW,
             bottom: PANEL_STACK_VERTICAL_OVERFLOW,
-            left: isSidebarVisible
-              ? sidebarWidth + (PANEL_GAP / 2) - PANEL_SASH_HALF_HIT_WIDTH
-              : -PANEL_GAP,
+            left: displayedSidebarWidth + PANEL_GAP / 2 - PANEL_SASH_HALF_HIT_WIDTH,
             transition: isResizing === 'sidebar' ? undefined : 'left 0.15s ease-out',
           }}
         >
@@ -2538,7 +2551,11 @@ function AppShellContent({
         {!chromeHidden && displayedNavigatorWidth > 0 && (
         <div
           ref={sessionListHandleRef}
-          onMouseDown={(e) => { e.preventDefault(); setIsResizing('session-list') }}
+          onMouseDown={(e) => {
+            if (e.button !== 0) return
+            e.preventDefault()
+            startResize('session-list', e.clientX)
+          }}
           onMouseMove={(e) => {
             if (sessionListHandleRef.current) {
               const rect = sessionListHandleRef.current.getBoundingClientRect()
@@ -2552,7 +2569,7 @@ function AppShellContent({
             top: PANEL_STACK_VERTICAL_OVERFLOW,
             bottom: PANEL_STACK_VERTICAL_OVERFLOW,
             left:
-              (isSidebarVisible ? sidebarWidth + PANEL_GAP : PANEL_EDGE_INSET) +
+              (displayedSidebarWidth > 0 ? displayedSidebarWidth + PANEL_GAP : PANEL_EDGE_INSET) +
               sessionListWidth +
               (PANEL_GAP / 2) -
               PANEL_SASH_HALF_HIT_WIDTH,
@@ -2828,6 +2845,7 @@ function AppShellContent({
 
       <MessagingDialogHost workspaceId={remoteWorkspaceId ?? activeWorkspaceId} />
 
+      </Dialog>
     </AppShellProvider>
   )
 }
