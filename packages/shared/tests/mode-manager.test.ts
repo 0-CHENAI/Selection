@@ -14,6 +14,12 @@ import { setPowerShellValidatorRoot } from '../src/agent/powershell-validator.ts
 // is called, so the validator can find the parser script when PowerShell is detected.
 setPowerShellValidatorRoot(join(import.meta.dir, '..', 'src', 'agent'));
 
+// PowerShell AST parsing spawns a `pwsh` / `powershell` subprocess with a 10s
+// timeout; cold startup or multiple spawns in one test can exceed Bun's 5s default
+// under parallel CI load.
+const POWERSHELL_AST_TEST_TIMEOUT_MS = 15_000;
+const POWERSHELL_MULTI_AST_TEST_TIMEOUT_MS = 20_000;
+
 import {
   hasDangerousSubstitution,
   hasDangerousControlChars,
@@ -1532,7 +1538,7 @@ describe('shouldAllowToolInMode - Bash plans folder exception', () => {
         { plansFolderPath: windowsPlansFolderPath }
       );
       expect(result.allowed).toBe(true);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it.skipIf(!isWindows)('should allow PowerShell Set-Content to plans folder', () => {
       const windowsPlansFolderPath = 'C:\\Users\\test\\.craft-agent\\workspaces\\ws\\sessions\\s1\\plans';
@@ -1544,7 +1550,7 @@ describe('shouldAllowToolInMode - Bash plans folder exception', () => {
         { plansFolderPath: windowsPlansFolderPath }
       );
       expect(result.allowed).toBe(true);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it.skipIf(!isWindows)('should allow Bash write with different case in path (Windows compatibility)', () => {
       // On Windows, paths are case-insensitive. The system might report "C:\Users\Balin\..."
@@ -1558,7 +1564,7 @@ describe('shouldAllowToolInMode - Bash plans folder exception', () => {
         { plansFolderPath }
       );
       expect(result.allowed).toBe(true);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it.skipIf(!isWindows)('should allow Unix redirect with different case in path (Windows compatibility)', () => {
       const plansFolderPath = 'C:\\Users\\Balin\\.craft-agent\\plans';
@@ -1641,7 +1647,7 @@ describe('shouldAllowToolInMode - Bash plans folder exception', () => {
       if (!result.allowed) {
         expect(result.reason).not.toContain('appears to write files');
       }
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('should not claim >/dev/null is a write attempt', () => {
       const command = 'some-command >/dev/null 2>&1';
@@ -1654,7 +1660,7 @@ describe('shouldAllowToolInMode - Bash plans folder exception', () => {
       if (!result.allowed) {
         expect(result.reason).not.toContain('appears to write files');
       }
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
   });
 });
 
@@ -1765,7 +1771,7 @@ describe('validatePowerShellCommand', () => {
 
       const result = validatePowerShellCommand('Get-Process', psPatterns);
       expect(result.allowed).toBe(true);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('should block dangerous cmdlets like Invoke-Expression', () => {
       if (!psAvailable) {
@@ -1775,7 +1781,7 @@ describe('validatePowerShellCommand', () => {
       const result = validatePowerShellCommand('Invoke-Expression $code', psPatterns);
       expect(result.allowed).toBe(false);
       // Could be unsafe_command or invoke_expression depending on parsing
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('should block Set-Content (file writing)', () => {
       if (!psAvailable) {
@@ -1784,7 +1790,7 @@ describe('validatePowerShellCommand', () => {
 
       const result = validatePowerShellCommand('Set-Content file.txt -Value "test"', psPatterns);
       expect(result.allowed).toBe(false);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('should block Out-File (file writing)', () => {
       if (!psAvailable) {
@@ -1793,7 +1799,7 @@ describe('validatePowerShellCommand', () => {
 
       const result = validatePowerShellCommand('"content" | Out-File file.txt', psPatterns);
       expect(result.allowed).toBe(false);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('should block Remove-Item (file deletion)', () => {
       if (!psAvailable) {
@@ -1802,7 +1808,7 @@ describe('validatePowerShellCommand', () => {
 
       const result = validatePowerShellCommand('Remove-Item file.txt', psPatterns);
       expect(result.allowed).toBe(false);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('should handle pipelines with safe cmdlets', () => {
       if (!psAvailable) {
@@ -1814,7 +1820,7 @@ describe('validatePowerShellCommand', () => {
       // Pipeline validation depends on all commands being in allowlist
       // Either it passes or fails based on pattern matching
       expect(typeof result.allowed).toBe('boolean');
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
   });
 
   describe('fallback behavior', () => {
@@ -1830,7 +1836,7 @@ describe('validatePowerShellCommand', () => {
         // If PowerShell IS available, the command should be validated normally
         expect(result.allowed).toBe(true);
       }
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
   });
 });
 
@@ -1850,21 +1856,21 @@ describe('extractPowerShellWriteTarget', () => {
 
       const cmd = `@('# Plan') | Out-File -FilePath 'C:\\Users\\test\\plans\\plan.md' -Encoding utf8`;
       expect(extractPowerShellWriteTarget(cmd)).toBe('C:\\Users\\test\\plans\\plan.md');
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('should extract path from Out-File with -FilePath (double quotes)', () => {
       if (!psAvailable) return;
 
       const cmd = `@('# Plan') | Out-File -FilePath "C:\\Users\\test\\plans\\plan.md"`;
       expect(extractPowerShellWriteTarget(cmd)).toBe('C:\\Users\\test\\plans\\plan.md');
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('should extract path from Out-File positional parameter', () => {
       if (!psAvailable) return;
 
       const cmd = `"content" | Out-File C:\\temp\\file.txt`;
       expect(extractPowerShellWriteTarget(cmd)).toBe('C:\\temp\\file.txt');
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
   });
 
   describe('Set-Content extraction', () => {
@@ -1873,7 +1879,7 @@ describe('extractPowerShellWriteTarget', () => {
 
       const cmd = `'content' | Set-Content -Path 'C:\\Users\\test\\plans\\plan.md'`;
       expect(extractPowerShellWriteTarget(cmd)).toBe('C:\\Users\\test\\plans\\plan.md');
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
   });
 
   describe('Add-Content extraction', () => {
@@ -1882,7 +1888,7 @@ describe('extractPowerShellWriteTarget', () => {
 
       const cmd = `'more content' | Add-Content -Path 'C:\\Users\\test\\plans\\plan.md'`;
       expect(extractPowerShellWriteTarget(cmd)).toBe('C:\\Users\\test\\plans\\plan.md');
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
   });
 
   describe('non-write commands', () => {
@@ -1892,14 +1898,14 @@ describe('extractPowerShellWriteTarget', () => {
       expect(extractPowerShellWriteTarget('Get-Process')).toBeNull();
       expect(extractPowerShellWriteTarget('Get-ChildItem')).toBeNull();
       expect(extractPowerShellWriteTarget('Get-Content file.txt')).toBeNull();
-    });
+    }, POWERSHELL_MULTI_AST_TEST_TIMEOUT_MS);
 
     it('should return null for non-file-writing pipelines', () => {
       if (!psAvailable) return;
 
       expect(extractPowerShellWriteTarget('Get-Process | Select-Object Name')).toBeNull();
       expect(extractPowerShellWriteTarget('Get-ChildItem | Where-Object { $_.Length -gt 1000 }')).toBeNull();
-    });
+    }, POWERSHELL_MULTI_AST_TEST_TIMEOUT_MS);
   });
 
   describe('powershell.exe -Command wrapper unwrapping', () => {
@@ -1907,31 +1913,31 @@ describe('extractPowerShellWriteTarget', () => {
       if (!psAvailable) return;
       const cmd = `"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Set-Content -Path \\"C:\\Users\\test\\plans\\plan.md\\" -Value @('# Plan')"`;
       expect(extractPowerShellWriteTarget(cmd)).toBe('C:\\Users\\test\\plans\\plan.md');
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('should extract path from Out-File inside powershell -Command wrapper', () => {
       if (!psAvailable) return;
       const cmd = `powershell -Command "@('# Plan') | Out-File -FilePath \\"C:\\plans\\plan.md\\" -Encoding utf8"`;
       expect(extractPowerShellWriteTarget(cmd)).toBe('C:\\plans\\plan.md');
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('should extract path from pwsh -Command wrapper', () => {
       if (!psAvailable) return;
       const cmd = `pwsh -Command "Set-Content -Path \\"C:\\plans\\plan.md\\" -Value 'content'"`;
       expect(extractPowerShellWriteTarget(cmd)).toBe('C:\\plans\\plan.md');
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('should handle -NoProfile and other flags before -Command', () => {
       if (!psAvailable) return;
       const cmd = `powershell.exe -NoProfile -NonInteractive -Command "Set-Content -Path \\"C:\\plans\\plan.md\\" -Value 'test'"`;
       expect(extractPowerShellWriteTarget(cmd)).toBe('C:\\plans\\plan.md');
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('should return null for non-write commands inside wrapper', () => {
       if (!psAvailable) return;
       const cmd = `powershell.exe -Command "Get-Process | Select-Object Name"`;
       expect(extractPowerShellWriteTarget(cmd)).toBeNull();
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
   });
 
   describe('when PowerShell is unavailable', () => {
@@ -2023,7 +2029,7 @@ describe('PowerShell plans folder exception', () => {
         { plansFolderPath }
       );
       expect(result.allowed).toBe(true);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('allows Set-Content to plans folder', () => {
       if (!psAvailable) return;
@@ -2036,7 +2042,7 @@ describe('PowerShell plans folder exception', () => {
         { plansFolderPath }
       );
       expect(result.allowed).toBe(true);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
   });
 
   describe('should block Out-File outside plans folder', () => {
@@ -2051,7 +2057,7 @@ describe('PowerShell plans folder exception', () => {
         { plansFolderPath }
       );
       expect(result.allowed).toBe(false);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('blocks Set-Content outside plans folder', () => {
       if (!psAvailable) return;
@@ -2064,7 +2070,7 @@ describe('PowerShell plans folder exception', () => {
         { plansFolderPath }
       );
       expect(result.allowed).toBe(false);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
   });
 
   describe('case-insensitive path matching on Windows', () => {
@@ -2080,7 +2086,7 @@ describe('PowerShell plans folder exception', () => {
         { plansFolderPath }
       );
       expect(result.allowed).toBe(true);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
   });
 
   describe('powershell.exe -Command wrapper targeting plans folder', () => {
@@ -2091,19 +2097,19 @@ describe('PowerShell plans folder exception', () => {
       const command = `"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Set-Content -Path \\"${plansFolderPath}\\\\plan.md\\" -Value @('# Plan')"`;
       const result = shouldAllowToolInMode('Bash', { command }, 'safe', { plansFolderPath });
       expect(result.allowed).toBe(true);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('should block Set-Content inside wrapper targeting non-plans folder', () => {
       const command = `"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Set-Content -Path \\"C:\\Users\\test\\Desktop\\hack.txt\\" -Value @('bad')"`;
       const result = shouldAllowToolInMode('Bash', { command }, 'safe', { plansFolderPath });
       expect(result.allowed).toBe(false);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it.skipIf(!isWindows)('should allow Out-File inside wrapper targeting plans folder', () => {
       const command = `powershell.exe -Command "@('# Plan') | Out-File -FilePath \\"${plansFolderPath}\\\\plan.md\\" -Encoding utf8"`;
       const result = shouldAllowToolInMode('Bash', { command }, 'safe', { plansFolderPath });
       expect(result.allowed).toBe(true);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it.skipIf(!isWindows)('should allow the exact Codex-generated command from session 260208-aware-bamboo (escaped quotes)', () => {
       // Real-world regression test: this was the command that got blocked
@@ -2111,7 +2117,7 @@ describe('PowerShell plans folder exception', () => {
       const command = `"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Set-Content -Path \\"${realPlansFolder}\\\\slack-api-source-plan.md\\" -Value @('# Plan: Add Slack API source (OAuth, read/write)','', '## Goal','Set up a Slack API source for the whole workspace with OAuth and full read/write access.', '', '## Steps','1. Create source folder.','2. Write config.json.','3. Write guide.md.','4. Run source_test.','5. Trigger OAuth.')"`;
       const result = shouldAllowToolInMode('Bash', { command }, 'safe', { plansFolderPath: realPlansFolder });
       expect(result.allowed).toBe(true);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it.skipIf(!isWindows)('should allow the exact Codex-generated command with unescaped inner quotes', () => {
       // Second real-world variant: Codex sometimes emits unescaped inner quotes.
@@ -2121,7 +2127,7 @@ describe('PowerShell plans folder exception', () => {
       const command = `"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Set-Content -Path "${realPlansFolder}\\slack-api-source-plan.md" -Value @('# Plan: Add Slack API source (OAuth, read/write)','', '## Goal','Set up a Slack API source for the whole workspace with OAuth and full read/write access.', '', '## Steps','1. Create the source folder at C:\\Users\\balin\\.craft-agent\\workspaces\\my-workspace\\sources\\slack.','2. Write config.json with baseUrl https://slack.com/api/, bearer auth, and testEndpoint POST auth.test; set an icon (emoji by default) and tagline.','3. Write permissions.json allowing GET/POST/PUT/PATCH/DELETE for full API access in Explore mode.','4. Write guide.md tailored to whole-workspace usage (search messages, list channels/users, post messages, etc.).','5. Run source_test to validate the configuration.','6. Trigger source_slack_oauth_trigger to authenticate Slack OAuth.')"`;
       const result = shouldAllowToolInMode('Bash', { command }, 'safe', { plansFolderPath: realPlansFolder });
       expect(result.allowed).toBe(true);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it.skipIf(!isWindows)('should allow the verbatim command from session 260208-aware-bamboo (exact JSON string)', () => {
       // This is the EXACT command string as received from Codex via JSON-RPC.
@@ -2130,7 +2136,7 @@ describe('PowerShell plans folder exception', () => {
       const command = '"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe" -Command "Set-Content -Path \\"C:\\\\Users\\\\balin\\\\.craft-agent\\\\workspaces\\\\my-workspace\\\\sessions\\\\260208-aware-bamboo\\\\plans\\\\slack-api-source-plan.md\\" -Value @(\'# Plan: Add Slack API source (OAuth, read/write)\',\'\', \'## Goal\',\'Set up a Slack API source for the whole workspace with OAuth and full read/write access.\', \'\', \'## Steps\',\'1. Create the source folder at C:\\\\Users\\\\balin\\\\.craft-agent\\\\workspaces\\\\my-workspace\\\\sources\\\\slack.\',\'2. Write config.json with baseUrl https://slack.com/api/, bearer auth, and testEndpoint POST auth.test; set an icon and tagline.\',\'3. Write permissions.json allowing GET/POST/PUT/PATCH/DELETE for full API access in Explore mode.\',\'4. Write guide.md tailored to whole-workspace usage (search messages, list channels/users, post messages, etc.).\',\'5. Run source_test to validate the configuration.\',\'6. Trigger source_slack_oauth_trigger to authenticate Slack OAuth.\')"';
       const result = shouldAllowToolInMode('Bash', { command }, 'safe', { plansFolderPath: realPlansFolder });
       expect(result.allowed).toBe(true);
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
   });
 });
 

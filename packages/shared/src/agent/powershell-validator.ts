@@ -255,6 +255,22 @@ let powershellAvailable: boolean | null = null;
 let powershellPath: string | null = null;
 
 /**
+ * Environment overrides for PowerShell AST subprocesses.
+ * Avoids PowerShell Core telemetry/update-check startup overhead (especially on
+ * cold Linux CI runners where `pwsh` is installed) while staying harmless on
+ * Windows PowerShell 5.1.
+ */
+function getPowerShellSubprocessEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    POWERSHELL_TELEMETRY_OPTOUT: '1',
+    POWERSHELL_UPDATECHECK: 'Off',
+    DOTNET_NOLOGO: '1',
+    DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+  };
+}
+
+/**
  * Check if PowerShell (pwsh) is available on this system.
  * Uses synchronous check for compatibility with existing validation flow.
  */
@@ -274,13 +290,16 @@ export function isPowerShellAvailable(): boolean {
     candidates.push(join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
   }
 
+  const env = getPowerShellSubprocessEnv();
+
   for (const cmd of candidates) {
     try {
-      const result = spawnSync(cmd, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], {
+      const result = spawnSync(cmd, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'exit 0'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 5000,
         encoding: 'utf8',
         shell: true,
+        env,
       });
 
       if (result.status === 0) {
@@ -326,12 +345,13 @@ function parseCommand(command: string): ParseResult {
   try {
     const result = spawnSync(
       powershellPath,
-      ['-NoProfile', '-NonInteractive', '-File', scriptPath, '-Command', command],
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', scriptPath, '-Command', command],
       {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 10000,
         encoding: 'utf8',
         maxBuffer: 10 * 1024 * 1024, // 10MB for large ASTs
+        env: getPowerShellSubprocessEnv(),
       }
     );
 
