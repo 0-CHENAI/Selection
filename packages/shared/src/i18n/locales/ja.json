@@ -1948,7 +1948,7 @@
   "settings.workspace.defaultSourcesDesc": "新規セッションで自動的に有効になるソース",
   "settings.workspace.defaultWorkingDir": "デフォルト作業ディレクトリ",
   "settings.workspace.defaultWorkingDirDesc": "未設定（セッションフォルダーを使用）",
-  "settings.workspace.description": "名前、アイコン、作業ディレクトリ",
+  "settings.workspace.description": "権限と作業ディレクトリ",
   "settings.workspace.enterWorkspaceName": "Workspace名を入力...",
   "settings.workspace.exportResources": "Export resources",
   "settings.workspace.exportResourcesDesc": "Choose skills, sources, and automations, then save the bundle anywhere on this computer.",

@@ -1948,7 +1948,7 @@
   "settings.workspace.defaultSourcesDesc": "新会话自动启用的数据源",
   "settings.workspace.defaultWorkingDir": "默认工作目录",
   "settings.workspace.defaultWorkingDirDesc": "未设置 (使用会话文件夹)",
-  "settings.workspace.description": "名称、图标、工作目录",
+  "settings.workspace.description": "权限与工作目录",
   "settings.workspace.enterWorkspaceName": "输入工作区名称…",
   "settings.workspace.exportResources": "导出资源",
   "settings.workspace.exportResourcesDesc": "选择 Skills、Sources 和自动化，并将资源包保存到本机任意位置。",

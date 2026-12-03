@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { FEATURE_FLAGS } from '../../../../shared/feature-flags'
 
 function read(relative: string): string {
   return readFileSync(join(import.meta.dir, relative), 'utf8')
@@ -24,7 +25,6 @@ describe('desktop top bar entries (#262)', () => {
     expect(topBar).not.toContain('menu.toggleSidebar')
     expect(topBar).toContain('common.back')
     expect(topBar).toContain('common.forward')
-    expect(topBar).toContain('WorkspaceSwitcher')
     expect(topBar).not.toContain('workspaceActivity')
     expect(topBar).not.toContain('onAddSessionPanel')
     expect(topBar).not.toContain('onAddBrowserPanel')
@@ -32,6 +32,21 @@ describe('desktop top bar entries (#262)', () => {
     expect(topBar).not.toContain('CreationJobsButton')
     expect(topBar).not.toContain('ListChecks')
     expect(topBar).not.toContain('menu.craftMenu')
+  })
+
+  it('hides both workspace switchers and identity settings while keeping resource transfer visible', () => {
+    expect(FEATURE_FLAGS.workspaceIdentityControls).toBe(false)
+    const visibilityGuard = '{FEATURE_FLAGS.workspaceIdentityControls && ('
+    const topBar = read('../TopBar.tsx')
+    const picker = topBar.split(visibilityGuard)[1]?.split('\n          )}')[0]
+    expect(picker).toContain('<CompactWorkspaceSwitcher')
+    expect(picker).toContain('<WorkspaceSwitcher')
+
+    const settings = read('../../../pages/settings/WorkspaceSettingsPage.tsx')
+    const [identity, remainingSettings] = settings.split(visibilityGuard)[1]!.split('\n            )}')
+    expect(identity).toContain('settings.workspace.workspaceInfo')
+    expect(remainingSettings).toContain('settings.workspace.resourceTransfer')
+    expect(remainingSettings).toContain('settings.workspace.permissionsSection')
   })
 
   it('keeps compact AppMenu props and does not leave empty add-panel wrappers', () => {

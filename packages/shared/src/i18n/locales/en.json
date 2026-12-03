@@ -1948,7 +1948,7 @@
   "settings.workspace.defaultSourcesDesc": "Sources auto-enabled for new sessions",
   "settings.workspace.defaultWorkingDir": "Default Working Directory",
   "settings.workspace.defaultWorkingDirDesc": "Not set (uses session folder)",
-  "settings.workspace.description": "Name, icon, working directory",
+  "settings.workspace.description": "Permissions and working directory",
   "settings.workspace.enterWorkspaceName": "Enter workspace name...",
   "settings.workspace.exportResources": "Export resources",
   "settings.workspace.exportResourcesDesc": "Choose skills, sources, and automations, then save the bundle anywhere on this computer.",

@@ -1948,7 +1948,7 @@
   "settings.workspace.defaultSourcesDesc": "Új munkamenetekhez automatikusan engedélyezett források",
   "settings.workspace.defaultWorkingDir": "Alapértelmezett munkamappa",
   "settings.workspace.defaultWorkingDirDesc": "Nincs beállítva (a munkamenet mappáját használja)",
-  "settings.workspace.description": "Név, ikon, munkamappa",
+  "settings.workspace.description": "Jogosultságok és munkamappa",
   "settings.workspace.enterWorkspaceName": "Add meg a munkaterület nevét...",
   "settings.workspace.exportResources": "Export resources",
   "settings.workspace.exportResourcesDesc": "Choose skills, sources, and automations, then save the bundle anywhere on this computer.",

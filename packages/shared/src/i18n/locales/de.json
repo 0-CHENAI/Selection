@@ -1948,7 +1948,7 @@
   "settings.workspace.defaultSourcesDesc": "Quellen, die für neue Sitzungen automatisch aktiviert werden",
   "settings.workspace.defaultWorkingDir": "Standardarbeitsverzeichnis",
   "settings.workspace.defaultWorkingDirDesc": "Nicht festgelegt (verwendet Sitzungsordner)",
-  "settings.workspace.description": "Name, Symbol, Arbeitsverzeichnis",
+  "settings.workspace.description": "Berechtigungen und Arbeitsverzeichnis",
   "settings.workspace.enterWorkspaceName": "Workspace-Namen eingeben...",
   "settings.workspace.exportResources": "Export resources",
   "settings.workspace.exportResourcesDesc": "Choose skills, sources, and automations, then save the bundle anywhere on this computer.",

@@ -1948,7 +1948,7 @@
   "settings.workspace.defaultSourcesDesc": "Źródła automatycznie włączane dla nowych sesji",
   "settings.workspace.defaultWorkingDir": "Domyślny katalog roboczy",
   "settings.workspace.defaultWorkingDirDesc": "Nie ustawiono (używa folderu sesji)",
-  "settings.workspace.description": "Nazwa, ikona, katalog roboczy",
+  "settings.workspace.description": "Uprawnienia i katalog roboczy",
   "settings.workspace.enterWorkspaceName": "Wprowadź nazwę Workspace...",
   "settings.workspace.exportResources": "Export resources",
   "settings.workspace.exportResourcesDesc": "Choose skills, sources, and automations, then save the bundle anywhere on this computer.",

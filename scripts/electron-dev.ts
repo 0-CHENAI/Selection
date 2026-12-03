@@ -25,7 +25,6 @@ const PI_AGENT_SERVER_OUTPUT = join(PI_AGENT_SERVER_DIR, "dist/index.js");
 // Platform-specific binary paths (bun creates .exe on Windows, no extension on Unix)
 const IS_WINDOWS = process.platform === "win32";
 const BIN_EXT = IS_WINDOWS ? ".exe" : "";
-const VITE_BIN = join(ROOT_DIR, `node_modules/.bin/vite${BIN_EXT}`);
 const ELECTRON_BIN = join(ROOT_DIR, `node_modules/.bin/electron${BIN_EXT}`);
 
 function resolveBuildPlatform(): Platform {
@@ -124,80 +123,6 @@ function loadEnvFile(): void {
   }
 }
 
-// Kill any process using the specified port
-async function killProcessOnPort(port: string): Promise<void> {
-  const isWindows = process.platform === "win32";
-
-  try {
-    if (isWindows) {
-      // Some Windows PowerShell environments omit System32 from PATH. Resolve
-      // the system tools explicitly so stale Vite processes are still cleaned
-      // up before strictPort starts the new dev server.
-      const systemRoot = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
-      const netstatPath = join(systemRoot, "System32", "netstat.exe");
-      const taskkillPath = join(systemRoot, "System32", "taskkill.exe");
-      if (!existsSync(netstatPath) || !existsSync(taskkillPath)) {
-        throw new Error("Windows netstat.exe or taskkill.exe was not found");
-      }
-
-      const netstat = spawn({
-        cmd: [netstatPath, "-ano", "-p", "TCP"],
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const output = await new Response(netstat.stdout).text();
-      await netstat.exited;
-
-      // Parse PIDs from netstat output (last column)
-      const pids = new Set<string>();
-      for (const line of output.split("\n")) {
-        const parts = line.trim().split(/\s+/);
-        if (parts.length >= 5) {
-          const localEndpoint = parts[1] || "";
-          if (!localEndpoint.endsWith(`:${port}`)) continue;
-          const pid = parts[parts.length - 1];
-          if (pid && /^\d+$/.test(pid) && pid !== "0") {
-            pids.add(pid);
-          }
-        }
-      }
-
-      // Kill each PID
-      for (const pid of pids) {
-        const kill = spawn({
-          cmd: [taskkillPath, "/PID", pid, "/T", "/F"],
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        const exitCode = await kill.exited;
-        if (exitCode !== 0) {
-          const error = await new Response(kill.stderr).text();
-          throw new Error(`Failed to stop PID ${pid} on port ${port}: ${error.trim()}`);
-        }
-      }
-
-      if (pids.size > 0) {
-        console.log(`🔪 Killed ${pids.size} process(es) on port ${port}`);
-      }
-    } else {
-      // Mac/Linux: use lsof and kill
-      const lsof = spawn({
-        cmd: ["sh", "-c", `lsof -ti:${port} | xargs kill -9 2>/dev/null || true`],
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const output = await new Response(lsof.stdout).text();
-      await lsof.exited;
-
-      if (output.trim()) {
-        console.log(`🔪 Killed process(es) on port ${port}`);
-      }
-    }
-  } catch (error) {
-    console.warn(`Unable to clean port ${port}:`, error instanceof Error ? error.message : error);
-  }
-}
-
 // Clean Vite cache directory
 function cleanViteCache(): void {
   const viteCacheDir = join(ELECTRON_DIR, "node_modules/.vite");
@@ -277,16 +202,14 @@ function getOAuthDefines(): Record<string, string> {
 }
 
 // Get environment variables for electron process
-function getElectronEnv(): Record<string, string> {
-  const vitePort = process.env.CRAFT_VITE_PORT || "5173";
-
+function getElectronEnv(devServerUrl: string): Record<string, string> {
   // Codex binary path is resolved at runtime by the binary-resolver module.
   // It checks: CODEX_PATH env var > bundled binary > local dev fork > system PATH.
   // You can override with CODEX_PATH env var if needed for debugging.
 
   return {
     ...process.env as Record<string, string>,
-    VITE_DEV_SERVER_URL: `http://localhost:${vitePort}`,
+    VITE_DEV_SERVER_URL: devServerUrl,
     CRAFT_CONFIG_DIR: process.env.CRAFT_CONFIG_DIR || "",
     CRAFT_APP_NAME: process.env.CRAFT_APP_NAME || "Selection",
     CRAFT_DEEPLINK_SCHEME: process.env.CRAFT_DEEPLINK_SCHEME || "craftagents",
@@ -430,11 +353,7 @@ async function main(): Promise<void> {
   // Build MCP servers for Codex sessions
   await buildMcpServers();
 
-  const vitePort = process.env.CRAFT_VITE_PORT || "5173";
   const oauthDefines = getOAuthDefines();
-
-  // Kill any existing process on the Vite port
-  await killProcessOnPort(vitePort);
 
   // =========================================================
   // PHASE 1: Initial build (one-shot, wait for completion)
@@ -528,16 +447,23 @@ async function main(): Promise<void> {
   const processes: Subprocess[] = [];
   const esbuildContexts: esbuild.BuildContext[] = [];
 
-  // 1. Vite dev server (strictPort ensures we don't silently switch ports)
+  // Run Vite in Node and wait for the URL from this specific server.
+  const ready = Promise.withResolvers<string>();
   const viteProc = spawn({
-    cmd: [VITE_BIN, "dev", "--config", "apps/electron/vite.config.ts", "--port", vitePort, "--strictPort"],
+    cmd: ["node", join(ROOT_DIR, "scripts/electron-dev-vite.mjs")],
     cwd: ROOT_DIR,
-    stdin: "ignore",
     stdout: "inherit",
     stderr: "inherit",
-    env: process.env as Record<string, string>,
+    serialization: "json",
+    ipc(url) {
+      if (typeof url === "string") ready.resolve(url);
+    },
+    onExit(_proc, exitCode) {
+      ready.reject(new Error(`Vite exited before it was ready (code ${exitCode})`));
+    },
   });
   processes.push(viteProc);
+  const devServerUrl = await ready.promise;
 
   // 2. Main process watcher (using esbuild watch API)
   const mainContext = await esbuild.context({
@@ -591,7 +517,7 @@ async function main(): Promise<void> {
     stdin: "ignore",
     stdout: "inherit",
     stderr: "inherit",
-    env: getElectronEnv(),
+    env: getElectronEnv(devServerUrl),
   });
   processes.push(electronProc);
 
