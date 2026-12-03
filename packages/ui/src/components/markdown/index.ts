@@ -8,8 +8,10 @@ export { preprocessLinks, detectLinks, hasLinks, isFilePathTarget } from './link
 export {
   resolveMarkdownLinkTarget,
   classifyMarkdownLinkTarget,
+  classifyLocalPathTarget,
   decodeFilePath,
   type ResolvedMarkdownLinkTarget,
+  type LocalPathTargetClassification,
 } from './link-target'
 export { CollapsibleSection } from './CollapsibleSection'
 export { CollapsibleMarkdownProvider, useCollapsibleMarkdown } from './CollapsibleMarkdownContext'

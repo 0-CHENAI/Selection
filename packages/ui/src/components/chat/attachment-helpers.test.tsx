@@ -43,4 +43,12 @@ describe('file type icons (#407)', () => {
       expect(markup).toContain('aria-hidden="true"')
     }
   })
+
+  test('renders a dedicated folder icon when isDirectory is true', () => {
+    expect(getFileIconKind({ fileName: 'outputs', isDirectory: true })).toBe('folder')
+    expect(getFileIconKind({ fileName: 'archive.v1', isDirectory: true })).toBe('folder')
+    const markup = renderToStaticMarkup(<FileTypeIcon fileName="outputs" isDirectory className="size-4" />)
+    expect(markup).toContain('data-file-kind="folder"')
+    expect(markup).toContain('aria-hidden="true"')
+  })
 })

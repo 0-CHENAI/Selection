@@ -5,7 +5,7 @@
  * Used by both Electron app and web viewer.
  */
 
-import { File, FileCode, FileArchive, FileAudio, FileVideo, Image as ImageIcon } from 'lucide-react'
+import { File, FileCode, FileArchive, FileAudio, FileVideo, Folder, Image as ImageIcon } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import type { AttachmentType } from '@craft-agent/core'
 
@@ -179,10 +179,11 @@ export interface FileTypeIconProps {
   type?: AttachmentType
   mimeType?: string
   fileName?: string
+  isDirectory?: boolean
   className?: string
 }
 
-type FileIconKind = 'word' | 'excel' | 'powerpoint' | 'pdf' | 'latex' | 'markdown' | 'text' | 'image' | 'code' | 'archive' | 'audio' | 'video' | 'file'
+type FileIconKind = 'folder' | 'word' | 'excel' | 'powerpoint' | 'pdf' | 'latex' | 'markdown' | 'text' | 'image' | 'code' | 'archive' | 'audio' | 'video' | 'file'
 
 const ICON_EXTENSIONS: Partial<Record<FileIconKind, readonly string[]>> = {
   word: ['doc', 'docx', 'docm', 'dot', 'dotx', 'dotm', 'odt', 'rtf'],
@@ -200,7 +201,8 @@ const ICON_EXTENSIONS: Partial<Record<FileIconKind, readonly string[]>> = {
 }
 
 /** Filename first: text/plain and octet-stream often hide a more specific format. */
-export function getFileIconKind({ fileName, mimeType = '', type }: FileTypeIconProps): FileIconKind {
+export function getFileIconKind({ fileName, mimeType = '', type, isDirectory }: FileTypeIconProps): FileIconKind {
+  if (isDirectory) return 'folder'
   const basename = fileName?.split(/[/\\]/).pop() ?? ''
   const dot = basename.lastIndexOf('.')
   const extension = dot > 0 ? basename.slice(dot + 1).toLowerCase() : ''
@@ -247,7 +249,7 @@ export function FileTypeIcon(props: FileTypeIconProps) {
       </svg>
     )
   }
-  const Icon = { image: ImageIcon, code: FileCode, archive: FileArchive, audio: FileAudio, video: FileVideo, file: File }[kind as Exclude<FileIconKind, keyof typeof DOCUMENT_MARKS>]
+  const Icon = { folder: Folder, image: ImageIcon, code: FileCode, archive: FileArchive, audio: FileAudio, video: FileVideo, file: File }[kind as Exclude<FileIconKind, keyof typeof DOCUMENT_MARKS>]
   return <Icon className={className} aria-hidden="true" data-file-kind={kind} />
 }
 

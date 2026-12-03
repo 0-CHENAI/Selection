@@ -27,7 +27,7 @@ import { MarkdownPdfBlock } from './MarkdownPdfBlock'
 import { MarkdownDocBlock } from './MarkdownDocBlock'
 import { preprocessLinks } from './linkify'
 import { promoteBarePreviewBlocks } from './promote-preview-blocks'
-import { resolveMarkdownLinkTarget } from './link-target'
+import { classifyLocalPathTarget, resolveMarkdownLinkTarget } from './link-target'
 import remarkCollapsibleSections from './remarkCollapsibleSections'
 import { CollapsibleSection } from './CollapsibleSection'
 import { useCollapsibleMarkdown } from './CollapsibleMarkdownContext'
@@ -236,11 +236,13 @@ function createComponents(
       const sanitized = trimmedHref ? defaultUrlTransform(trimmedHref) : ''
       const safeHref = sanitized ? sanitized : undefined
       const resolved = resolveMarkdownLinkTarget(trimmedHref)
-      let fileName = resolved.kind === 'file' ? resolved.path.replace(/\\/g, '/').split('/').pop() : undefined
-      if (!fileName && /^https?:\/\//i.test(trimmedHref)) {
+      let localTarget = resolved.kind === 'file' ? classifyLocalPathTarget(resolved.path) : undefined
+      if (!localTarget && /^https?:\/\//i.test(trimmedHref)) {
         try {
           const name = decodeURIComponent(new URL(trimmedHref).pathname.split('/').pop() ?? '')
-          if (/\.(?:docx?|docm|xlsx?|xlsm|pptx?|pptm|pdf|txt|md|markdown|png|jpe?g|gif|webp|svg|csv|rtf|odt|ods|odp)$/i.test(name)) fileName = name
+          if (/\.(?:docx?|docm|xlsx?|xlsm|pptx?|pptm|pdf|txt|md|markdown|png|jpe?g|gif|webp|svg|csv|rtf|odt|ods|odp)$/i.test(name)) {
+            localTarget = { name, isDirectory: false }
+          }
         } catch { /* Malformed URLs retain ordinary link rendering. */ }
       }
 
@@ -269,14 +271,18 @@ function createComponents(
         <a
           href={safeHref}
           onClick={handleClick}
-          title={fileName}
-          className={fileName
+          title={localTarget?.name}
+          className={localTarget
             ? 'markdown-file-link cursor-pointer font-bold [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
             : 'text-accent hover:underline cursor-pointer break-words'}
         >
-          {fileName ? (
+          {localTarget ? (
             <span aria-hidden="true" className="markdown-file-link-icon">
-              <FileTypeIcon fileName={fileName} className="size-full text-current dark:text-current" />
+              <FileTypeIcon
+                fileName={localTarget.name}
+                isDirectory={localTarget.isDirectory}
+                className="size-full text-current dark:text-current"
+              />
             </span>
           ) : (
             safeHref && /^https?:\/\//i.test(safeHref) && <WebsiteIcon key={safeHref} href={safeHref} />
