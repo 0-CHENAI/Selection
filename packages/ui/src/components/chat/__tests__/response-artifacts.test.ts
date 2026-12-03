@@ -9,6 +9,7 @@ import { PlatformProvider } from '../../../context/PlatformContext'
 import {
   canOpenLiveHtmlArtifact,
   extractDeliveredResponseArtifacts,
+  groupArtifactsByType,
   organizeArtifactShelf,
   resolveArtifactPrimaryAction,
   type ResponseArtifact,
@@ -109,7 +110,16 @@ it('keeps four file types inline and replaces the shelf with one panel trigger a
   expect(compact).not.toContain('summary.docx')
 })
 
-it('groups four supporting files next to a primary deliverable at the panel threshold', () => {
+it('groups panel files by format across folders and sorts numbered filenames naturally', () => {
+  const chapters = [10, 2, 1, 3, 4, 5, 6, 7, 8, 9].map(n => makeRow(`/${n % 2 ? 'a' : 'b'}/number${n}.md`))
+  const types = groupArtifactsByType([...chapters, makeRow('/a/overview.PDF'), makeRow('/b/notes.markdown')], 'zh-Hans')
+  expect(types.map(group => group.category)).toEqual(['pdf', 'markdown'])
+  expect(types[1]?.files.map(row => row.artifact.name)).toEqual([
+    'notes.markdown', ...Array.from({ length: 10 }, (_, i) => `number${i + 1}.md`),
+  ])
+})
+
+it('groups four supporting files next to a primary deliverable in the standalone shelf', () => {
   const rows = [makeRow('/results/summary.docx'), ...[1, 2, 3, 4].map(n => makeRow(`/results/chapters/ch-${n}.html`))]
   const organized = organizeArtifactShelf(rows)
   expect(organized.shelfItems.map(item => item.kind)).toEqual(['item', 'group'])

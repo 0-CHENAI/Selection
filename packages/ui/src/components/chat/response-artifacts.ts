@@ -76,6 +76,24 @@ export function artifactCategory(extension: string): ArtifactCategory {
   return 'other'
 }
 
+export function groupArtifactsByType(rows: readonly MergedArtifactRow[], locale?: string) {
+  const byType = new Map<ArtifactCategory, MergedArtifactRow[]>()
+  const collator = new Intl.Collator(locale, { numeric: true, sensitivity: 'base' })
+  for (const row of rows) {
+    const category = artifactCategory(row.artifact.extension)
+    const group = byType.get(category)
+    if (group) group.push(row)
+    else byType.set(category, [row])
+  }
+  return CATEGORY_ORDER.flatMap(category => {
+    const files = byType.get(category)
+    if (!files) return []
+    files.sort((a, b) => collator.compare(a.artifact.name, b.artifact.name)
+      || collator.compare(a.artifact.path, b.artifact.path))
+    return [{ category, files }]
+  })
+}
+
 export function canOpenLiveHtmlArtifact(
   artifact: Pick<ResponseArtifact, 'extension' | 'change'>,
   canOpenHtmlInBrowser?: boolean,

@@ -12,6 +12,7 @@ import {
   artifactPathKey,
   canOpenLiveHtmlArtifact,
   extractDeliveredResponseArtifacts,
+  groupArtifactsByType,
   organizeArtifactShelf,
   resolveArtifactPrimaryAction,
   type ArtifactCategory,
@@ -52,7 +53,7 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
   const { t } = useTranslation()
   const { onManageArtifact, onOpenFileExternal, onRevealInFinder, fileManagerName, canOpenHtmlInBrowser } = usePlatform()
   const supplements = useArtifactSupplements()
-  const [inlineExpanded, setExpanded] = React.useState(false)
+  const [expanded, setExpanded] = React.useState(false)
   const [viewMode, setViewMode] = React.useState<'grouped' | 'flat'>('grouped')
   const [activeCategory, setActiveCategory] = React.useState<'all' | ArtifactCategory>('all')
   const [visibleLimit, setVisibleLimit] = React.useState(EXPANDED_PAGE_SIZE)
@@ -93,12 +94,12 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
   }
 
   React.useLayoutEffect(() => {
-    if (wasExpanded.current && !inlineExpanded && sectionRef.current
+    if (wasExpanded.current && !expanded && sectionRef.current
       && sectionRef.current.getBoundingClientRect().top < 0) {
       sectionRef.current.scrollIntoView({ block: 'start' })
     }
-    wasExpanded.current = inlineExpanded
-  }, [inlineExpanded])
+    wasExpanded.current = expanded
+  }, [expanded])
 
   const mergedRows = React.useMemo(
     () => mergeArtifactSupplements(artifacts, supplements, anchors, mode),
@@ -115,34 +116,19 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
     return map
   }, [versions])
 
-  const organized = React.useMemo(
-    () => organizeArtifactShelf(mergedRows, { responseText: mode === 'settled' ? responseText : undefined }),
-    [mergedRows, responseText, mode],
-  )
-
-  const effectiveCategory: 'all' | ArtifactCategory = activeCategory === 'all'
-    || organized.categories.some(item => item.category === activeCategory)
-    ? activeCategory
-    : 'all'
-
-  const filteredFlatRows = React.useMemo(() => {
-    if (effectiveCategory === 'all') return organized.orderedRows
-    return organized.orderedRows.filter(row => artifactCategory(row.artifact.extension) === effectiveCategory)
-  }, [organized.orderedRows, effectiveCategory])
-
-  const totalCount = organized.orderedRows.length
+  const totalCount = mergedRows.length
   const useSidePanel = panel !== null && totalCount > INLINE_ARTIFACT_LIMIT
   const panelOpen = useSidePanel && panel.activeId === listId
-  const expanded = useSidePanel ? panelOpen : inlineExpanded
+  const organized = React.useMemo(
+    () => useSidePanel ? null : organizeArtifactShelf(mergedRows, { responseText: mode === 'settled' ? responseText : undefined }),
+    [useSidePanel, mergedRows, responseText, mode],
+  )
   const closePanel = panel?.close
   React.useEffect(() => {
     if (panelOpen) return () => closePanel?.(listId)
   }, [panelOpen, closePanel, listId])
 
   if (!totalCount) return null
-  const showCategoryFilters = expanded && totalCount > INLINE_ARTIFACT_LIMIT && organized.categories.length >= 2
-  const showFlatMode = expanded && (viewMode === 'flat' || effectiveCategory !== 'all' || !organized.hasGroups)
-
   const toggleGroup = (groupId: string) => {
     setOpenGroupIds(previous => {
       const next = new Set(previous)
@@ -240,7 +226,7 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
               </button>
             </TooltipTrigger>
             <TooltipContent className="max-w-[min(28rem,calc(100vw-2rem))] break-all">
-              {artifact.name}
+              {useSidePanel ? artifact.path : artifact.name}
             </TooltipContent>
           </Tooltip>
           {(onOpenArtifact || onOpenFileExternal || onRevealInFinder || (isLiveHtml && onOpenFile)) && (
@@ -265,6 +251,33 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
       </li>
     )
   }
+
+  if (useSidePanel) {
+    const trigger = (
+      <div className="px-2.5 pb-3">
+        <button ref={triggerRef} type="button" aria-expanded={panelOpen} aria-controls={panelOpen ? listId : undefined}
+          data-artifact-escape={panelOpen ? '' : undefined}
+          onClick={() => panelOpen ? panel.close(listId) : panel.open(listId, triggerRef)}
+          className="-ml-2 inline-flex items-center gap-2 rounded-lg bg-foreground/[0.04] px-2 py-1.5 text-xs text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+          <Files aria-hidden="true" className="size-4" />
+          {t('chat.artifacts')} <span className="tabular-nums">{totalCount}</span>
+        </button>
+      </div>
+    )
+    if (!panelOpen || !panel.target) return trigger
+    return <>{trigger}{createPortal(
+      <TooltipProvider>
+        <ArtifactTypeList id={listId} rows={mergedRows} renderCard={renderArtifactCard} />
+      </TooltipProvider>, panel.target,
+    )}</>
+  }
+
+  if (!organized) return null
+  const effectiveCategory = organized.categories.some(item => item.category === activeCategory) ? activeCategory : 'all'
+  const filteredFlatRows = effectiveCategory === 'all' ? organized.orderedRows
+    : organized.orderedRows.filter(row => artifactCategory(row.artifact.extension) === effectiveCategory)
+  const showCategoryFilters = expanded && totalCount > INLINE_ARTIFACT_LIMIT && organized.categories.length >= 2
+  const showFlatMode = expanded && (viewMode === 'flat' || effectiveCategory !== 'all' || !organized.hasGroups)
 
   const renderGroupCard = (group: ArtifactFolderGroup, listItemClass: string) => {
     const isGroupOpen = openGroupIds.has(group.id)
@@ -320,8 +333,7 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
     )
   }
 
-  const fileLayoutClass = useSidePanel ? 'min-w-0 basis-full'
-    : 'min-w-0 grow basis-full @[400px]/artifacts:basis-[calc((100%-0.5rem)/2)] @[560px]/artifacts:basis-[calc((100%-1rem)/3)] @[720px]/artifacts:basis-[calc((100%-1.5rem)/4)]'
+  const fileLayoutClass = 'min-w-0 grow basis-full @[400px]/artifacts:basis-[calc((100%-0.5rem)/2)] @[560px]/artifacts:basis-[calc((100%-1rem)/3)] @[720px]/artifacts:basis-[calc((100%-1.5rem)/4)]'
   const responsiveItemClass = (index: number) => cn(
     fileLayoutClass,
     !expanded && index > 0 && (
@@ -343,33 +355,20 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
         .filter((item): item is ArtifactFolderGroup => item.kind === 'group' && openGroupIds.has(item.id))
     : []
 
-  const showExpandToggle = !useSidePanel && totalCount > 1
+  const showExpandToggle = totalCount > 1
 
-  const trigger = useSidePanel && (
-    <div className="px-2.5 pb-3">
-      <button ref={triggerRef} type="button" aria-expanded={panelOpen} aria-controls={panelOpen ? listId : undefined}
-        data-artifact-escape={panelOpen ? '' : undefined}
-        onClick={() => panelOpen ? panel.close(listId) : panel.open(listId, triggerRef)}
-        className="-ml-2 inline-flex items-center gap-2 rounded-lg bg-foreground/[0.04] px-2 py-1.5 text-xs text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
-        <Files aria-hidden="true" className="size-4" />
-        {t('chat.artifacts')} <span className="tabular-nums">{totalCount}</span>
-      </button>
-    </div>
-  )
-  if (useSidePanel && (!panelOpen || !panel.target)) return trigger
-
-  const shelf = (
+  return (
     <TooltipProvider>
       <section ref={sectionRef} aria-label={t('chat.artifacts')} className="@container/artifacts px-2.5 pb-3 pt-1">
         <div className="mb-2 flex items-center justify-between gap-2 empty:hidden">
-          {!useSidePanel && <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
             <span>{t('chat.artifacts')}</span>
             {totalCount > INLINE_ARTIFACT_LIMIT && (
               <span className="rounded-full bg-foreground/[0.06] px-1.5 py-px text-[11px] font-normal tabular-nums text-muted-foreground">
                 {totalCount}
               </span>
             )}
-          </div>}
+          </div>
           {expanded && organized.hasGroups && effectiveCategory === 'all' && (
             <div className="inline-flex items-center rounded-lg bg-foreground/[0.04] p-0.5 text-[11px]">
               <button
@@ -533,8 +532,41 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
       </section>
     </TooltipProvider>
   )
-  if (!useSidePanel || !panel.target) return shelf
-  return <>{trigger}{createPortal(shelf, panel.target)}</>
+}
+
+function ArtifactTypeList({ id, rows, renderCard }: {
+  id: string
+  rows: MergedArtifactRow[]
+  renderCard: (row: MergedArtifactRow, keySuffix: string, listItemClass: string) => React.ReactNode
+}) {
+  const { t, i18n } = useTranslation()
+  const groups = React.useMemo(() => groupArtifactsByType(rows, i18n.resolvedLanguage), [rows, i18n.resolvedLanguage])
+  const [limits, setLimits] = React.useState<Partial<Record<ArtifactCategory, number>>>({})
+  return (
+    <div id={id} className="space-y-4 px-1.5 pb-3">
+      {groups.map(({ category, files }) => {
+        const limit = limits[category] ?? GROUP_PAGE_SIZE
+        return (
+          <details key={category} open className="artifact-type-group">
+            <summary className="flex cursor-pointer items-center gap-2 rounded-md px-1 py-1.5 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-ring">
+              <span>{t(`chat.artifactCategory.${category}`)}</span>
+              <span className="font-normal tabular-nums text-muted-foreground">{files.length}</span>
+              <ChevronDown aria-hidden="true" className="ml-auto size-3.5 text-muted-foreground" />
+            </summary>
+            <ul className="mt-1 grid gap-1.5">
+              {files.slice(0, limit).map((row, index) => renderCard(row, `${category}-${index}`, 'min-w-0'))}
+            </ul>
+            {files.length > limit && (
+              <button type="button" onClick={() => setLimits(prev => ({ ...prev, [category]: limit + GROUP_PAGE_SIZE }))}
+                className="mt-2 rounded px-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+                {t('chat.artifactShowMore', { count: files.length - limit })}
+              </button>
+            )}
+          </details>
+        )
+      })}
+    </div>
+  )
 }
 
 /** Live file row for a turn whose reply card is not showing the deliverable shelf. */
