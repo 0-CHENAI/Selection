@@ -320,8 +320,10 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
     )
   }
 
-  const responsiveItemClass = (index: number) => useSidePanel ? 'min-w-0 basis-full' : cn(
-    'min-w-0 grow basis-full @[400px]/artifacts:basis-[calc((100%-0.5rem)/2)] @[560px]/artifacts:basis-[calc((100%-1rem)/3)] @[720px]/artifacts:basis-[calc((100%-1.5rem)/4)]',
+  const fileLayoutClass = useSidePanel ? 'min-w-0 basis-full'
+    : 'min-w-0 grow basis-full @[400px]/artifacts:basis-[calc((100%-0.5rem)/2)] @[560px]/artifacts:basis-[calc((100%-1rem)/3)] @[720px]/artifacts:basis-[calc((100%-1.5rem)/4)]'
+  const responsiveItemClass = (index: number) => cn(
+    fileLayoutClass,
     !expanded && index > 0 && (
       index === 1 ? 'hidden @[400px]/artifacts:block'
         : index === 2 ? 'hidden @[560px]/artifacts:block'
@@ -346,10 +348,8 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
   const trigger = useSidePanel && (
     <div className="px-2.5 pb-3">
       <button ref={triggerRef} type="button" aria-expanded={panelOpen} aria-controls={panelOpen ? listId : undefined}
-        onClick={() => panelOpen ? panel.close(listId) : panel.open(listId)}
-        onKeyDown={event => {
-          if (event.key === 'Escape' && panelOpen) panel.close(listId)
-        }}
+        data-artifact-escape={panelOpen ? '' : undefined}
+        onClick={() => panelOpen ? panel.close(listId) : panel.open(listId, triggerRef)}
         className="-ml-2 inline-flex items-center gap-2 rounded-lg bg-foreground/[0.04] px-2 py-1.5 text-xs text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
         <Files aria-hidden="true" className="size-4" />
         {t('chat.artifacts')} <span className="tabular-nums">{totalCount}</span>
@@ -466,7 +466,7 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
                 {visibleGroupRows.map((row, index) => renderArtifactCard(
                   row,
                   `${group.id}-${index}`,
-                  responsiveItemClass(index),
+                  fileLayoutClass,
                 ))}
               </ul>
               {remainingGroupRows > 0 && (
@@ -534,16 +534,7 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
     </TooltipProvider>
   )
   if (!useSidePanel || !panel.target) return shelf
-  return <>{trigger}{createPortal(
-    <div onKeyDown={event => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
-        event.stopPropagation()
-        panel.close(listId)
-        triggerRef.current?.focus()
-      }
-    }}>{shelf}</div>,
-    panel.target,
-  )}</>
+  return <>{trigger}{createPortal(shelf, panel.target)}</>
 }
 
 /** Live file row for a turn whose reply card is not showing the deliverable shelf. */

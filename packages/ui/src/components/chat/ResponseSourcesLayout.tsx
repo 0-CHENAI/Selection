@@ -6,16 +6,16 @@ import { useTranslation } from 'react-i18next'
 import { WebsiteIcon } from '../markdown/WebsiteIcon'
 import type { ResponseSource } from './response-sources'
 import { collectSourceMetadata, sourcePlainText, sourceUrlKey, type SourceToolMessage } from './source-metadata'
-import { SOURCE_PANEL_GAP_PX, isSourcesPanelShown, sourceColumnWidth } from './sources-panel'
+import { SOURCE_PANEL_GAP_PX, isArtifactEscapeTarget, isSourcesPanelShown, sourceColumnWidth } from './sources-panel'
 
 const SourcesPanelContext = React.createContext<((sources: ResponseSource[]) => void) | null>(null)
 export const useSourcesPanel = () => React.useContext(SourcesPanelContext)
 
-type ResponsePanel = { kind: 'sources'; sources: ResponseSource[] } | { kind: 'artifacts'; id: string }
+type ResponsePanel = { kind: 'sources'; sources: ResponseSource[] } | { kind: 'artifacts'; id: string; opener: React.RefObject<HTMLButtonElement | null> }
 interface ArtifactPanelHost {
   activeId: string | null
   target: HTMLDivElement | null
-  open: (id: string) => void
+  open: (id: string, opener: React.RefObject<HTMLButtonElement | null>) => void
   close: (id: string) => void
 }
 const ArtifactPanelContext = React.createContext<ArtifactPanelHost | null>(null)
@@ -40,13 +40,17 @@ export function ResponseSourcesLayout({ children, messages, onOpenUrl, renderHea
     setPanelPresent(true)
     setPanel({ kind: 'sources', sources: next })
   }, [])
-  const openArtifacts = React.useCallback((id: string) => {
+  const openArtifacts = React.useCallback((id: string, opener: React.RefObject<HTMLButtonElement | null>) => {
     setPanelPresent(true)
-    setPanel({ kind: 'artifacts', id })
+    setPanel({ kind: 'artifacts', id, opener })
   }, [])
   const closeArtifacts = React.useCallback((id: string) => {
     setPanel(current => current?.kind === 'artifacts' && current.id === id ? null : current)
   }, [])
+  const dismissPanel = () => {
+    if (panel?.kind === 'artifacts') panel.opener.current?.focus({ preventScroll: true })
+    setPanel(null)
+  }
   const activeArtifactId = panel?.kind === 'artifacts' ? panel.id : null
   const artifactHost = React.useMemo(() => ({
     activeId: activeArtifactId, target: artifactTarget, open: openArtifacts, close: closeArtifacts,
@@ -109,10 +113,16 @@ export function ResponseSourcesLayout({ children, messages, onOpenUrl, renderHea
   return (
     <SourcesPanelContext.Provider value={openSources}>
       <ArtifactPanelContext.Provider value={artifactHost}>
-        <div ref={layoutRef} data-source-layout={panelPresent && !suspended ? "open" : undefined} className="flex h-full min-h-0 min-w-0 overflow-x-auto">
+        <div ref={layoutRef} data-source-layout={panelPresent && !suspended ? "open" : undefined} className="flex h-full min-h-0 min-w-0 overflow-x-auto"
+          onKeyDown={event => {
+            if (event.key !== 'Escape' || panel?.kind !== 'artifacts' || !isArtifactEscapeTarget(event.target)) return
+            event.stopPropagation()
+            event.preventDefault()
+            dismissPanel()
+          }}>
           <div className={panelPresent && !suspended ? "min-w-[320px] flex-1 overflow-hidden rounded-[10px] bg-foreground-2 shadow-middle" : "min-w-[320px] flex-1"}>{children}</div>
           {columnMounted && renderedPanel && (
-            <motion.div className="relative flex h-full min-w-0 shrink-0 overflow-hidden" style={{ width: columnWidth }}>
+            <motion.div data-artifact-escape={shown && panel?.kind === 'artifacts' ? '' : undefined} className="relative flex h-full min-w-0 shrink-0 overflow-hidden" style={{ width: columnWidth }}>
             {/* Out of flow so a standalone sash margin cannot widen the seam past SOURCE_PANEL_GAP_PX. */}
             <ResizeHandle role="separator" aria-label={panelTitle} aria-orientation="vertical"
               aria-valuemin={Math.round(minWidth)} aria-valuemax={Math.round(maxWidth)} aria-valuenow={Math.round(panelWidth)} tabIndex={0}
@@ -140,13 +150,13 @@ export function ResponseSourcesLayout({ children, messages, onOpenUrl, renderHea
               }}
             >{ResizeHandle === 'div' && <span className="absolute left-1/2 top-1/2 h-20 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground/20 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />}</ResizeHandle>
             <div className="relative h-full min-w-0 flex-1 overflow-hidden" style={{ marginLeft: SOURCE_PANEL_GAP_PX }}>
-            <aside aria-labelledby={headingId} style={{ width: panelWidth }} className="absolute inset-y-0 right-0 flex h-full flex-col overflow-hidden rounded-[10px] bg-foreground-2 shadow-middle" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setPanel(null) } }}>
-              {renderHeader ? <div id={headingId}>{renderHeader(panelTitle, () => setPanel(null))}</div> : <div className="flex h-[42px] shrink-0 items-center justify-between px-3">
+            <aside aria-labelledby={headingId} style={{ width: panelWidth }} className="absolute inset-y-0 right-0 flex h-full flex-col overflow-hidden rounded-[10px] bg-foreground-2 shadow-middle" onKeyDown={event => { if (event.key === 'Escape' && panel?.kind === 'sources') { event.stopPropagation(); dismissPanel() } }}>
+              {renderHeader ? <div id={headingId}>{renderHeader(panelTitle, dismissPanel)}</div> : <div className="flex h-[42px] shrink-0 items-center justify-between px-3">
                 <h2 id={headingId} className="text-sm font-semibold">{panelTitle}</h2>
-                <button type="button" aria-label={t('common.close')} onClick={() => setPanel(null)} className="rounded p-1 text-muted-foreground hover:text-foreground"><X className="size-4" /></button>
+                <button type="button" aria-label={t('common.close')} onClick={dismissPanel} className="rounded p-1 text-muted-foreground hover:text-foreground"><X className="size-4" /></button>
               </div>}
               {renderedPanel.kind === 'artifacts' ? (
-                <div data-artifact-panel="" ref={setArtifactTarget} className="min-h-0 flex-1 overflow-y-auto p-2" />
+                <div key={renderedPanel.id} data-artifact-panel="" ref={setArtifactTarget} className="min-h-0 flex-1 overflow-y-auto p-2" />
               ) : <ol className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
                 {renderedPanel.sources.map(source => {
                   const detail = metadata.get(sourceUrlKey(source.url))

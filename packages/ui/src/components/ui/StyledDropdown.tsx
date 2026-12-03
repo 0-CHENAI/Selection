@@ -113,6 +113,7 @@ export const StyledDropdownMenuContent = React.forwardRef<
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
+        data-slot="dropdown-menu-content"
         ref={ref}
         sideOffset={sideOffset}
         className={cn(
