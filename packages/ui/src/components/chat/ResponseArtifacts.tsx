@@ -553,7 +553,7 @@ function ArtifactTypeList({ id, rows, renderCard }: {
               <span className="font-normal tabular-nums text-muted-foreground">{files.length}</span>
               <ChevronDown aria-hidden="true" className="ml-auto size-3.5 text-muted-foreground" />
             </summary>
-            <ul className="mt-1 grid gap-1.5">
+            <ul className="mt-1 grid grid-cols-1 gap-1.5">
               {files.slice(0, limit).map((row, index) => renderCard(row, `${category}-${index}`, 'min-w-0'))}
             </ul>
             {files.length > limit && (
