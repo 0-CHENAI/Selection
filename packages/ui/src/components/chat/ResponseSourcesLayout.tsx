@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { WebsiteIcon } from '../markdown/WebsiteIcon'
 import type { ResponseSource } from './response-sources'
 import { collectSourceMetadata, sourcePlainText, sourceUrlKey, type SourceToolMessage } from './source-metadata'
-import { SOURCE_PANEL_GAP_PX, isArtifactEscapeTarget, isSourcesPanelShown, sourceColumnWidth } from './sources-panel'
+import { SOURCE_PANEL_GAP_PX, canDismissArtifactPanel, isArtifactEscapeTarget, isSourcesPanelShown, sourceColumnWidth } from './sources-panel'
 
 const SourcesPanelContext = React.createContext<((sources: ResponseSource[]) => void) | null>(null)
 export const useSourcesPanel = () => React.useContext(SourcesPanelContext)
@@ -116,6 +116,7 @@ export function ResponseSourcesLayout({ children, messages, onOpenUrl, renderHea
         <div ref={layoutRef} data-source-layout={panelPresent && !suspended ? "open" : undefined} className="flex h-full min-h-0 min-w-0 overflow-x-auto"
           onKeyDown={event => {
             if (event.key !== 'Escape' || panel?.kind !== 'artifacts' || !isArtifactEscapeTarget(event.target)) return
+            if (!canDismissArtifactPanel(event.nativeEvent)) return
             event.stopPropagation()
             event.preventDefault()
             dismissPanel()

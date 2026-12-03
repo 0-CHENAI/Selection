@@ -4,7 +4,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { UsersRound, X } from 'lucide-react'
 import { useAtomValue, useSetAtom } from 'jotai'
 import { useTranslation } from 'react-i18next'
-import { isArtifactEscapeTarget } from '@craft-agent/ui/chat/sources-panel'
+import { forwardPreviewEscapeToPanel, isArtifactEscapeTarget } from '@craft-agent/ui/chat/sources-panel'
 import { ResponseSourcesLayout } from '@craft-agent/ui/chat'
 import { ChatDisplay } from '@/components/app-shell/ChatDisplay'
 import {
@@ -78,8 +78,7 @@ export function ChildSessionPreviewDialog({
         showCloseButton={false}
         portalContainer={container}
         onEscapeKeyDown={event => {
-          // Veto Radix's capture-phase dismissal and let the panel handle the bubbling key.
-          if (isArtifactEscapeTarget(event.target)) event.preventDefault()
+          if (isArtifactEscapeTarget(event.target)) forwardPreviewEscapeToPanel(event)
           else event.stopPropagation()
         }}
         onOpenAutoFocus={(event) => {
