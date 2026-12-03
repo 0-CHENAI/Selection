@@ -17,7 +17,9 @@ import { NativeMarkdownTable } from './NativeMarkdownTable'
 import { MarkdownDatatableBlock } from './MarkdownDatatableBlock'
 import { MarkdownSpreadsheetBlock } from './MarkdownSpreadsheetBlock'
 import { MarkdownHtmlBlock } from './MarkdownHtmlBlock'
+import { FileTypeIcon } from '../chat/attachment-helpers'
 import { WebsiteIcon } from './WebsiteIcon'
+import './markdown-file-link.css'
 import { MarkdownImage } from './MarkdownImage'
 import { MarkdownImageBlock } from './MarkdownImageBlock'
 import { MarkdownLatexBlock } from './MarkdownLatexBlock'
@@ -269,10 +271,16 @@ function createComponents(
           onClick={handleClick}
           title={fileName}
           className={fileName
-            ? 'cursor-pointer rounded-sm [overflow-wrap:anywhere] !text-inherit !underline decoration-foreground/35 decoration-1 underline-offset-[0.19em] transition-colors hover:!text-accent hover:decoration-current focus-visible:outline-2 focus-visible:outline-ring'
+            ? 'markdown-file-link cursor-pointer font-bold [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
             : 'text-accent hover:underline cursor-pointer break-words'}
         >
-          {!fileName && safeHref && /^https?:\/\//i.test(safeHref) && <WebsiteIcon key={safeHref} href={safeHref} />}
+          {fileName ? (
+            <span aria-hidden="true" className="markdown-file-link-icon">
+              <FileTypeIcon fileName={fileName} className="size-full text-current dark:text-current" />
+            </span>
+          ) : (
+            safeHref && /^https?:\/\//i.test(safeHref) && <WebsiteIcon key={safeHref} href={safeHref} />
+          )}
           {children}
         </a>
       )
