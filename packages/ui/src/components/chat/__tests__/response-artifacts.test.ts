@@ -9,12 +9,14 @@ import { PlatformProvider } from '../../../context/PlatformContext'
 import {
   canOpenLiveHtmlArtifact,
   extractDeliveredResponseArtifacts,
+  groupArtifactsByType,
   organizeArtifactShelf,
   resolveArtifactPrimaryAction,
   type ResponseArtifact,
 } from '../response-artifacts'
 import type { MergedArtifactRow } from '../artifact-supplements'
 import { ResponseArtifacts } from '../ResponseArtifacts'
+import { ResponseSourcesLayout } from '../ResponseSourcesLayout'
 
 it('shows every supported changed file without a link or a model selection', () => {
   const names = ['a.doc', 'b.DOCX', 'b.docm', 'b.dotx', 'b.rtf', 'c.ppt', 'd.PPTX', 'd.pptm', 'd.potx', 'd.ppsx',
@@ -89,6 +91,40 @@ function makeRow(path: string, supplement?: MergedArtifactRow['supplement']): Me
   }
   return { artifact, ...(supplement ? { supplement } : {}), synthetic: false }
 }
+
+it('keeps four file types inline and replaces the shelf with one panel trigger at five', async () => {
+  const i18n = i18next.createInstance()
+  await i18n.init({ lng: 'zh-Hans', resources: { 'zh-Hans': { translation: zhHans } } })
+  const rows = ['summary.docx', 'budget.xlsx', 'slides.pptx', 'notes.pdf', 'index.html'].map(name => makeRow(name))
+  const render = (count: number) => renderToStaticMarkup(React.createElement(I18nextProvider, { i18n },
+    React.createElement(ResponseSourcesLayout, { messages: [], children: React.createElement(ResponseArtifacts, {
+      artifacts: rows.slice(0, count).map(row => row.artifact),
+    }) }),
+  ))
+  const inline = render(4)
+  for (const kind of ['word', 'excel', 'powerpoint', 'pdf']) expect(inline).toContain(`data-file-kind="${kind}"`)
+  const compact = render(5)
+  expect(compact.match(/<button\b/g)).toHaveLength(1)
+  expect(compact).toContain('成果文件')
+  expect(compact).toContain('aria-expanded="false"')
+  expect(compact).not.toContain('summary.docx')
+})
+
+it('groups panel files by format across folders and sorts numbered filenames naturally', () => {
+  const chapters = [10, 2, 1, 3, 4, 5, 6, 7, 8, 9].map(n => makeRow(`/${n % 2 ? 'a' : 'b'}/number${n}.md`))
+  const types = groupArtifactsByType([...chapters, makeRow('/a/overview.PDF'), makeRow('/b/notes.markdown')], 'zh-Hans')
+  expect(types.map(group => group.category)).toEqual(['pdf', 'markdown'])
+  expect(types[1]?.files.map(row => row.artifact.name)).toEqual([
+    'notes.markdown', ...Array.from({ length: 10 }, (_, i) => `number${i + 1}.md`),
+  ])
+})
+
+it('groups four supporting files next to a primary deliverable in the standalone shelf', () => {
+  const rows = [makeRow('/results/summary.docx'), ...[1, 2, 3, 4].map(n => makeRow(`/results/chapters/ch-${n}.html`))]
+  const organized = organizeArtifactShelf(rows)
+  expect(organized.shelfItems.map(item => item.kind)).toEqual(['item', 'group'])
+  expect(organized.categories).toEqual([{ category: 'document', count: 1 }, { category: 'html', count: 4 }])
+})
 
 it('prioritizes linked deliverables and clusters large subdirectory batches into folder cards', () => {
   const rows: MergedArtifactRow[] = [

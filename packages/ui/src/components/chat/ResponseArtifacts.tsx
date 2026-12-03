@@ -1,17 +1,21 @@
 import * as React from 'react'
-import { AlertTriangle, ExternalLink, Folder, FolderOpen, ChevronDown, ChevronUp, Globe, Layers3, LoaderCircle } from 'lucide-react'
-import { useTranslation } from 'react-i18next'
+import { createPortal } from 'react-dom'
 import { FileTypeIcon } from './attachment-helpers'
+import { useArtifactPanel } from './ResponseSourcesLayout'
+import './response-artifact-card.css'
+import { AlertTriangle, Ellipsis, ExternalLink, Files, Folder, FolderOpen, ChevronDown, ChevronUp, Globe, Layers3, LoaderCircle } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 import { mergeArtifactSupplements, useArtifactSupplements, type MergedArtifactRow } from './artifact-supplements'
 import {
+  INLINE_ARTIFACT_LIMIT,
   artifactCategory,
   artifactPathKey,
   canOpenLiveHtmlArtifact,
   extractDeliveredResponseArtifacts,
+  groupArtifactsByType,
   organizeArtifactShelf,
   resolveArtifactPrimaryAction,
   type ArtifactCategory,
-  type ArtifactChange,
   type ArtifactFolderGroup,
   type ResponseArtifact,
 } from './response-artifacts'
@@ -20,16 +24,8 @@ import { DropdownMenu, DropdownMenuTrigger, StyledDropdownMenuContent, StyledDro
 import { cn } from '../../lib/utils'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../tooltip'
 
-const COLLAPSED_MAX_ITEMS = 4
 const EXPANDED_PAGE_SIZE = 24
 const GROUP_PAGE_SIZE = 20
-
-const CHANGE_CHIP: Record<ArtifactChange, string> = {
-  created: 'bg-[color-mix(in_oklab,var(--success)_14%,var(--background))] text-success',
-  modified: 'bg-[color-mix(in_oklab,var(--accent)_14%,var(--background))] text-accent',
-  deleted: 'bg-[color-mix(in_oklab,var(--destructive)_14%,var(--background))] text-destructive',
-  restored: 'bg-[color-mix(in_oklab,var(--info)_18%,var(--background))] text-info',
-}
 
 function officeAppName(extension: string): string | undefined {
   if (/^(docx?|docm|dotx?|dotm|rtf)$/.test(extension)) return 'Word'
@@ -69,6 +65,8 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
   const versionRequest = React.useRef(0)
   const listId = React.useId()
   const sectionRef = React.useRef<HTMLElement>(null)
+  const panel = useArtifactPanel()
+  const triggerRef = React.useRef<HTMLButtonElement>(null)
   const wasExpanded = React.useRef(false)
 
   const open = async (path: string, action: 'preview' | 'live' | 'external' | 'reveal' | 'versions', versionId?: string, artifactId?: string) => {
@@ -118,27 +116,19 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
     return map
   }, [versions])
 
+  const totalCount = mergedRows.length
+  const useSidePanel = panel !== null && totalCount > INLINE_ARTIFACT_LIMIT
+  const panelOpen = useSidePanel && panel.activeId === listId
   const organized = React.useMemo(
-    () => organizeArtifactShelf(mergedRows, { responseText: mode === 'settled' ? responseText : undefined }),
-    [mergedRows, responseText, mode],
+    () => useSidePanel ? null : organizeArtifactShelf(mergedRows, { responseText: mode === 'settled' ? responseText : undefined }),
+    [useSidePanel, mergedRows, responseText, mode],
   )
+  const closePanel = panel?.close
+  React.useEffect(() => {
+    if (panelOpen) return () => closePanel?.(listId)
+  }, [panelOpen, closePanel, listId])
 
-  const effectiveCategory: 'all' | ArtifactCategory = activeCategory === 'all'
-    || organized.categories.some(item => item.category === activeCategory)
-    ? activeCategory
-    : 'all'
-
-  const filteredFlatRows = React.useMemo(() => {
-    if (effectiveCategory === 'all') return organized.orderedRows
-    return organized.orderedRows.filter(row => artifactCategory(row.artifact.extension) === effectiveCategory)
-  }, [organized.orderedRows, effectiveCategory])
-
-  if (mergedRows.length === 0) return null
-
-  const totalCount = organized.orderedRows.length
-  const showCategoryFilters = expanded && totalCount >= 6 && organized.categories.length >= 2
-  const showFlatMode = expanded && (viewMode === 'flat' || effectiveCategory !== 'all' || !organized.hasGroups)
-
+  if (!totalCount) return null
   const toggleGroup = (groupId: string) => {
     setOpenGroupIds(previous => {
       const next = new Set(previous)
@@ -186,26 +176,25 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
       : typeof supplement.trailing === 'function'
         ? supplement.trailing(standardItems)
         : supplement.trailing
-    const shellClass = cn('relative flex min-w-0 items-center rounded-xl transition-colors hover:bg-foreground/[0.07] focus-within:bg-foreground/[0.07] has-[[data-state=open]]:bg-foreground/[0.07]', change === 'deleted' ? 'bg-[color-mix(in_oklab,var(--destructive)_7%,var(--background))]' : 'bg-foreground/[0.04]')
     return (
       <li key={artifact.path} className={listItemClass}>
-        <div data-testid={supplement?.testId} className={shellClass} onClick={supplement ? event => {
+        <div data-testid={supplement?.testId} className="artifact-card relative flex min-w-0 items-center" onClick={supplement ? event => {
           const target = event.target
           if (!(target instanceof Element) || target.closest('button, a, [role="menuitem"]')) return
           activate()
         } : undefined}>
           {supplement ? <>
-            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-xl px-3 py-2.5">
-              <button type="button" onClick={activate} aria-describedby={unavailable.has(artifact.path) ? `${listId}-error-${keySuffix}` : undefined} aria-label={`${t('common.open')} ${artifact.name}`} className="shrink-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                <FileTypeIcon fileName={artifact.name} className="size-6" />
+            <div className="flex min-w-0 flex-1 items-center gap-3 rounded-[inherit] px-3.5 py-3">
+              <button type="button" onClick={activate} aria-describedby={unavailable.has(artifact.path) ? `${listId}-error-${keySuffix}` : undefined} aria-label={`${t('common.open')} ${artifact.name}`} className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                <FileTypeIcon fileName={artifact.name} className="size-5 text-foreground/65 dark:text-foreground/65" />
               </button>
               <span className="min-w-0 flex-1">
                 <button type="button" onClick={activate} title={artifact.name} className="block w-full truncate text-left text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm">{artifact.name}</button>
-                <div className="mt-0.5 min-w-0 truncate text-xs leading-4 text-muted-foreground">{supplement.meta}</div>
+                <div className="mt-0.5 min-w-0 truncate text-xs leading-4 text-foreground/65">{supplement.meta}</div>
               </span>
             </div>
             {trailing}
-            {typeof supplement.progress === 'number' && <span aria-hidden="true" data-testid="artifact-row-progress" data-progress={String(Math.round(Math.max(0, Math.min(1, supplement.progress)) * 1000) / 1000)} className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden rounded-b-xl bg-foreground/10">
+            {typeof supplement.progress === 'number' && <span aria-hidden="true" data-testid="artifact-row-progress" data-progress={String(Math.round(Math.max(0, Math.min(1, supplement.progress)) * 1000) / 1000)} className="pointer-events-none absolute inset-x-4 bottom-0 h-[2px] overflow-hidden rounded-full bg-foreground/10">
               <span className="block h-full bg-accent" style={{ width: `${Math.max(0, Math.min(1, supplement.progress)) * 100}%` }} />
             </span>}
           </> : <>
@@ -217,28 +206,34 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
                 onClick={() => { void open(artifact.path, openAction, version?.versionId, version?.artifactId) }}
                 aria-describedby={unavailable.has(artifact.path) ? `${listId}-error-${keySuffix}` : undefined}
                 aria-label={`${change ? t(`chat.artifactChange.${change}`) : t('common.open')} ${artifact.name}`}
-                className="flex min-w-0 flex-1 items-center gap-2 rounded-xl px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
+                className="flex min-w-0 flex-1 items-center gap-3 rounded-[inherit] px-3.5 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
               >
-                <FileTypeIcon fileName={artifact.name} className="size-6" />
+                <FileTypeIcon fileName={artifact.name} className="size-5 text-foreground/65 dark:text-foreground/65" />
                 <span className="min-w-0 flex-1">
                   <span className={cn('block truncate text-sm font-medium', change === 'deleted' && 'text-muted-foreground line-through')}>{artifact.name}</span>
-                  <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                    <span>{artifact.extension.toUpperCase()}</span>
-                    {change && <span className={cn('inline-flex items-center rounded px-1 py-px text-[10px] font-medium', CHANGE_CHIP[change])}>{t(`chat.artifactChange.${change}`)}</span>}
-                    {version && <span className="inline-flex items-center gap-1"><Layers3 aria-hidden="true" className="size-3" />{t('chat.artifactVersions.version', { number: version.sessionOrdinal ?? version.ordinal })}</span>}
+                  <span className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5 text-[11px] leading-4 text-foreground/65">
+                    {artifact.extension && <span>{artifact.extension.toUpperCase()}</span>}
+                    {change && <>
+                      {artifact.extension && <span aria-hidden="true">·</span>}
+                      <span className={change === 'deleted' ? 'text-destructive' : undefined}>{t(`chat.artifactChange.${change}`)}</span>
+                    </>}
+                    {version && <>
+                      {(artifact.extension || change) && <span aria-hidden="true">·</span>}
+                      <span>{t('chat.artifactVersions.version', { number: version.sessionOrdinal ?? version.ordinal })}</span>
+                    </>}
                   </span>
                 </span>
               </button>
             </TooltipTrigger>
             <TooltipContent className="max-w-[min(28rem,calc(100vw-2rem))] break-all">
-              {artifact.name}
+              {useSidePanel ? artifact.path : artifact.name}
             </TooltipContent>
           </Tooltip>
           {(onOpenArtifact || onOpenFileExternal || onRevealInFinder || (isLiveHtml && onOpenFile)) && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <button type="button" aria-label={`${t('chat.artifactOpenWith')} ${artifact.name}`} aria-busy={openingVersion === artifact.path} className="mr-2 inline-flex shrink-0 items-center gap-1 border-0 bg-transparent px-1 py-2 text-xs text-muted-foreground shadow-none outline-none hover:text-foreground focus-visible:outline-none focus-visible:ring-0 focus-visible:text-foreground">
-                  {t('chat.artifactOpenWith')}{openingVersion === artifact.path ? <LoaderCircle aria-hidden="true" className="size-3 animate-spin motion-reduce:animate-none" /> : <ChevronDown aria-hidden="true" className="size-3" />}
+                <button type="button" aria-label={`${t('chat.artifactOpenWith')} ${artifact.name}`} aria-busy={openingVersion === artifact.path} title={t('chat.artifactOpenWith')} className="artifact-menu mr-3 inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-transparent text-muted-foreground hover:text-foreground data-[state=open]:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+                  {openingVersion === artifact.path ? <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" /> : <Ellipsis aria-hidden="true" className="size-4" />}
                 </button>
               </DropdownMenuTrigger>
               <StyledDropdownMenuContent align="end">
@@ -257,6 +252,33 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
     )
   }
 
+  if (useSidePanel) {
+    const trigger = (
+      <div className="px-2.5 pb-3">
+        <button ref={triggerRef} type="button" aria-expanded={panelOpen} aria-controls={panelOpen ? listId : undefined}
+          data-artifact-escape={panelOpen ? '' : undefined}
+          onClick={() => panelOpen ? panel.close(listId) : panel.open(listId, triggerRef)}
+          className="-ml-2 inline-flex items-center gap-2 rounded-lg bg-foreground/[0.04] px-2 py-1.5 text-xs text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+          <Files aria-hidden="true" className="size-4" />
+          {t('chat.artifacts')} <span className="tabular-nums">{totalCount}</span>
+        </button>
+      </div>
+    )
+    if (!panelOpen || !panel.target) return trigger
+    return <>{trigger}{createPortal(
+      <TooltipProvider>
+        <ArtifactTypeList id={listId} rows={mergedRows} renderCard={renderArtifactCard} />
+      </TooltipProvider>, panel.target,
+    )}</>
+  }
+
+  if (!organized) return null
+  const effectiveCategory = organized.categories.some(item => item.category === activeCategory) ? activeCategory : 'all'
+  const filteredFlatRows = effectiveCategory === 'all' ? organized.orderedRows
+    : organized.orderedRows.filter(row => artifactCategory(row.artifact.extension) === effectiveCategory)
+  const showCategoryFilters = expanded && totalCount > INLINE_ARTIFACT_LIMIT && organized.categories.length >= 2
+  const showFlatMode = expanded && (viewMode === 'flat' || effectiveCategory !== 'all' || !organized.hasGroups)
+
   const renderGroupCard = (group: ArtifactFolderGroup, listItemClass: string) => {
     const isGroupOpen = openGroupIds.has(group.id)
     const FolderIcon = isGroupOpen ? FolderOpen : Folder
@@ -265,10 +287,7 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
       <li key={group.id} className={listItemClass}>
         <div
           data-testid="artifact-folder-group"
-          className={cn(
-            'relative flex min-w-0 items-center rounded-xl transition-colors hover:bg-foreground/[0.07] focus-within:bg-foreground/[0.07]',
-            isGroupOpen ? 'bg-foreground/[0.07] ring-1 ring-border/60' : 'bg-foreground/[0.04]',
-          )}
+          className="artifact-card relative flex min-w-0 items-center"
         >
           <Tooltip>
             <TooltipTrigger asChild>
@@ -276,9 +295,9 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
                 type="button"
                 aria-expanded={isGroupOpen}
                 onClick={() => toggleGroup(group.id)}
-                className="flex min-w-0 flex-1 items-center gap-2 rounded-xl px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex min-w-0 flex-1 items-center gap-3 rounded-[inherit] px-3.5 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <FolderIcon aria-hidden="true" className="size-6 shrink-0 text-muted-foreground" />
+                <FolderIcon aria-hidden="true" strokeWidth={1.5} className="size-5 shrink-0 text-foreground/60" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium">{group.label}</span>
                   <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
@@ -314,8 +333,9 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
     )
   }
 
+  const fileLayoutClass = 'min-w-0 grow basis-full @[400px]/artifacts:basis-[calc((100%-0.5rem)/2)] @[560px]/artifacts:basis-[calc((100%-1rem)/3)] @[720px]/artifacts:basis-[calc((100%-1.5rem)/4)]'
   const responsiveItemClass = (index: number) => cn(
-    'min-w-0 grow basis-full @[400px]/artifacts:basis-[calc((100%-0.5rem)/2)] @[560px]/artifacts:basis-[calc((100%-1rem)/3)] @[720px]/artifacts:basis-[calc((100%-1.5rem)/4)]',
+    fileLayoutClass,
     !expanded && index > 0 && (
       index === 1 ? 'hidden @[400px]/artifacts:block'
         : index === 2 ? 'hidden @[560px]/artifacts:block'
@@ -323,7 +343,7 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
     ),
   )
 
-  const collapsedShelfItems = organized.shelfItems.slice(0, COLLAPSED_MAX_ITEMS)
+  const collapsedShelfItems = organized.shelfItems.slice(0, INLINE_ARTIFACT_LIMIT)
   const activeGroupedItems = expanded ? organized.shelfItems.slice(0, visibleLimit) : collapsedShelfItems
   const activeFlatItems = filteredFlatRows.slice(0, visibleLimit)
   const remainingCount = showFlatMode
@@ -340,10 +360,10 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
   return (
     <TooltipProvider>
       <section ref={sectionRef} aria-label={t('chat.artifacts')} className="@container/artifacts px-2.5 pb-3 pt-1">
-        <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="mb-2 flex items-center justify-between gap-2 empty:hidden">
           <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
             <span>{t('chat.artifacts')}</span>
-            {totalCount > COLLAPSED_MAX_ITEMS && (
+            {totalCount > INLINE_ARTIFACT_LIMIT && (
               <span className="rounded-full bg-foreground/[0.06] px-1.5 py-px text-[11px] font-normal tabular-nums text-muted-foreground">
                 {totalCount}
               </span>
@@ -413,9 +433,7 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
           </div>
         )}
 
-        {/* Container queries keep the row limit in sync; flex growth fills incomplete rows.
-            Shift by the chip's own padding so the file icon lines up with message actions. */}
-        <ul id={listId} className="-ml-3 flex flex-wrap gap-2">
+        <ul id={listId} className={cn('flex flex-wrap gap-2', totalCount === 1 && 'max-w-sm')}>
           {showFlatMode
             ? activeFlatItems.map((row, index) => renderArtifactCard(row, `flat-${index}`, responsiveItemClass(index)))
             : activeGroupedItems.map((item, index) => item.kind === 'group'
@@ -447,7 +465,7 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
                 {visibleGroupRows.map((row, index) => renderArtifactCard(
                   row,
                   `${group.id}-${index}`,
-                  'min-w-0 grow basis-full @[400px]/artifacts:basis-[calc((100%-0.5rem)/2)] @[560px]/artifacts:basis-[calc((100%-1rem)/3)] @[720px]/artifacts:basis-[calc((100%-1.5rem)/4)]',
+                  fileLayoutClass,
                 ))}
               </ul>
               {remainingGroupRows > 0 && (
@@ -487,7 +505,7 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
               if (next) {
                 // When every top-level card (featured + folder groups) is already shown in the collapsed row,
                 // "View all deliverables" opens the full file grid directly so the click immediately reveals files.
-                if (organized.hasGroups && organized.shelfItems.length <= COLLAPSED_MAX_ITEMS) {
+                if (organized.hasGroups && organized.shelfItems.length <= INLINE_ARTIFACT_LIMIT) {
                   setViewMode('flat')
                 }
               } else {
@@ -513,6 +531,41 @@ export function ResponseArtifacts({ artifacts, versions, responseText, onOpenFil
         )}
       </section>
     </TooltipProvider>
+  )
+}
+
+function ArtifactTypeList({ id, rows, renderCard }: {
+  id: string
+  rows: MergedArtifactRow[]
+  renderCard: (row: MergedArtifactRow, keySuffix: string, listItemClass: string) => React.ReactNode
+}) {
+  const { t, i18n } = useTranslation()
+  const groups = React.useMemo(() => groupArtifactsByType(rows, i18n.resolvedLanguage), [rows, i18n.resolvedLanguage])
+  const [limits, setLimits] = React.useState<Partial<Record<ArtifactCategory, number>>>({})
+  return (
+    <div id={id} className="space-y-4 px-1.5 pb-3">
+      {groups.map(({ category, files }) => {
+        const limit = limits[category] ?? GROUP_PAGE_SIZE
+        return (
+          <details key={category} open className="artifact-type-group">
+            <summary className="flex cursor-pointer items-center gap-2 rounded-md px-1 py-1.5 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-ring">
+              <span>{t(`chat.artifactCategory.${category}`)}</span>
+              <span className="font-normal tabular-nums text-muted-foreground">{files.length}</span>
+              <ChevronDown aria-hidden="true" className="ml-auto size-3.5 text-muted-foreground" />
+            </summary>
+            <ul className="mt-1 grid grid-cols-1 gap-1.5">
+              {files.slice(0, limit).map((row, index) => renderCard(row, `${category}-${index}`, 'min-w-0'))}
+            </ul>
+            {files.length > limit && (
+              <button type="button" onClick={() => setLimits(prev => ({ ...prev, [category]: limit + GROUP_PAGE_SIZE }))}
+                className="mt-2 rounded px-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+                {t('chat.artifactShowMore', { count: files.length - limit })}
+              </button>
+            )}
+          </details>
+        )
+      })}
+    </div>
   )
 }
 

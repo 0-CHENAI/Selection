@@ -1,9 +1,26 @@
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { SOURCE_PANEL_GAP_PX, isSourcesPanelShown, sourceColumnWidth } from '../sources-panel'
+import { SOURCE_PANEL_GAP_PX, canDismissArtifactPanel, forwardPreviewEscapeToPanel, isSourcesPanelShown, sourceColumnWidth } from '../sources-panel'
 
 describe('sources panel visibility helper', () => {
+  it('keeps a consumed Escape with the tooltip in both the chat and preview', () => {
+    const tooltipEscape = new Event('keydown', { cancelable: true })
+    tooltipEscape.preventDefault()
+    expect(canDismissArtifactPanel(tooltipEscape)).toBe(false)
+    forwardPreviewEscapeToPanel(tooltipEscape)
+    expect(canDismissArtifactPanel(tooltipEscape)).toBe(false)
+  })
+
+  it('allows a fresh Escape and accepts the preview handoff only once', () => {
+    const escape = new Event('keydown', { cancelable: true })
+    expect(canDismissArtifactPanel(escape)).toBe(true)
+    forwardPreviewEscapeToPanel(escape)
+    expect(escape.defaultPrevented).toBe(true)
+    expect(canDismissArtifactPanel(escape)).toBe(true)
+    expect(canDismissArtifactPanel(escape)).toBe(false)
+  })
+
   it('can hide an open column without forgetting that it was open', () => {
     expect(isSourcesPanelShown(true, false)).toBe(true)
     expect(isSourcesPanelShown(true, true)).toBe(false)

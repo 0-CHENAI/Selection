@@ -226,6 +226,7 @@
   "chat.artifactCategory.all": "Alle",
   "chat.artifactCategory.document": "Word",
   "chat.artifactCategory.html": "HTML",
+  "chat.artifactCategory.latex": "LaTeX",
   "chat.artifactCategory.markdown": "Markdown",
   "chat.artifactCategory.other": "Sonstige",
   "chat.artifactCategory.pdf": "PDF",

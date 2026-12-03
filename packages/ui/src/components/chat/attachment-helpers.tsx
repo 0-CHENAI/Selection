@@ -182,17 +182,18 @@ export interface FileTypeIconProps {
   className?: string
 }
 
-type FileIconKind = 'word' | 'excel' | 'powerpoint' | 'pdf' | 'markdown' | 'text' | 'image' | 'code' | 'archive' | 'audio' | 'video' | 'file'
+type FileIconKind = 'word' | 'excel' | 'powerpoint' | 'pdf' | 'latex' | 'markdown' | 'text' | 'image' | 'code' | 'archive' | 'audio' | 'video' | 'file'
 
 const ICON_EXTENSIONS: Partial<Record<FileIconKind, readonly string[]>> = {
-  word: ['doc', 'docx', 'docm', 'dot', 'dotx', 'odt', 'rtf'],
-  excel: ['xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'ods', 'csv', 'tsv'],
-  powerpoint: ['ppt', 'pptx', 'pptm', 'pps', 'ppsx', 'pot', 'potx', 'odp'],
+  word: ['doc', 'docx', 'docm', 'dot', 'dotx', 'dotm', 'odt', 'rtf'],
+  excel: ['xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'xltm', 'ods', 'csv', 'tsv'],
+  powerpoint: ['ppt', 'pptx', 'pptm', 'pps', 'ppsx', 'pot', 'potx', 'potm', 'ppsm', 'odp'],
   pdf: ['pdf'],
+  latex: ['tex', 'latex'],
   markdown: ['md', 'markdown', 'mdx'],
   text: ['txt', 'text', 'log'],
   image: ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp', 'tiff', 'tif', 'avif', 'heic', 'heif'],
-  code: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'py', 'rs', 'go', 'java', 'rb', 'swift', 'kt', 'c', 'cpp', 'h', 'hpp', 'cs', 'css', 'scss', 'less', 'html', 'vue', 'svelte', 'json', 'yaml', 'yml', 'toml', 'xml', 'sh', 'bash', 'zsh', 'fish', 'sql', 'graphql', 'proto', 'php'],
+  code: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'py', 'rs', 'go', 'java', 'rb', 'swift', 'kt', 'c', 'cpp', 'h', 'hpp', 'cs', 'css', 'scss', 'less', 'html', 'htm', 'vue', 'svelte', 'json', 'yaml', 'yml', 'toml', 'xml', 'sh', 'bash', 'zsh', 'fish', 'sql', 'graphql', 'proto', 'php'],
   archive: ['zip', 'rar', '7z', 'gz', 'tar'],
   audio: ['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a'],
   video: ['mp4', 'mov', 'avi', 'mkv', 'webm'],
@@ -222,7 +223,7 @@ export function getFileIconKind({ fileName, mimeType = '', type }: FileTypeIconP
   return 'file'
 }
 
-const DOCUMENT_MARKS = { word: 'W', excel: 'X', powerpoint: 'P', pdf: 'PDF', markdown: 'MD', text: 'TXT' } as const
+const DOCUMENT_MARKS = { word: 'W', excel: 'X', powerpoint: 'P', pdf: 'PDF', latex: 'TeX', markdown: 'MD', text: 'TXT' } as const
 
 /** Shared by mentions, attachments and the session file tree. */
 export function FileTypeIcon(props: FileTypeIconProps) {

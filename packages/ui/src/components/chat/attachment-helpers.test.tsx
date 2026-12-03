@@ -11,6 +11,8 @@ describe('file type icons (#407)', () => {
     ['说明.md', 'markdown'], ['说明.markdown', 'markdown'], ['页面.mdx', 'markdown'],
     ['说明.txt', 'text'], ['index.tsx', 'code'], ['backup.zip', 'archive'],
     ['录音.mp3', 'audio'], ['视频.mp4', 'video'], ['unknown.bin', 'file'],
+    ['slides.ppsm', 'powerpoint'], ['tpl.dotm', 'word'], ['tpl.xltm', 'excel'],
+    ['index.htm', 'code'], ['paper.tex', 'latex'], ['paper.latex', 'latex'],
     ['README', 'file'], ['/folder.pdf/README', 'file'], ['C:\\folder.docx\\README', 'file'],
   ] as const)('%s has a dedicated %s icon', (fileName, kind) => {
     expect(getFileIconKind({ fileName })).toBe(kind)
