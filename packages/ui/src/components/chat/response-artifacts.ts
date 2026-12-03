@@ -3,7 +3,7 @@ import type { MergedArtifactRow } from './artifact-supplements'
 
 export type ArtifactChange = 'created' | 'modified' | 'deleted' | 'restored'
 
-export type ArtifactCategory = 'presentation' | 'document' | 'spreadsheet' | 'pdf' | 'html' | 'markdown' | 'other'
+export type ArtifactCategory = 'presentation' | 'document' | 'spreadsheet' | 'pdf' | 'html' | 'markdown' | 'latex' | 'other'
 
 export interface ResponseArtifact {
   path: string
@@ -37,7 +37,7 @@ export interface OrganizedArtifactShelf {
   categories: Array<{ category: ArtifactCategory; count: number }>
 }
 
-export const SMART_GROUP_MIN_TOTAL = 6
+export const INLINE_ARTIFACT_LIMIT = 4
 export const SMART_GROUP_MIN_FOLDER_SIZE = 4
 
 const CATEGORY_ORDER: readonly ArtifactCategory[] = [
@@ -47,6 +47,7 @@ const CATEGORY_ORDER: readonly ArtifactCategory[] = [
   'pdf',
   'html',
   'markdown',
+  'latex',
   'other',
 ]
 
@@ -71,6 +72,7 @@ export function artifactCategory(extension: string): ArtifactCategory {
   if (ext === 'pdf') return 'pdf'
   if (/^html?$/.test(ext)) return 'html'
   if (/^(md|markdown)$/.test(ext)) return 'markdown'
+  if (ext === 'tex' || ext === 'latex') return 'latex'
   return 'other'
 }
 
@@ -247,6 +249,7 @@ function formatWeight(category: ArtifactCategory): number {
     case 'pdf':
       return 20
     case 'html':
+    case 'latex':
     case 'other':
       return 10
     case 'markdown':
@@ -329,7 +332,7 @@ export function organizeArtifactShelf(
     .filter(category => (categoryCounts.get(category) ?? 0) > 0)
     .map(category => ({ category, count: categoryCounts.get(category)! }))
 
-  if (scored.length < SMART_GROUP_MIN_TOTAL) {
+  if (scored.length <= INLINE_ARTIFACT_LIMIT) {
     return {
       orderedRows,
       shelfItems: orderedRows.map(row => ({ kind: 'item', row, featured: true })),

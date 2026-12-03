@@ -15,6 +15,7 @@ import {
 } from '../response-artifacts'
 import type { MergedArtifactRow } from '../artifact-supplements'
 import { ResponseArtifacts } from '../ResponseArtifacts'
+import { ResponseSourcesLayout } from '../ResponseSourcesLayout'
 
 it('shows every supported changed file without a link or a model selection', () => {
   const names = ['a.doc', 'b.DOCX', 'b.docm', 'b.dotx', 'b.rtf', 'c.ppt', 'd.PPTX', 'd.pptm', 'd.potx', 'd.ppsx',
@@ -89,6 +90,31 @@ function makeRow(path: string, supplement?: MergedArtifactRow['supplement']): Me
   }
   return { artifact, ...(supplement ? { supplement } : {}), synthetic: false }
 }
+
+it('keeps four file types inline and replaces the shelf with one panel trigger at five', async () => {
+  const i18n = i18next.createInstance()
+  await i18n.init({ lng: 'zh-Hans', resources: { 'zh-Hans': { translation: zhHans } } })
+  const rows = ['summary.docx', 'budget.xlsx', 'slides.pptx', 'notes.pdf', 'index.html'].map(name => makeRow(name))
+  const render = (count: number) => renderToStaticMarkup(React.createElement(I18nextProvider, { i18n },
+    React.createElement(ResponseSourcesLayout, { messages: [], children: React.createElement(ResponseArtifacts, {
+      artifacts: rows.slice(0, count).map(row => row.artifact),
+    }) }),
+  ))
+  const inline = render(4)
+  for (const kind of ['word', 'excel', 'powerpoint', 'pdf']) expect(inline).toContain(`data-file-kind="${kind}"`)
+  const compact = render(5)
+  expect(compact.match(/<button\b/g)).toHaveLength(1)
+  expect(compact).toContain('成果文件')
+  expect(compact).toContain('aria-expanded="false"')
+  expect(compact).not.toContain('summary.docx')
+})
+
+it('groups four supporting files next to a primary deliverable at the panel threshold', () => {
+  const rows = [makeRow('/results/summary.docx'), ...[1, 2, 3, 4].map(n => makeRow(`/results/chapters/ch-${n}.html`))]
+  const organized = organizeArtifactShelf(rows)
+  expect(organized.shelfItems.map(item => item.kind)).toEqual(['item', 'group'])
+  expect(organized.categories).toEqual([{ category: 'document', count: 1 }, { category: 'html', count: 4 }])
+})
 
 it('prioritizes linked deliverables and clusters large subdirectory batches into folder cards', () => {
   const rows: MergedArtifactRow[] = [
