@@ -50,6 +50,26 @@ REL_TYPE_NOTES_MASTER = "http://schemas.openxmlformats.org/officeDocument/2006/r
 
 CT_SLIDE = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
 CT_NOTES = "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"
+CT_NOTES_MASTER = "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"
+CT_THEME = "application/vnd.openxmlformats-officedocument.theme+xml"
+
+CT_PRESENTATION_ORDER = (
+    "sldMasterIdLst",
+    "notesMasterIdLst",
+    "handoutMasterIdLst",
+    "sldIdLst",
+    "sldSz",
+    "notesSz",
+    "smartTags",
+    "embeddedFontLst",
+    "custShowLst",
+    "photoAlbum",
+    "custDataLst",
+    "kinsoku",
+    "defaultTextStyle",
+    "modifyVerifier",
+    "extLst",
+)
 
 MIME_BY_EXT = {
     "png": "image/png",
@@ -694,6 +714,18 @@ def _next_rel_num(rels_root: etree._Element) -> int:
     return mx + 1
 
 
+def _insert_in_presentation_order(pres_root: etree._Element, elem: etree._Element) -> None:
+    """Insert a direct child into <p:presentation> following ECMA-376 CT_Presentation XSD order."""
+    rank_map = {name: idx for idx, name in enumerate(CT_PRESENTATION_ORDER)}
+    target_rank = rank_map.get(etree.QName(elem).localname, len(CT_PRESENTATION_ORDER))
+    for idx, child in enumerate(pres_root):
+        child_rank = rank_map.get(etree.QName(child).localname, len(CT_PRESENTATION_ORDER))
+        if child_rank > target_rank:
+            pres_root.insert(idx, elem)
+            return
+    pres_root.append(elem)
+
+
 def _reset_sld_id_lst(pres_root: etree._Element) -> etree._Element:
     # Remove stale section lists / custom shows that reference deleted slide IDs (avoids PowerPoint repair)
     for bad_tag in ("p:custShowLst",):
@@ -711,13 +743,7 @@ def _reset_sld_id_lst(pres_root: etree._Element) -> etree._Element:
             sld_id_lst.remove(child)
     else:
         sld_id_lst = etree.Element(f"{{{NS['p']}}}sldIdLst")
-        # Insert right after sldMasterIdLst if present (OOXML schema order!)
-        master_lst = pres_root.find("p:sldMasterIdLst", NS)
-        if master_lst is not None:
-            idx = list(pres_root).index(master_lst) + 1
-            pres_root.insert(idx, sld_id_lst)
-        else:
-            pres_root.insert(0, sld_id_lst)
+        _insert_in_presentation_order(pres_root, sld_id_lst)
     return sld_id_lst
 
 
@@ -784,7 +810,11 @@ def _ensure_default_mime(ct_root: etree._Element, ext: str) -> None:
     )
 
 
-def _update_app_slide_count(files: dict[str, bytes], slide_count: int) -> None:
+def _update_app_slide_count(
+    files: dict[str, bytes],
+    slide_count: int,
+    notes_count: int | None = None,
+) -> None:
     if "docProps/app.xml" not in files:
         return
     try:
@@ -792,6 +822,10 @@ def _update_app_slide_count(files: dict[str, bytes], slide_count: int) -> None:
         slides_el = app.find("ep:Slides", NS)
         if slides_el is not None:
             slides_el.text = str(slide_count)
+        if notes_count is not None:
+            notes_el = app.find("ep:Notes", NS)
+            if notes_el is not None:
+                notes_el.text = str(notes_count)
         # Drop stale TitlesOfParts / HeadingPairs so PowerPoint does not show old sample slide titles
         for tag in ("ep:HeadingPairs", "ep:TitlesOfParts"):
             node = app.find(tag, NS)
@@ -802,14 +836,56 @@ def _update_app_slide_count(files: dict[str, bytes], slide_count: int) -> None:
         pass
 
 
+def _renumber_elements_and_remap_connectors(
+    elements: list[etree._Element],
+    start_id: int = 1,
+) -> int:
+    """Renumber p:cNvPr[@id] sequentially across elements and remap a:stCxn/a:endCxn within this group.
+
+    Connector endpoints whose original target shape is no longer present in `elements`
+    (for example a stripped sample shape or removed full-bleed backdrop) are detached
+    so they never dangle or accidentally attach to unrelated shapes after merging.
+    """
+    next_id = start_id
+    id_map: dict[str, str] = {}
+    for elem in elements:
+        for cnv in elem.iter(f"{{{NS['p']}}}cNvPr"):
+            old_id = cnv.get("id")
+            new_id = str(next_id)
+            next_id += 1
+            cnv.set("id", new_id)
+            if old_id and old_id not in id_map:
+                id_map[old_id] = new_id
+
+    for elem in elements:
+        for cxn_tag in (f"{{{NS['a']}}}stCxn", f"{{{NS['a']}}}endCxn"):
+            for cxn in list(elem.iter(cxn_tag)):
+                old_target = cxn.get("id")
+                if old_target and old_target in id_map:
+                    cxn.set("id", id_map[old_target])
+                else:
+                    parent = cxn.getparent()
+                    if parent is not None:
+                        parent.remove(cxn)
+    return next_id
+
+
 def _renumber_cnvpr_ids(sld_root: etree._Element) -> None:
     sp_tree = sld_root.find("p:cSld/p:spTree", NS)
     if sp_tree is None:
         return
-    next_id = 1
-    for cnv in sp_tree.iter(f"{{{NS['p']}}}cNvPr"):
-        cnv.set("id", str(next_id))
-        next_id += 1
+    nv_cnv = sp_tree.find("p:nvGrpSpPr/p:cNvPr", NS)
+    if nv_cnv is not None:
+        nv_cnv.set("id", "1")
+        start_id = 2
+    else:
+        start_id = 1
+    children = [
+        child
+        for child in sp_tree
+        if etree.QName(child).localname not in ("nvGrpSpPr", "grpSpPr")
+    ]
+    _renumber_elements_and_remap_connectors(children, start_id=start_id)
 
 
 def _scale_subtree(elem: etree._Element, sx: float, sy: float) -> None:
@@ -1050,35 +1126,16 @@ def _transplant_rel_and_part(
             _ensure_override(ct_root, f"/{dest_part}", src_override_ct)
 
         # Copy nested rels (e.g., chart -> embedded xlsx / style / colors), preserving original rIds inside child XML
-        src_child_rels = _rels_path_for(src_part)
-        if src_child_rels in svg_zf.namelist():
-            child_rels_root = etree.fromstring(svg_zf.read(src_child_rels))
-            new_child_rels = etree.Element(f"{{{NS['rel']}}}Relationships", nsmap={None: NS["rel"]})
-            c_rid_box = [1]
-            for crel in child_rels_root.findall("rel:Relationship", NS):
-                cinfo = {
-                    "id": crel.get("Id", ""),
-                    "type": crel.get("Type", ""),
-                    "target": crel.get("Target", ""),
-                    "target_mode": crel.get("TargetMode", ""),
-                }
-                _transplant_rel_and_part(
-                    svg_zf,
-                    src_part,
-                    cinfo,
-                    out_files,
-                    ct_root,
-                    svg_overrides,
-                    dest_part,
-                    new_child_rels,
-                    c_rid_box,
-                    slide_idx,
-                    copied_parts_map,
-                    preserve_rid=cinfo["id"] or None,
-                )
-            out_files[_rels_path_for(dest_part)] = etree.tostring(
-                new_child_rels, xml_declaration=True, encoding="UTF-8", standalone=True
-            )
+        _copy_nested_rels(
+            svg_zf,
+            src_part,
+            dest_part,
+            out_files,
+            ct_root,
+            svg_overrides,
+            slide_idx,
+            copied_parts_map,
+        )
 
     etree.SubElement(
         dest_rels_root,
@@ -1088,6 +1145,324 @@ def _transplant_rel_and_part(
         Target=_relative_target(dest_slide_part, dest_part),
     )
     return new_rid
+
+
+def _copy_nested_rels(
+    svg_zf: zipfile.ZipFile,
+    src_part: str,
+    dest_part: str,
+    out_files: dict[str, bytes],
+    ct_root: etree._Element,
+    svg_overrides: dict[str, str],
+    slide_idx: int,
+    copied_parts_map: dict[str, str],
+) -> None:
+    src_child_rels = _rels_path_for(src_part)
+    if src_child_rels not in svg_zf.namelist():
+        return
+    child_rels_root = etree.fromstring(svg_zf.read(src_child_rels))
+    new_child_rels = etree.Element(f"{{{NS['rel']}}}Relationships", nsmap={None: NS["rel"]})
+    c_rid_box = [_next_rel_num(child_rels_root)]
+    for crel in child_rels_root.findall("rel:Relationship", NS):
+        cinfo = {
+            "id": crel.get("Id", ""),
+            "type": crel.get("Type", ""),
+            "target": crel.get("Target", ""),
+            "target_mode": crel.get("TargetMode", ""),
+        }
+        _transplant_rel_and_part(
+            svg_zf,
+            src_part,
+            cinfo,
+            out_files,
+            ct_root,
+            svg_overrides,
+            dest_part,
+            new_child_rels,
+            c_rid_box,
+            slide_idx,
+            copied_parts_map,
+            preserve_rid=cinfo["id"] or None,
+        )
+    out_files[_rels_path_for(dest_part)] = etree.tostring(
+        new_child_rels, xml_declaration=True, encoding="UTF-8", standalone=True
+    )
+
+
+def _collect_slide_master_themes(files: dict[str, bytes]) -> set[str]:
+    """Return lowercased theme part paths used by any slideMaster (notesMaster must not share them)."""
+    themes: set[str] = set()
+    for key, raw in files.items():
+        if not re.match(r"^ppt/slideMasters/_rels/[^/]+\.rels$", key, re.IGNORECASE):
+            continue
+        try:
+            root = etree.fromstring(raw)
+        except Exception:
+            continue
+        src_master = f"ppt/slideMasters/{posixpath.basename(key)[:-5]}"
+        for rel in root.findall("rel:Relationship", NS):
+            if (rel.get("TargetMode") or "").lower() == "external":
+                continue
+            rtype = rel.get("Type", "")
+            if rtype == REL_TYPE_THEME or rtype.endswith("/theme"):
+                target = rel.get("Target", "")
+                if target:
+                    themes.add(_resolve_target(src_master, target).lower())
+    return themes
+
+
+def _allocate_independent_theme_part(
+    out_files: dict[str, bytes],
+    forbidden_lower: set[str],
+) -> str:
+    existing_lower = {k.lower() for k in out_files}
+    idx = 1
+    while True:
+        cand = f"ppt/theme/theme{idx}.xml"
+        low = cand.lower()
+        if low not in existing_lower and low not in forbidden_lower:
+            return cand
+        idx += 1
+
+
+def _find_existing_notes_master(
+    out_files: dict[str, bytes],
+    prels_root: etree._Element,
+) -> tuple[str, str]:
+    """Return (notes_master_part, presentation_rid) if the template already contains a notesMaster."""
+    for rel in prels_root.findall("rel:Relationship", NS):
+        if rel.get("Type") != REL_TYPE_NOTES_MASTER:
+            continue
+        if (rel.get("TargetMode") or "").lower() == "external":
+            continue
+        target = rel.get("Target", "")
+        if not target:
+            continue
+        cand = _resolve_target("ppt/presentation.xml", target)
+        if cand in out_files:
+            return cand, rel.get("Id", "")
+    for name in sorted(out_files):
+        if re.match(r"^ppt/notesMasters/notesMaster\d+\.xml$", name):
+            return name, ""
+    return "", ""
+
+
+def _find_svg_notes_master(svg_zf: zipfile.ZipFile, src_notes_part: str) -> str:
+    names = set(svg_zf.namelist())
+    for rel in _read_rels(svg_zf, src_notes_part).values():
+        if rel["type"] == REL_TYPE_NOTES_MASTER and rel["target_mode"].lower() != "external":
+            cand = _resolve_target(src_notes_part, rel["target"])
+            if cand in names:
+                return cand
+    for rel in _read_rels(svg_zf, "ppt/presentation.xml").values():
+        if rel["type"] == REL_TYPE_NOTES_MASTER and rel["target_mode"].lower() != "external":
+            cand = _resolve_target("ppt/presentation.xml", rel["target"])
+            if cand in names:
+                return cand
+    for name in sorted(names):
+        if re.match(r"^ppt/notesMasters/notesMaster\d+\.xml$", name):
+            return name
+    return ""
+
+
+def _ensure_notes_master_id_in_pres(pres_root: etree._Element, notes_master_rid: str) -> None:
+    nm_lst = pres_root.find("p:notesMasterIdLst", NS)
+    rid_attr = f"{{{NS['r']}}}id"
+    if nm_lst is None:
+        nm_lst = etree.Element(f"{{{NS['p']}}}notesMasterIdLst")
+        _insert_in_presentation_order(pres_root, nm_lst)
+    for child in nm_lst.findall("p:notesMasterId", NS):
+        if child.get(rid_attr) == notes_master_rid:
+            return
+    etree.SubElement(nm_lst, f"{{{NS['p']}}}notesMasterId", **{rid_attr: notes_master_rid})
+
+
+def _ensure_notes_sz_in_pres(pres_root: etree._Element, svg_zf: zipfile.ZipFile) -> None:
+    if pres_root.find("p:notesSz", NS) is not None:
+        return
+    cx, cy = "6858000", "9144000"
+    if "ppt/presentation.xml" in svg_zf.namelist():
+        try:
+            svg_pres = etree.fromstring(svg_zf.read("ppt/presentation.xml"))
+            src_sz = svg_pres.find("p:notesSz", NS)
+            if src_sz is not None:
+                cx = src_sz.get("cx") or cx
+                cy = src_sz.get("cy") or cy
+        except Exception:
+            pass
+    _insert_in_presentation_order(pres_root, etree.Element(f"{{{NS['p']}}}notesSz", cx=cx, cy=cy))
+
+
+def _ensure_notes_master_for_merge(
+    out_files: dict[str, bytes],
+    ct_root: etree._Element,
+    pres_root: etree._Element,
+    prels_root: etree._Element,
+    next_pres_rid_box: list[int],
+    svg_zf: zipfile.ZipFile,
+    svg_overrides: dict[str, str],
+    src_notes_part: str,
+    copied_parts_map: dict[str, str],
+    existing_notes_master: str,
+    existing_notes_master_rid: str,
+) -> tuple[str, str, bool]:
+    """Ensure the output package has a wired notesMaster with an independent theme.
+
+    When the template provides one, reuse it; otherwise import the foreground deck's
+    notesMaster and all of its dependencies (always allocating an independent theme
+    part so PowerPoint never fails with HRESULT 0x80070570).
+    """
+    if existing_notes_master:
+        nm_rid = existing_notes_master_rid
+        if not nm_rid:
+            nm_rid = f"rId{next_pres_rid_box[0]}"
+            next_pres_rid_box[0] += 1
+            etree.SubElement(
+                prels_root,
+                f"{{{NS['rel']}}}Relationship",
+                Id=nm_rid,
+                Type=REL_TYPE_NOTES_MASTER,
+                Target=_relative_target("ppt/presentation.xml", existing_notes_master),
+            )
+        _ensure_notes_master_id_in_pres(pres_root, nm_rid)
+        _ensure_notes_sz_in_pres(pres_root, svg_zf)
+        _ensure_override(ct_root, f"/{existing_notes_master}", CT_NOTES_MASTER)
+        return existing_notes_master, nm_rid, False
+
+    src_nm = _find_svg_notes_master(svg_zf, src_notes_part)
+    if not src_nm:
+        return "", "", False
+
+    existing_lower = {k.lower() for k in out_files}
+    nm_idx = 1
+    while f"ppt/notesMasters/notesMaster{nm_idx}.xml".lower() in existing_lower:
+        nm_idx += 1
+    dest_nm = f"ppt/notesMasters/notesMaster{nm_idx}.xml"
+    out_files[dest_nm] = svg_zf.read(src_nm)
+    _ensure_override(ct_root, f"/{dest_nm}", svg_overrides.get(f"/{src_nm}", CT_NOTES_MASTER))
+
+    slide_master_themes = _collect_slide_master_themes(out_files)
+    src_nm_rels = _read_rels(svg_zf, src_nm)
+    dest_nm_rels = etree.Element(f"{{{NS['rel']}}}Relationships", nsmap={None: NS["rel"]})
+    nm_rid_box = [
+        max(
+            (int(m.group(1)) for rid in src_nm_rels if (m := re.match(r"^rId(\d+)$", rid))),
+            default=0,
+        )
+        + 1
+    ]
+    svg_names = set(svg_zf.namelist())
+    nm_theme_map: dict[str, str] = {}
+    has_theme_rel = False
+
+    for rinfo in src_nm_rels.values():
+        rid = rinfo["id"]
+        rtype = rinfo["type"]
+        if rinfo["target_mode"].lower() == "external":
+            etree.SubElement(
+                dest_nm_rels,
+                f"{{{NS['rel']}}}Relationship",
+                Id=rid,
+                Type=rtype,
+                Target=rinfo["target"],
+                TargetMode="External",
+            )
+            continue
+
+        dep_src = _resolve_target(src_nm, rinfo["target"])
+        if dep_src not in svg_names:
+            continue
+
+        if rtype == REL_TYPE_THEME or rtype.endswith("/theme"):
+            if dep_src in nm_theme_map:
+                dest_theme = nm_theme_map[dep_src]
+            else:
+                dest_theme = _allocate_independent_theme_part(out_files, slide_master_themes)
+                out_files[dest_theme] = svg_zf.read(dep_src)
+                nm_theme_map[dep_src] = dest_theme
+                _ensure_override(ct_root, f"/{dest_theme}", svg_overrides.get(f"/{dep_src}", CT_THEME))
+                _copy_nested_rels(
+                    svg_zf,
+                    dep_src,
+                    dest_theme,
+                    out_files,
+                    ct_root,
+                    svg_overrides,
+                    0,
+                    copied_parts_map,
+                )
+            etree.SubElement(
+                dest_nm_rels,
+                f"{{{NS['rel']}}}Relationship",
+                Id=rid,
+                Type=rtype,
+                Target=_relative_target(dest_nm, dest_theme),
+            )
+            has_theme_rel = True
+        else:
+            _transplant_rel_and_part(
+                svg_zf,
+                src_nm,
+                rinfo,
+                out_files,
+                ct_root,
+                svg_overrides,
+                dest_nm,
+                dest_nm_rels,
+                nm_rid_box,
+                0,
+                copied_parts_map,
+                preserve_rid=rid or None,
+            )
+
+    if not has_theme_rel:
+        fallback_bytes: bytes | None = None
+        for cand in sorted(out_files):
+            if re.match(r"^ppt/theme/theme\d+\.xml$", cand):
+                fallback_bytes = out_files[cand]
+                break
+        if fallback_bytes is None:
+            for cand in sorted(svg_names):
+                if re.match(r"^ppt/theme/theme\d+\.xml$", cand):
+                    fallback_bytes = svg_zf.read(cand)
+                    break
+        if fallback_bytes is not None:
+            dest_theme = _allocate_independent_theme_part(out_files, slide_master_themes)
+            out_files[dest_theme] = fallback_bytes
+            _ensure_override(ct_root, f"/{dest_theme}", CT_THEME)
+            etree.SubElement(
+                dest_nm_rels,
+                f"{{{NS['rel']}}}Relationship",
+                Id=f"rId{_next_rel_num(dest_nm_rels)}",
+                Type=REL_TYPE_THEME,
+                Target=_relative_target(dest_nm, dest_theme),
+            )
+
+    out_files[_rels_path_for(dest_nm)] = etree.tostring(
+        dest_nm_rels, xml_declaration=True, encoding="UTF-8", standalone=True
+    )
+
+    # Prune any dangling notesMaster rels/ids left by malformed templates before registering the imported master
+    for rel in list(prels_root.findall("rel:Relationship", NS)):
+        if rel.get("Type") == REL_TYPE_NOTES_MASTER:
+            prels_root.remove(rel)
+    existing_nm_lst = pres_root.find("p:notesMasterIdLst", NS)
+    if existing_nm_lst is not None:
+        for child in list(existing_nm_lst):
+            existing_nm_lst.remove(child)
+
+    pres_nm_rid = f"rId{next_pres_rid_box[0]}"
+    next_pres_rid_box[0] += 1
+    etree.SubElement(
+        prels_root,
+        f"{{{NS['rel']}}}Relationship",
+        Id=pres_nm_rid,
+        Type=REL_TYPE_NOTES_MASTER,
+        Target=_relative_target("ppt/presentation.xml", dest_nm),
+    )
+    _ensure_notes_master_id_in_pres(pres_root, pres_nm_rid)
+    _ensure_notes_sz_in_pres(pres_root, svg_zf)
+    return dest_nm, pres_nm_rid, True
 
 
 def _write_zip(out_path: Path, files: dict[str, bytes]) -> None:
@@ -1182,16 +1557,12 @@ def merge_template(
         ct_root = etree.fromstring(out_files["[Content_Types].xml"])
         pres_root = etree.fromstring(out_files["ppt/presentation.xml"])
         prels_root = etree.fromstring(out_files["ppt/_rels/presentation.xml.rels"])
-        next_pres_rid = _next_rel_num(prels_root)
+        next_pres_rid_box = [_next_rel_num(prels_root)]
         sld_id_lst = _reset_sld_id_lst(pres_root)
 
-        has_tpl_notes_master = any(
-            re.match(r"^ppt/notesMasters/notesMaster\d+\.xml$", n) for n in out_files
-        )
-        tpl_notes_master = next(
-            (n for n in sorted(out_files) if re.match(r"^ppt/notesMasters/notesMaster\d+\.xml$", n)),
-            "",
-        )
+        tpl_notes_master, tpl_notes_master_rid = _find_existing_notes_master(out_files, prels_root)
+        notes_master_imported = False
+        notes_count = 0
 
         copied_parts_map: dict[str, str] = {}
         merged_summary: list[dict[str, Any]] = []
@@ -1293,9 +1664,23 @@ def merge_template(
                     )
                     dest_csld.insert(0, bg_copy)
 
-            # Transplant all SVG foreground DrawingML elements
+            # Renumber surviving template shapes & remap template-internal connectors before merging
+            dest_nv_cnv = dest_sp_tree.find("p:nvGrpSpPr/p:cNvPr", NS)
+            if dest_nv_cnv is not None:
+                dest_nv_cnv.set("id", "1")
+                next_shape_id = 2
+            else:
+                next_shape_id = 1
+            tpl_children = [
+                child
+                for child in dest_sp_tree
+                if etree.QName(child).localname not in ("nvGrpSpPr", "grpSpPr")
+            ]
+            next_shape_id = _renumber_elements_and_remap_connectors(tpl_children, start_id=next_shape_id)
+
+            # Transplant all SVG foreground DrawingML elements, remapping foreground connector targets separately
             svg_sp_tree = svg_sld.find("p:cSld/p:spTree", NS)
-            transplanted = 0
+            fg_elements: list[etree._Element] = []
             if svg_sp_tree is not None:
                 for child in svg_sp_tree:
                     tag = etree.QName(child).localname
@@ -1320,21 +1705,35 @@ def merge_template(
                         idx,
                         copied_parts_map,
                     )
-                    dest_sp_tree.append(cloned)
-                    transplanted += 1
+                    fg_elements.append(cloned)
+            next_shape_id = _renumber_elements_and_remap_connectors(fg_elements, start_id=next_shape_id)
+            for cloned in fg_elements:
+                dest_sp_tree.append(cloned)
+            transplanted = len(fg_elements)
 
-            # Copy speaker notes cleanly ONLY when the template has a notesMaster (zero 0x80070570 risk)
-            if has_tpl_notes_master:
-                for rel in svg_rels.values():
-                    if rel["type"] == REL_TYPE_NOTES:
-                        src_notes_part = _resolve_target(svg_sp, rel["target"])
-                        if src_notes_part in svg_zf.namelist():
+            # Preserve speaker notes, importing the foreground notesMaster (+ independent theme) if template lacks one
+            for rel in svg_rels.values():
+                if rel["type"] == REL_TYPE_NOTES:
+                    src_notes_part = _resolve_target(svg_sp, rel["target"])
+                    if src_notes_part in svg_zf.namelist():
+                        tpl_notes_master, tpl_notes_master_rid, imported_now = _ensure_notes_master_for_merge(
+                            out_files,
+                            ct_root,
+                            pres_root,
+                            prels_root,
+                            next_pres_rid_box,
+                            svg_zf,
+                            svg_overrides,
+                            src_notes_part,
+                            copied_parts_map,
+                            tpl_notes_master,
+                            tpl_notes_master_rid,
+                        )
+                        if imported_now:
+                            notes_master_imported = True
+                        if tpl_notes_master:
                             dest_notes_part = f"ppt/notesSlides/notesSlide{idx}.xml"
                             notes_root = etree.fromstring(svg_zf.read(src_notes_part))
-                            _renumber_cnvpr_ids(notes_root)
-                            out_files[dest_notes_part] = etree.tostring(
-                                notes_root, xml_declaration=True, encoding="UTF-8", standalone=True
-                            )
                             nrels = etree.Element(f"{{{NS['rel']}}}Relationships", nsmap={None: NS["rel"]})
                             etree.SubElement(
                                 nrels,
@@ -1350,6 +1749,31 @@ def merge_template(
                                 Type=REL_TYPE_NOTES_MASTER,
                                 Target=_relative_target(dest_notes_part, tpl_notes_master),
                             )
+                            extra_notes_rels = {
+                                rid: info
+                                for rid, info in _read_rels(svg_zf, src_notes_part).items()
+                                if info["type"] not in (REL_TYPE_SLIDE, REL_TYPE_NOTES_MASTER)
+                            }
+                            if extra_notes_rels:
+                                _remap_rel_attrs(
+                                    notes_root,
+                                    svg_zf,
+                                    src_notes_part,
+                                    extra_notes_rels,
+                                    {},
+                                    out_files,
+                                    ct_root,
+                                    svg_overrides,
+                                    dest_notes_part,
+                                    nrels,
+                                    [3],
+                                    idx,
+                                    copied_parts_map,
+                                )
+                            _renumber_cnvpr_ids(notes_root)
+                            out_files[dest_notes_part] = etree.tostring(
+                                notes_root, xml_declaration=True, encoding="UTF-8", standalone=True
+                            )
                             out_files[_rels_path_for(dest_notes_part)] = etree.tostring(
                                 nrels, xml_declaration=True, encoding="UTF-8", standalone=True
                             )
@@ -1363,14 +1787,14 @@ def merge_template(
                                 Target=_relative_target(dest_slide_part, dest_notes_part),
                             )
                             _ensure_override(ct_root, f"/{dest_notes_part}", CT_NOTES)
-                        break
+                            notes_count += 1
+                    break
 
             # Copy slide transition in valid OOXML CT_Slide order (before <p:timing> / <p:extLst>)
             svg_trans = svg_sld.find("p:transition", NS)
             if svg_trans is not None:
                 _insert_slide_transition(dest_sld, svg_trans)
 
-            _renumber_cnvpr_ids(dest_sld)
             out_files[dest_slide_part] = etree.tostring(
                 dest_sld, xml_declaration=True, encoding="UTF-8", standalone=True
             )
@@ -1379,8 +1803,8 @@ def merge_template(
             )
             _ensure_override(ct_root, f"/{dest_slide_part}", CT_SLIDE)
 
-            pres_rid = f"rId{next_pres_rid}"
-            next_pres_rid += 1
+            pres_rid = f"rId{next_pres_rid_box[0]}"
+            next_pres_rid_box[0] += 1
             etree.SubElement(
                 prels_root,
                 f"{{{NS['rel']}}}Relationship",
@@ -1404,7 +1828,7 @@ def merge_template(
                 }
             )
 
-        _update_app_slide_count(out_files, len(svg_slide_parts))
+        _update_app_slide_count(out_files, len(svg_slide_parts), notes_count=notes_count)
         out_files["[Content_Types].xml"] = etree.tostring(
             ct_root, xml_declaration=True, encoding="UTF-8", standalone=True
         )
@@ -1420,6 +1844,8 @@ def merge_template(
         "output": str(out_path),
         "template": str(template_path),
         "slide_count": len(merged_summary),
+        "notes_count": notes_count,
+        "notes_master_imported": notes_master_imported,
         "scale": {"x": round(sx, 4), "y": round(sy, 4)},
         "slides": merged_summary,
     }
