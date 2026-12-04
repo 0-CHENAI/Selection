@@ -353,7 +353,12 @@ describe('OfficeKitService unit behavior (queue, abort, passthrough, singleton)'
 
     let active = 0
     let maxObserved = 0
+    let bothOccupied = false
     const resolvers: Array<() => void> = []
+    let signalBothStarted!: () => void
+    const bothStarted = new Promise<void>(resolve => {
+      signalBothStarted = resolve
+    })
 
     const mockAdapter: LibreOfficeAdapter = {
       transport: 'node-bridge',
@@ -363,6 +368,10 @@ describe('OfficeKitService unit behavior (queue, abort, passthrough, singleton)'
       async renderPdf(req) {
         active += 1
         maxObserved = Math.max(maxObserved, active)
+        if (active === 2) {
+          bothOccupied = true
+          signalBothStarted()
+        }
         await new Promise<void>(resolveWait => resolvers.push(resolveWait))
         active -= 1
         writeFileSync(req.outputPath, await createTwoPagePdf())
@@ -388,8 +397,20 @@ describe('OfficeKitService unit behavior (queue, abort, passthrough, singleton)'
 
     const p1 = svc.renderPdf({ path: doc1 })
     const p2 = svc.renderPdf({ path: doc2 })
-    // Wait a tick for p1 and p2 to occupy both slots
-    await new Promise<void>(r => setTimeout(r, 20))
+    // Wait deterministically for p1 and p2 to occupy both slots (avoid fixed-timer flakes under CI load)
+    await Promise.race([
+      bothStarted,
+      p1.then(() => {
+        if (!bothOccupied) {
+          throw new Error('p1 settled before both concurrency slots were occupied')
+        }
+      }),
+      p2.then(() => {
+        if (!bothOccupied) {
+          throw new Error('p2 settled before both concurrency slots were occupied')
+        }
+      }),
+    ])
     expect(maxObserved).toBe(2)
 
     const ac = new AbortController()
