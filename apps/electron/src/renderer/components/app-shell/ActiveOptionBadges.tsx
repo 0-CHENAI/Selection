@@ -1,10 +1,13 @@
 import * as React from 'react'
 import { useTranslation } from "react-i18next"
 import { TOOLBAR_CONTROL_HEIGHT, TOOLBAR_SHELL_MAX, toolbarCapsuleFit } from '@craft-agent/ui/chat'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 import { applyOptimisticPermissionModeChange } from '@/lib/permission-mode-selection'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { Check, ChevronDown, FolderOpen } from 'lucide-react'
+import { useMessagingPlatformRuntime, useWeixinNotificationAction } from '@/hooks/useMessagingPlatformRuntime'
+import { navigate, routes } from '@/lib/navigate'
+import { Check, ChevronDown, CloudOff, CloudUpload, FolderOpen } from 'lucide-react'
 import { PERMISSION_MODE_CONFIG, PERMISSION_MODE_ORDER, type PermissionMode } from '@craft-agent/shared/agent/modes'
 import { ActiveTasksBar, type BackgroundTask } from './ActiveTasksBar'
 import type { TerminalOverlayData } from './TaskActionMenu'
@@ -20,7 +23,6 @@ import { MetadataBadge } from '@/components/ui/metadata-badge'
 import { openLabelLink } from '@/lib/open-label-link'
 import { SessionInfoPopover } from './SessionInfoPopover'
 import { SwarmToggle } from './input/SwarmToggle'
-import { OfficeCollaborationButton } from './input/OfficeCollaborationButton'
 
 // ============================================================================
 // Permission Mode Icon Component
@@ -44,6 +46,7 @@ function PermissionModeIcon({ mode, className }: { mode: PermissionMode; classNa
 }
 
 export interface ActiveOptionBadgesProps {
+  messagingWorkspaceId?: string
   /** Current permission mode */
   permissionMode?: PermissionMode
   /** Callback when permission mode changes */
@@ -118,6 +121,12 @@ function occupiedWidth(element: HTMLElement): number {
   }
   return Math.max(0, right - base)
 }
+
+const toolbarAccentSurface = 'bg-accent/5 text-accent'
+const toolbarNeutralSurface = 'bg-[color-mix(in_srgb,var(--background)_97%,var(--foreground)_3%)] text-foreground/80 shadow-minimal'
+
+const toolbarSurfaceMotion = 'motion-safe:transition-[background-color,color,box-shadow,scale] motion-safe:duration-200 motion-safe:ease-out motion-safe:enabled:active:scale-[0.97]'
+const toolbarIconMotion = 'col-start-1 row-start-1 size-full motion-safe:transition-[opacity,rotate,scale] motion-safe:duration-200 motion-safe:ease-out'
 
 function toolbarControlLayout(iconsOnly: boolean, side: 'permission' | 'files') {
   return cn(
@@ -232,6 +241,7 @@ interface ResolvedLabelEntry {
 }
 
 export function ActiveOptionBadges({
+  messagingWorkspaceId,
   permissionMode = 'ask',
   onPermissionModeChange,
   tasks = [],
@@ -338,6 +348,10 @@ export function ActiveOptionBadges({
           </div>
         )}
 
+        {messagingWorkspaceId && (
+          <UnattendedButton key={messagingWorkspaceId} workspaceId={messagingWorkspaceId} />
+        )}
+
         {/* Swarm replaces the workflow-state badge in the composer toolbar. */}
         {onSwarmEnabledChange && (
           <div className="shrink-0">
@@ -398,12 +412,11 @@ export function ActiveOptionBadges({
 
       </div>
 
-      {/* Right side: document collaboration and session files. */}
+      {/* Right side: session files. */}
       <div ref={rightRef} className={cn(
         "ml-auto flex max-w-full items-center justify-end gap-2",
         center ? "shrink-0 flex-nowrap" : "w-max flex-wrap",
       )}>
-        <OfficeCollaborationButton sessionId={sessionId} />
         <FilesPopoverButton sessionId={sessionId} sessionFolderPath={sessionFolderPath} iconsOnly={iconsOnly} />
       </div>
       <ToolbarWidthProbes permissionMode={permissionMode} />
@@ -506,9 +519,8 @@ function FilesPopoverButton({
   const label = t("chat.sessionInfo")
   const className = cn(
     toolbarControlLayout(iconsOnly, 'files'),
-    "outline-none select-none shadow-minimal",
-    "bg-[color-mix(in_srgb,var(--background)_97%,var(--foreground)_3%)]",
-    "text-foreground/80",
+    toolbarNeutralSurface,
+    "outline-none select-none",
     sessionId && "transition-colors hover:bg-foreground/5 data-[state=open]:bg-foreground/5",
     !sessionId && "disabled:cursor-default disabled:opacity-100",
   )
@@ -540,15 +552,71 @@ function FilesPopoverButton({
   )
 }
 
+function UnattendedButton({ workspaceId }: { workspaceId: string }) {
+  const { t } = useTranslation()
+  const runtime = useMessagingPlatformRuntime(workspaceId, 'weixin')
+  const { saving, setEnabled } = useWeixinNotificationAction()
+  const enabled = runtime.notifyOnCompletion === true
+  const label = t('settings.messaging.weixin.unattended')
+  const description = t(runtime.connected ? 'settings.messaging.weixin.unattendedDescription' : 'settings.messaging.weixin.connectFirst')
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          data-toolbar-unattended=""
+          aria-label={label}
+          aria-description={description}
+          aria-pressed={enabled}
+          disabled={saving}
+          className={cn(
+            toolbarControlLayout(true, 'permission'),
+            'select-none focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-wait',
+            toolbarSurfaceMotion,
+            enabled ? [toolbarAccentSurface, 'shadow-tinted'] : [toolbarNeutralSurface, 'hover:bg-foreground/5'],
+          )}
+          style={{ ...toolbarControlStyle(true), '--shadow-color': 'var(--accent-rgb)' } as React.CSSProperties}
+          onClick={() => runtime.connected ? void setEnabled(!enabled) : navigate(routes.view.settings('messaging'))}
+        >
+          <span aria-hidden="true" className="grid size-3.5 shrink-0">
+            <CloudOff className={cn(toolbarIconMotion, enabled && 'opacity-0 motion-safe:-rotate-12 motion-safe:scale-90')} />
+            <CloudUpload className={cn(toolbarIconMotion, !enabled && 'opacity-0 motion-safe:rotate-12 motion-safe:scale-90')} />
+          </span>
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="top" className="max-w-64">
+        <div className="font-medium">{label}</div>
+        <div className="mt-0.5 text-foreground/80">{description}</div>
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+// Stack the translated labels so a mode change never moves the adjacent controls.
+function PermissionModeLabel({ mode }: { mode: PermissionMode }) {
+  const { t } = useTranslation()
+  return (
+    <span aria-hidden="true" className="grid whitespace-nowrap">
+      {PERMISSION_MODE_ORDER.map(option => (
+        <span key={option} className={cn(
+          'col-start-1 row-start-1 motion-safe:transition-opacity motion-safe:duration-200 motion-safe:ease-out',
+          option !== mode && 'opacity-0',
+        )}>
+          {t(`mode.${option}`)}
+        </span>
+      ))}
+    </span>
+  )
+}
+
 function ToolbarWidthProbes({ permissionMode }: { permissionMode?: PermissionMode }) {
   const { t } = useTranslation()
-  const modeLabel = permissionMode ? t(`mode.${permissionMode}`) : ''
   const filesLabel = t('chat.sessionInfo')
   return (
     <div data-toolbar-measure="" className="pointer-events-none absolute left-0 top-0 -z-10 flex w-max flex-col items-start opacity-0" aria-hidden>
       <span data-toolbar-measure="perm-text" className={toolbarControlLayout(false, 'permission')} style={toolbarControlStyle(false)}>
         {permissionMode && <PermissionModeIcon mode={permissionMode} className="h-3.5 w-3.5 shrink-0" />}
-        <span className="whitespace-nowrap">{modeLabel}</span>
+        {permissionMode && <PermissionModeLabel mode={permissionMode} />}
         <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
       </span>
       <span data-toolbar-measure="perm-icon" className={toolbarControlLayout(true, 'permission')} style={toolbarControlStyle(true)}>
@@ -613,7 +681,7 @@ function PermissionModeDropdown({ permissionMode, onPermissionModeChange, sessio
       shadowVar: 'var(--permission-ask-rgb)',
     },
     'allow-all': {
-      className: 'bg-accent/5 text-accent',
+      className: toolbarAccentSurface,
       shadowVar: 'var(--accent-rgb)',
     },
   }
@@ -628,14 +696,22 @@ function PermissionModeDropdown({ permissionMode, onPermissionModeChange, sessio
           aria-label={t(`mode.${optimisticMode}`)}
           className={cn(
             toolbarControlLayout(iconsOnly, 'permission'),
-            "shadow-tinted outline-none select-none",
+            toolbarSurfaceMotion,
+            "shadow-tinted select-none focus-visible:outline-2 focus-visible:outline-ring",
             currentStyle.className
           )}
           style={{ ...toolbarControlStyle(iconsOnly), '--shadow-color': currentStyle.shadowVar } as React.CSSProperties}
         >
-          <PermissionModeIcon mode={optimisticMode} className="h-3.5 w-3.5 shrink-0" />
+          <span aria-hidden="true" className="grid size-3.5 shrink-0">
+            {PERMISSION_MODE_ORDER.map(mode => (
+              <PermissionModeIcon key={mode} mode={mode} className={cn(
+                toolbarIconMotion,
+                mode !== optimisticMode && 'opacity-0 motion-safe:rotate-12 motion-safe:scale-90',
+              )} />
+            ))}
+          </span>
           <span data-toolbar-label="" className={cn("flex items-center gap-1.5", iconsOnly && "hidden")}>
-            <span className="whitespace-nowrap">{t(`mode.${optimisticMode}`)}</span>
+            <PermissionModeLabel mode={optimisticMode} />
             <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
           </span>
         </button>

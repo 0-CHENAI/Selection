@@ -14,7 +14,7 @@ describe('draft chat header work-mode badge', () => {
   it('animates the composer PRO badge on same-session mode switch instead of hard-mounting it', () => {
     const badge = readFileSync(join(import.meta.dir, '../../components/app-shell/SessionModeBadge.tsx'), 'utf8')
     const input = readFileSync(join(import.meta.dir, '../../components/app-shell/input/FreeFormInput.tsx'), 'utf8')
-    expect(input).toContain('{!pptMode && <SessionModeBadge mode={workMode} />}')
+    expect(input).toContain('<SessionModeBadge mode={workMode} />')
     expect(badge).toContain('addSessionModeBadgeReveal')
     expect(badge).toContain('timeline.reverse()')
     expect(badge).toContain("mode === 'PRO'")

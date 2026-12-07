@@ -23,7 +23,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { expandPath } from '../../utils/paths.ts';
-import { resolveBundledOfficecliSkillRead } from '../../utils/officecli.ts';
 import {
   detectConfigFileType,
   detectAppConfigFileType,
@@ -38,9 +37,11 @@ import {
   type CliDomainNamespace,
 } from '../../config/cli-domains.ts';
 import { FEATURE_FLAGS } from '../../feature-flags.ts';
-import { pptVisualQaViolation } from '../ppt-visual-qa-policy.ts';
+import { i18n } from '../../i18n/index.ts';
+import en from '../../i18n/locales/en.json';
+import { extractSimpleCommandsStrict } from '../bash-validator.ts';
 import { complexToolCapability, complexCapabilityError, type WorkModeSession } from '../../sessions/work-mode.ts';
-import { SESSION_TOOL_NAMES } from '@craft-agent/session-tools-core';
+import { isGitHubShellWrite, SESSION_TOOL_NAMES } from '@craft-agent/session-tools-core';
 import { AGENTS_PLUGIN_NAME } from '../../skills/types.ts';
 import { GLOBAL_AGENT_SKILLS_DIR, PROJECT_AGENT_SKILLS_DIR, resolveBundledSkillMdPath } from '../../skills/storage.ts';
 import {
@@ -195,16 +196,6 @@ export function expandToolPaths(
     updatedInput = { ...(updatedInput || input), path: expandedPath };
   }
 
-  const withExpansions = updatedInput || input;
-  for (const key of ['file_path', 'path'] as const) {
-    const value = withExpansions[key];
-    if (typeof value !== 'string') continue;
-    const rewritten = resolveBundledOfficecliSkillRead(value);
-    if (!rewritten || rewritten === value) continue;
-    onDebug?.(`OfficeCLI skill path: ${value} → ${rewritten}`);
-    updatedInput = { ...(updatedInput || input), [key]: rewritten };
-  }
-
   return {
     modified: updatedInput !== null,
     input: updatedInput || input,
@@ -223,7 +214,7 @@ export function expandToolPaths(
  *   1. Workspace: {workspaceRoot}/skills/{slug}/ → plugin name from plugin.json
  *   2. Project:   {workingDir}/.agents/skills/{slug}/ → plugin name = ".agents"
  *   3. Global:    ~/.agents/skills/{slug}/ → plugin name = ".agents"
- *   4. Bundled:   app resources/skills/{slug}/ or officecli/<version>/skills/{slug}/ → plugin name = ".agents"
+ *   4. Bundled:   app resources/skills/{slug}/ → plugin name = ".agents"
  *
  * This function resolves the bare slug to the correct plugin prefix by checking
  * which directory actually contains the skill. It also handles re-qualifying
@@ -296,7 +287,7 @@ function resolveSkillPlugin(
     return `${workspaceSlug}:${bareSlug}`;
   }
 
-  // 3. Bundled: app resources/skills/{slug}/SKILL.md or officecli official skills
+  // 3. Bundled: app resources/skills/{slug}/SKILL.md
   if (resolveBundledSkillMdPath(bareSlug)) {
     return `${AGENTS_PLUGIN_NAME}:${bareSlug}`;
   }
@@ -744,13 +735,17 @@ function withPermissionModeContext(reason: string, sessionId: string, effectiveM
 }
 
 export function runPreToolUseChecks(ctx: PreToolUseInput): PreToolUseCheckResult {
-  const visualQaBlock = pptVisualQaViolation(
-    ctx.toolName,
-    ctx.input,
-    ctx.backendMetadata,
-    ctx.supportsImages,
-  );
-  if (visualQaBlock) return { type: 'block', reason: visualQaBlock };
+  // Route GitHub writes through the installation. Do not match quoted examples.
+  const command = ctx.input?.command;
+  if (ctx.toolName.toLowerCase() === 'bash' && typeof command === 'string' && /\b(?:gh|git)(?:\.exe)?\s/i.test(command)) {
+    const commands = extractSimpleCommandsStrict(command)
+      ?? (/\bgit(?:\.exe)?\b[^\n]*\b(?:commit|push)\b/i.test(command) ? [['git', 'push']] : []);
+    const githubWrite = commands.some(([executable, ...args]) =>
+      /(?:^|[\/\\])gh(?:\.exe)?$/i.test(executable ?? '')
+      && args.some((arg, i) => (arg === 'issue' && ['create', 'comment', 'close'].includes(args[i + 1] ?? '')) || (arg === 'pr' && args[i + 1] === 'create'))
+    );
+    if (githubWrite || isGitHubShellWrite(commands, ctx.workingDirectory ?? ctx.workspaceRootPath ?? process.cwd())) return { type: 'block', reason: (i18n.isInitialized && i18n.t('errors.githubAppWriteRequired')) || en['errors.githubAppWriteRequired'] };
+  }
 
   const capability = complexToolCapability(ctx.toolName);
   if (capability) {

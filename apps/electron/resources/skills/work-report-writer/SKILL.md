@@ -1,25 +1,37 @@
 ---
-name: 工作汇报
-description: "按当前记录整理日报、周报、月报和阶段总结，核对交付、数字、风险和下期计划。"
+name: work-report-writer
+description: 从当前工作记录整理日报、周报、月报和阶段总结，明确本期交付、结果依据、风险、依赖与下期计划，交付可编辑 Word。
+license: MIT
 ---
 
-# work-report-writer
+# 日报、周报与工作总结
 
-本文件是阶段 05 注册的工作汇报入口。完整方法在阶段 07 写入本目录；分册只在需要时读取。
+## 明确周期与读者
 
-按材料里的周期组织已经完成的交付、关键数字、风险和下一步。数字和结论只来自用户材料。材料没有给出的完成率、排名和承诺标为待确认。
+以用户指定的日期、周期和汇报对象组织内容。已提供的记录直接用于制作初稿，必要的缺失信息标为待确认。日报以当天交付和下一工作日安排为主，周报按工作主题合并多日记录，月报与阶段总结对照目标说明结果、原因和下一阶段安排。
 
-## 文件交付
+## 从记录形成结果
 
-当前用户材料提供事实，所选案例提供结构和版式。不要调用 Python，不要使用 python-docx、openpyxl 或 pandas。
+每项工作写清完成了什么、产出在哪里、当前状态和对业务的影响。完成、进行中、待确认和计划中分别登记。数量、比例与进度依据用户材料，计算时明确分子、分母、单位和统计周期。材料缺少进度时，呈现已完成环节和剩余条件。
 
-Word 且所选案例有原生 sampleFile：用 `office_template` → 一次 `office_template_write` 填写。交付靠宿主 7 项版式守卫；预览看产品内置 Office 预览。不要把 `view screenshot` 当交付前置。无案例或无原生样例时再读取 OfficeCLI 路由中的精简 Word 指南。
+提交、评审、上线、验收和客户使用分别记录实际完成的阶段。用户提供代码记录时，可在当前工具与权限范围内读取指定仓库和周期，再按工作主题汇总。将发现的材料与用户提供记录交叉核对。
 
-计算与校验调用会话工具 `office_business`（安装包内可用，不依赖仓库路径，也不调用 Python）。command 用 validate-minutes、metrics、quick-ratio、unit-economics、data-quality 或 infographic。本仓库里的 `packages/office-business-runtime` CLI 只用于开发对拍。不要使用 `load_workspace_dependencies`。
+## 按文种组织
 
-预览、PDF 和公式重算：Word 模板路径看内置预览。其他路径与 Excel 按阶段 02 的原生优先顺序选择步骤，宿主未接上时说明边界，不要假装已经导出：
-- PDF：已安装的 OfficeCLI exporter；否则在装了 Word 的 Windows 或 macOS 上用 Word 导出；再不行用 OfficeCLI HTML 加 Electron printToPDF。测试才用 TypeScript 分页替身。
-- 预览（非 Word 模板路径）：Windows 且装了 Word 或 PowerPoint 时用 OfficeCLI `view screenshot --render native`；否则用 Electron capturePage。
-- 公式：OfficeCLI 把 computedValue 写回 cachedValue。探测到 Excel 时再跑 CalculateFull 复核。只有没求出的格子才用 TypeScript 补算。
+- 日报：今日概览、今日交付、进行中与需协助事项、下一工作日计划。
+- 周报：本周结果、重点工作、问题与依赖、下周计划。
+- 月报和阶段总结：本期结论、目标与实际值、主要交付、问题与处理安排、下期计划、需要协调的支持。
 
-Excel 在 xlsx_recalculate 完成核对前，不要把缓存值当成已重算结果。交付文件写在工作区副本上，不覆盖案例原件和原始模板。不要用 OCR。
+风险写明影响、责任人、解决条件和当前状态。计划写明交付、负责人、时间和完成依据；未知日期保留待确认。目标、实际值、原因和计划使用一致口径，同一事项按主题汇总一次。
+
+少用形容词。先写结论，再写依据。数字必须能回到用户材料。
+
+## 复核与文件交付
+
+交付前核对周期、状态、数字、日期、责任人与交付依据；缺失字段统一标为「待确认」。
+
+需要输出为 Word / PPT / Excel 文档时，加载并使用 `office` 技能：使用内置 Python（`python-docx` / `python-pptx` / `openpyxl`）按上述结构生成可编辑文档（日报通常紧凑一页，长总结自然分页、重复表头、标题与正文相邻、同步设置 `w:eastAsia` 字体）；如有用户模板，复制到目标路径后保真修改且不覆盖原件；需要核对分页或版式时调用 `document_render` 进行视觉检查。
+
+## 来源与维护
+
+起点为开源 `work-report-writer`（保留原 MIT 许可），经重写完善材料整理、日期与进度口径及复核规则。

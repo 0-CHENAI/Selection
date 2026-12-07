@@ -2,8 +2,9 @@
  * Common build utilities shared across all platforms
  */
 
+import { PI_AUXILIARY_ENTRIES, verifyPiAuxiliaryEntries } from '../../packages/pi-agent-server/scripts/copy-runtime-assets';
 import { $ } from 'bun';
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 import {
   existsSync,
   mkdirSync,
@@ -13,7 +14,6 @@ import {
   cpSync,
   lstatSync,
   readdirSync,
-  readFileSync,
 } from 'fs';
 import { join, dirname } from 'path';
 import { createHash } from 'crypto';
@@ -43,36 +43,6 @@ export const BUN_VERSION = 'bun-v1.3.9';
  * Update this when upgrading uv. Check latest at: https://github.com/astral-sh/uv/releases
  */
 export const UV_VERSION = '0.10.6';
-
-interface OfficecliBuildManifest {
-  tag: string;
-  assets: Record<string, { name: string; url: string; sha256: string }>;
-}
-
-/** One reviewed manifest is the source of truth for runtime and build assets. */
-const OFFICECLI_MANIFEST = JSON.parse(readFileSync(
-  join(import.meta.dir, '../../apps/electron/resources/officecli/officecli-manifest.json'),
-  'utf8',
-)) as OfficecliBuildManifest;
-
-export const OFFICECLI_VERSION = OFFICECLI_MANIFEST.tag;
-const OFFICECLI_ASSET: Record<string, string> = Object.fromEntries(
-  Object.entries(OFFICECLI_MANIFEST.assets).map(([key, asset]) => [key, asset.name]),
-);
-const OFFICECLI_ASSET_URL: Record<string, string> = Object.fromEntries(
-  Object.entries(OFFICECLI_MANIFEST.assets).map(([key, asset]) => [key, asset.url]),
-);
-export const OFFICECLI_SHA256: Record<string, string> = Object.fromEntries(
-  Object.entries(OFFICECLI_MANIFEST.assets).map(([key, asset]) => [key, asset.sha256]),
-);
-
-/** Desktop installers that must ship officecli even when built on another host. */
-export const OFFICECLI_DESKTOP_TARGETS: Array<{ platform: Platform; arch: Arch }> = [
-  { platform: 'darwin', arch: 'arm64' },
-  { platform: 'darwin', arch: 'x64' },
-  { platform: 'win32', arch: 'x64' },
-  { platform: 'linux', arch: 'x64' },
-];
 
 /**
  * Get platform key for resources/bin folder naming.
@@ -138,10 +108,10 @@ const DOWNLOAD_TIMEOUT_MS = 120_000;
  * This is the fallback on Windows installations where PowerShell exposes a
  * `curl` alias but no curl.exe exists for child processes.
  */
-async function fetchDownload(dest: string, url: string): Promise<void> {
+async function fetchDownload(dest: string, url: string, timeoutMs = DOWNLOAD_TIMEOUT_MS): Promise<void> {
   const response = await fetch(url, {
     redirect: 'follow',
-    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
     tls: process.env.CURL_INSECURE === '1'
       ? { rejectUnauthorized: false }
       : undefined,
@@ -161,9 +131,14 @@ async function fetchDownload(dest: string, url: string): Promise<void> {
  * Bun fetch. The historical export name is retained for build-script API
  * compatibility.
  */
-export async function curlDownload(dest: string, urls: string[]): Promise<string> {
+export async function curlDownload(
+  dest: string,
+  urls: string[],
+  options?: { timeoutMs?: number },
+): Promise<string> {
   const curlPath = Bun.which('curl');
   const curlInsecure = process.env.CURL_INSECURE === '1' ? ['-k'] : [];
+  const timeoutMs = options?.timeoutMs ?? DOWNLOAD_TIMEOUT_MS;
   let lastError: unknown;
 
   for (const url of urls) {
@@ -171,7 +146,12 @@ export async function curlDownload(dest: string, urls: string[]): Promise<string
 
     if (curlPath) {
       try {
-        await $`${curlPath} -fsSL ${curlInsecure} --retry 3 --retry-delay 2 --connect-timeout 20 -o ${dest} ${url}`;
+        if (options?.timeoutMs) {
+          const maxTimeSec = Math.max(30, Math.ceil(timeoutMs / 1000));
+          await $`${curlPath} -fsSL ${curlInsecure} --retry 3 --retry-delay 2 --connect-timeout 20 --max-time ${maxTimeSec} -o ${dest} ${url}`;
+        } else {
+          await $`${curlPath} -fsSL ${curlInsecure} --retry 3 --retry-delay 2 --connect-timeout 20 -o ${dest} ${url}`;
+        }
         return url;
       } catch (err) {
         lastError = err;
@@ -179,7 +159,7 @@ export async function curlDownload(dest: string, urls: string[]): Promise<string
     } else {
       for (let attempt = 1; attempt <= 3; attempt += 1) {
         try {
-          await fetchDownload(dest, url);
+          await fetchDownload(dest, url, timeoutMs);
           return url;
         } catch (err) {
           lastError = err;
@@ -295,7 +275,7 @@ export async function downloadBun(config: BuildConfig): Promise<void> {
 /**
  * Find the first matching file recursively under a directory.
  */
-function findFileRecursive(root: string, fileName: string): string | null {
+export function findFileRecursive(root: string, fileName: string): string | null {
   const entries = readdirSync(root, { withFileTypes: true });
   for (const entry of entries) {
     const fullPath = join(root, entry.name);
@@ -329,18 +309,18 @@ async function runExecutable(executable: string, args: string[]): Promise<void> 
   }
 }
 
-async function extractArchive(archivePath: string, destination: string): Promise<void> {
+export async function extractArchive(archivePath: string, destination: string, excludes: string[] = []): Promise<void> {
+  const tarArgs = ['-xf', archivePath, '-C', destination, ...excludes.map(pattern => `--exclude=${pattern}`)];
   if (process.platform === 'win32') {
-    // Bun's shell can run with a restricted PATH even when Windows system
-    // tools exist. Resolve bsdtar by absolute path so ZIP and tar.gz archives
-    // work without requiring PowerShell, unzip, or a PATH modification.
-    const tar = Bun.which('tar.exe')
-      ?? Bun.which('tar')
-      ?? windowsSystemExecutable('tar.exe');
+    // Prefer Windows' built-in bsdtar (C:\Windows\System32\tar.exe) over Git/MSYS
+    // GNU tar on PATH, which misinterprets Windows drive-letter paths (C:\...).
+    const tar = windowsSystemExecutable('tar.exe')
+      ?? Bun.which('tar.exe')
+      ?? Bun.which('tar');
     if (!tar) {
       throw new Error('Unable to extract archive: Windows tar.exe was not found');
     }
-    await runExecutable(tar, ['-xf', archivePath, '-C', destination]);
+    await runExecutable(tar, tarArgs);
     return;
   }
 
@@ -351,8 +331,8 @@ async function extractArchive(archivePath: string, destination: string): Promise
   }
 
   const args = archivePath.endsWith('.zip')
-    ? ['-o', archivePath, '-d', destination]
-    : ['-xzf', archivePath, '-C', destination];
+    ? ['-o', archivePath, '-d', destination, ...(excludes.length > 0 ? ['-x', ...excludes] : [])]
+    : tarArgs;
   await runExecutable(executable, args);
 }
 
@@ -424,86 +404,6 @@ export async function downloadUv(config: BuildConfig): Promise<void> {
     console.log(`  uv installed to ${targetPath} ✓`);
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
-  }
-}
-
-/**
- * Download and verify the OfficeCLI binary into
- * resources/bin/<platform-arch>/officecli(.exe).
- */
-export async function downloadOfficecli(config: BuildConfig): Promise<void> {
-  const { platform, arch, electronDir } = config;
-  const platformKey = getPlatformKey(platform, arch);
-  const assetName = OFFICECLI_ASSET[platformKey];
-  const releaseUrl = OFFICECLI_ASSET_URL[platformKey];
-  const expectedHash = OFFICECLI_SHA256[platformKey];
-  if (!assetName || !releaseUrl || !expectedHash) {
-    throw new Error(`No OfficeCLI build for ${platformKey}`);
-  }
-
-  const destName = platform === 'win32' ? 'officecli.exe' : 'officecli';
-  const targetDir = join(electronDir, 'resources', 'bin', platformKey);
-  const targetPath = join(targetDir, destName);
-  const stampPath = join(targetDir, 'officecli.version');
-
-  if (existsSync(targetPath) && existsSync(stampPath)) {
-    const stamped = (await Bun.file(stampPath).text()).trim();
-    if (stamped === OFFICECLI_VERSION && await verifySha256(targetPath, expectedHash)) {
-      console.log(`officecli ${OFFICECLI_VERSION} already present at ${targetPath}`);
-      return;
-    }
-    console.warn(`Cached officecli failed version or checksum verification at ${targetPath}; downloading again.`);
-  }
-
-  console.log(`Downloading officecli ${OFFICECLI_VERSION} for ${platformKey}...`);
-  mkdirSync(targetDir, { recursive: true });
-
-  const tempDir = join(electronDir, '.officecli-download-temp');
-  rmSync(tempDir, { recursive: true, force: true });
-  mkdirSync(tempDir, { recursive: true });
-
-  try {
-    const assetPath = join(tempDir, assetName);
-    await curlDownload(assetPath, [
-      releaseUrl,
-      `https://ghproxy.net/${releaseUrl}`,
-    ]);
-    if (!(await verifySha256(assetPath, expectedHash))) {
-      throw new Error(`officecli checksum verification failed for ${assetName}`);
-    }
-
-    copyFileSync(assetPath, targetPath);
-    if (platform !== 'win32') {
-      chmodSync(targetPath, 0o755);
-    }
-    if (process.platform === 'darwin' && platform === 'darwin') {
-      try {
-        await $`xattr -dr com.apple.quarantine ${targetPath}`.quiet();
-      } catch {
-        // No quarantine xattr is fine
-      }
-    }
-    if (process.platform === 'win32') {
-      const escaped = targetPath.replace(/'/g, "''");
-      try {
-        await $`powershell -NoProfile -ExecutionPolicy Bypass -Command "Unblock-File -LiteralPath '${escaped}'"`.quiet();
-      } catch {
-        // Unblock is best-effort; MOTW may already be absent
-      }
-    }
-    await Bun.write(stampPath, `${OFFICECLI_VERSION}\n`);
-    console.log(`  officecli installed to ${targetPath} ✓`);
-  } finally {
-    rmSync(tempDir, { recursive: true, force: true });
-  }
-}
-
-/** Fetch every desktop officecli binary so Mac/Windows installers can be built from either host. */
-export async function downloadOfficecliDesktopTargets(
-  base: Omit<BuildConfig, 'platform' | 'arch'>,
-): Promise<void> {
-  for (const target of OFFICECLI_DESKTOP_TARGETS) {
-    await downloadOfficecli({ ...base, ...target });
   }
 }
 
@@ -802,9 +702,9 @@ function koffiPlatformDir(platform: Platform, arch: Arch): string {
 /**
  * Copy Pi Agent Server to packaged app resources.
  *
- * The bundle requires a dedicated image resize Worker and Photon WASM, and uses --external
+ * The bundle requires the SDK and Read image workers and Photon WASM, and uses --external
  * koffi so the bare import resolves through node_modules at runtime. We copy
- * the Worker, WASM, and Koffi runtime next to index.js, limiting Koffi to the
+ * the workers, WASM, and Koffi runtime next to index.js, limiting Koffi to the
  * target platform's native binary (~4MB instead of ~80MB).
  */
 export function copyPiAgentServer(config: BuildConfig): void {
@@ -813,9 +713,7 @@ export function copyPiAgentServer(config: BuildConfig): void {
   const piSourceDir = join(rootDir, 'packages', 'pi-agent-server', 'dist');
   const piDestDir = join(electronDir, 'resources', 'pi-agent-server');
   const photonWasmName = 'photon_rs_bg.wasm';
-  const imageResizeWorkerName = 'image-resize-worker.js';
   const photonWasmSource = join(piSourceDir, photonWasmName);
-  const imageResizeWorkerSource = join(piSourceDir, imageResizeWorkerName);
 
   if (!existsSync(join(piSourceDir, 'index.js'))) {
     console.warn(`Warning: Pi agent server not found at ${piSourceDir}/index.js. Pi SDK sessions will not work.`);
@@ -826,18 +724,14 @@ export function copyPiAgentServer(config: BuildConfig): void {
       `Pi Agent Server Photon WASM not found at ${photonWasmSource}. Run bun run build in packages/pi-agent-server.`,
     );
   }
-  if (!existsSync(imageResizeWorkerSource)) {
-    throw new Error(
-      `Pi Agent Server image resize Worker not found at ${imageResizeWorkerSource}. Run bun run build in packages/pi-agent-server.`,
-    );
-  }
+  verifyPiAuxiliaryEntries(piSourceDir);
 
   console.log('Copying Pi Agent Server...');
   mkdirSync(piDestDir, { recursive: true });
 
-  // 1. Copy the bundle and its image-processing runtime.
+  // 1. Copy the bundle and its document-processing runtime.
   copyFileSync(join(piSourceDir, 'index.js'), join(piDestDir, 'index.js'));
-  copyFileSync(imageResizeWorkerSource, join(piDestDir, imageResizeWorkerName));
+  for (const entry of PI_AUXILIARY_ENTRIES) copyFileSync(join(piSourceDir, entry), join(piDestDir, entry));
   copyFileSync(photonWasmSource, join(piDestDir, photonWasmName));
 
   // 2. Copy koffi npm package (external import, resolved via node_modules at runtime)
@@ -851,20 +745,50 @@ export function copyPiAgentServer(config: BuildConfig): void {
   const koffiDest = join(piDestDir, 'node_modules', 'koffi');
   mkdirSync(koffiDest, { recursive: true });
 
-  // Copy koffi JS files
-  for (const entry of ['package.json', 'index.js', 'indirect.js', 'index.d.ts', 'lib']) {
+  // Copy koffi JS runtime files (supports both koffi 2.x `lib/` and koffi 3.x `src/koffi/`)
+  for (const entry of [
+    'package.json',
+    'index.js',
+    'index.cjs',
+    'indirect.js',
+    'indirect.cjs',
+    'index.d.ts',
+    'lib',
+    'src/koffi/index.cjs',
+    'src/koffi/index.js',
+    'src/koffi/indirect.cjs',
+    'src/koffi/indirect.js',
+    'src/koffi/src/static.cjs',
+    'src/koffi/src/static.js',
+    'src/koffi/src/trampolines.cjs',
+  ]) {
     const src = join(koffiSource, entry);
     if (existsSync(src)) {
-      cpSync(src, join(koffiDest, entry), { recursive: true });
+      const dst = join(koffiDest, entry);
+      mkdirSync(dirname(dst), { recursive: true });
+      cpSync(src, dst, { recursive: true });
     }
   }
 
-  // Copy only the target platform's native binary
+  // Copy only the target platform's native binary:
+  // 1) koffi 3.x ships prebuilt addons in scoped optional package `@koromix/koffi-<platform>-<arch>`
+  // 2) koffi 2.x ships prebuilt addons under `koffi/build/koffi/<platform>_<arch>`
   const targetDir = koffiPlatformDir(platform, arch);
+  const scopedPkgName = `koffi-${platform}-${arch}`;
+  const scopedSrc = join(rootDir, 'node_modules', '@koromix', scopedPkgName);
+  const scopedDest = join(piDestDir, 'node_modules', '@koromix', scopedPkgName);
   const nativeSrc = join(koffiSource, 'build', 'koffi', targetDir);
   const nativeDest = join(koffiDest, 'build', 'koffi', targetDir);
 
-  if (existsSync(nativeSrc)) {
+  if (existsSync(scopedSrc)) {
+    mkdirSync(dirname(scopedDest), { recursive: true });
+    cpSync(scopedSrc, scopedDest, { recursive: true });
+    const scopedBinary = join(scopedSrc, targetDir, 'koffi.node');
+    const sizeLabel = existsSync(scopedBinary)
+      ? ` (${(lstatSync(scopedBinary).size / 1024 / 1024).toFixed(1)}MB)`
+      : '';
+    console.log(`  Copied Pi bundle, document helpers, Photon WASM and @koromix/${scopedPkgName}${sizeLabel}`);
+  } else if (existsSync(nativeSrc)) {
     mkdirSync(nativeDest, { recursive: true });
     cpSync(nativeSrc, nativeDest, { recursive: true });
     const [nativeBinary] = readdirSync(nativeSrc);
@@ -872,11 +796,13 @@ export function copyPiAgentServer(config: BuildConfig): void {
       throw new Error(`Koffi native binary directory is empty: ${nativeSrc}`);
     }
     const size = lstatSync(join(nativeSrc, nativeBinary)).size;
-    console.log(`  Copied index.js + image Worker + Photon WASM + koffi/${targetDir} (${(size / 1024 / 1024).toFixed(1)}MB)`);
-  } else {
+    console.log(`  Copied Pi bundle, document helpers, Photon WASM and koffi/${targetDir} (${(size / 1024 / 1024).toFixed(1)}MB)`);
+  } else if (existsSync(join(koffiSource, 'build'))) {
     console.warn(`  Warning: koffi native binary not found for ${targetDir}`);
     cpSync(join(koffiSource, 'build'), join(koffiDest, 'build'), { recursive: true });
-    console.log('  Copied index.js + image Worker + Photon WASM + koffi (all platforms as fallback)');
+    console.log('  Copied Pi bundle, document helpers, Photon WASM and koffi (all platforms as fallback)');
+  } else {
+    console.warn(`  Warning: koffi native binary not found for ${targetDir} (checked @koromix/${scopedPkgName} and koffi/build)`);
   }
 }
 
@@ -896,8 +822,9 @@ export function buildMcpServers(config: BuildConfig): void {
 
   mkdirSync(join(sessionDir, 'dist'), { recursive: true });
 
-  execSync(
-    `bun build ${join(sessionDir, 'src', 'index.ts')} --outfile ${sessionOut} --target node --format cjs`,
+  execFileSync(
+    'bun',
+    ['build', join(sessionDir, 'src', 'index.ts'), '--outfile', sessionOut, '--target', 'node', '--format', 'cjs'],
     { cwd: rootDir, stdio: 'inherit' }
   );
 
@@ -929,7 +856,6 @@ export function verifyMcpServersExist(config: BuildConfig): void {
 
   const sessionPath = join(electronDir, 'resources', 'session-mcp-server', 'index.js');
   const piPath = join(electronDir, 'resources', 'pi-agent-server', 'index.js');
-  const imageResizeWorkerPath = join(electronDir, 'resources', 'pi-agent-server', 'image-resize-worker.js');
   const photonWasmPath = join(electronDir, 'resources', 'pi-agent-server', 'photon_rs_bg.wasm');
 
   if (!existsSync(sessionPath)) {
@@ -942,9 +868,7 @@ export function verifyMcpServersExist(config: BuildConfig): void {
   if (!existsSync(photonWasmPath)) {
     throw new Error(`Pi Agent Server Photon WASM not found at ${photonWasmPath}`);
   }
-  if (!existsSync(imageResizeWorkerPath)) {
-    throw new Error(`Pi Agent Server image resize Worker not found at ${imageResizeWorkerPath}`);
-  }
+  verifyPiAuxiliaryEntries(join(electronDir, 'resources', 'pi-agent-server'));
 }
 
 /**

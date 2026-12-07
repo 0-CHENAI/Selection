@@ -6,6 +6,7 @@ import { taskRailComponents } from './task-rail'
 import { taskCardComponents } from './task-card'
 import { turnCardModesComponents } from './turn-card-modes'
 import { messagesComponents } from './messages'
+import { clarificationCardComponents } from './clarification-card'
 import { inputComponents } from './input'
 import { slashCommandComponents } from './slash-command'
 import { markdownComponents } from './markdown'
@@ -27,11 +28,6 @@ import { imageSupportComponents } from './image-support'
 import { mobileWebUIComponents } from './mobile-webui'
 import { handoverComponents } from './handover'
 import { workModeComponents } from './work-mode'
-import { officeCollaborationComponents } from './office-collaboration'
-import { officeCasePreviewComponents } from './office-case-preview'
-import { officeInputCaseComponents } from './office-input-case'
-import { officeSentCaseComponents } from './office-sent-case'
-import { pptOfficeProgressComponents } from './ppt-office-progress'
 import { taskEditorComponents } from './task-editor'
 import { taskEditorLiveComponents } from './task-editor-live'
 import { automaticTaskGraphComponents } from './automatic-task-graph'
@@ -51,6 +47,7 @@ export const componentRegistry: ComponentEntry[] = [
   ...turnCardModesComponents,
   ...fullscreenOverlayComponents,
   ...messagesComponents,
+  ...clarificationCardComponents,
   ...inputComponents,
   ...toastsComponents,
   ...slashCommandComponents,
@@ -59,11 +56,6 @@ export const componentRegistry: ComponentEntry[] = [
   ...oauthComponents,
   ...sessionListComponents,
   ...workModeComponents,
-  ...officeCollaborationComponents,
-  ...officeCasePreviewComponents,
-  ...officeInputCaseComponents,
-  ...officeSentCaseComponents,
-  ...pptOfficeProgressComponents,
   ...handoverComponents,
   ...taskEditorComponents,
   ...taskEditorLiveComponents,

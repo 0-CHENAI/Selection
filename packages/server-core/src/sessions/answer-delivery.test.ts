@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import type { AgentEvent } from '@craft-agent/core'
@@ -9,6 +9,7 @@ import type { AnswerDeliveryControl } from '@craft-agent/shared/agent/backend/ty
 import { createTypedError } from '@craft-agent/shared/agent/errors'
 import { getSessionPath, loadSession as loadStoredSession } from '@craft-agent/shared/sessions'
 import { createManagedSession, loadPiTurnAnchors, SessionManager } from './SessionManager'
+import { OfficeTurnTiming } from './office-stage-timing'
 import { ArtifactVersions, sameArtifactLocation } from '../reliability/artifact-versions'
 import { ConversationArtifactVersions } from '../reliability/conversation-artifact-versions'
 import { ARTIFACT_WRITE_CLOCK_SKEW_MS } from '../reliability/artifact-candidate-inventory'
@@ -227,7 +228,7 @@ describe('explicit answer delivery lifecycle (#330)', () => {
       '页面.html', '页面.htm', '论文.tex', '草稿.md', '草稿.markdown', '文档.pdf', 'Q3%20报告.pdf']
     let modelCalls = 0
     const agent = install(async function* () {
-      for (const name of [...names, '笔记.txt', '日志.TXT', 'build.js', 'chart.png', 'data.csv', 'raw.json']) writeFileSync(join(dir, name), name.endsWith('.docx') ? readFileSync(join(import.meta.dir, '../../../../apps/electron/resources/skills/office-business/cases/style-system-design/example.docx')) : 'output')
+      for (const name of [...names, '笔记.txt', '日志.TXT', 'build.js', 'chart.png', 'data.csv', 'raw.json']) writeFileSync(join(dir, name), 'output')
       await control!.submit({ ...submission, markdown: '文件已更新。' })
       yield { type: 'complete' }
     })
@@ -283,7 +284,7 @@ describe('explicit answer delivery lifecycle (#330)', () => {
     } finally { rmSync(destination, { recursive: true, force: true }) }
   })
 
-  it('finds linked OfficeCLI outputs outside the scanned roots without adding an unchanged source', async () => {
+  it('finds linked document outputs outside the scanned roots without adding an unchanged source', async () => {
     const destination = mkdtempSync(join(tmpdir(), 'selection-office-output-'))
     const created = join(destination, 'Q3%20报告.pdf')
     const edited = join(destination, 'existing.docx')
@@ -367,32 +368,6 @@ describe('explicit answer delivery lifecycle (#330)', () => {
     const stored = loadStoredSession(root, managed.id)!.messages.map(storedToMessage)
     expect(stored.filter(message => message.answerCommitted).map(message => message.content)).toEqual([body])
     expect(stored.find(message => message.content === '我先检查报告。')).toMatchObject({ isIntermediate: true })
-  })
-
-  it('holds a streamed answer until the Office delivery guard passes', async () => {
-    const { listOfficeTemplates } = await import('../services/office-catalog')
-    const template = listOfficeTemplates().find(item => item.id === 'meeting-minutes')
-    expect(template?.revision).toBeTruthy()
-    const bad = join(root, '坏.docx')
-    managed.office = { mode: 'word', templateId: template!.id, revision: template!.revision }
-    const blocked = '纪要已写好，请查收。'
-    const fixed = '已按版式检查修正后交付。'
-    install(async function* (index) {
-      const body = index === 1 ? blocked : fixed
-      if (index === 1) writeFileSync(bad, 'not a docx')
-      else {
-        expect(prompts[1]).toContain('needs_revision')
-        rmSync(bad, { force: true })
-      }
-      yield { type: 'text_delta', text: body, phase: 'final', presentationProtocol: 'native', turnId: `answer-${index}` }
-      yield { type: 'text_complete', text: body, isIntermediate: false, phase: 'final', presentationProtocol: 'native', turnId: `answer-${index}`, sdkMessageId: `answer-sdk-${index}` }
-      yield { type: 'complete' }
-    })
-    await manager.sendMessage(managed.id, '写一份纪要')
-    expect(prompts).toHaveLength(2)
-    expect(prompts[1]).toContain('needs_revision')
-    expect(managed.messages.filter(message => message.answerCommitted).map(message => message.content)).toEqual([fixed])
-    expect(managed.messages.some(message => message.answerCommitted && message.content === blocked)).toBe(false)
   })
 
   it('commits an unmarked final message without a recovery call', async () => {
@@ -519,6 +494,68 @@ describe('explicit answer delivery lifecycle (#330)', () => {
       await manager.sendMessage(managed.id, 'Create report')
       expect(checked).toBe(true)
     } finally { ConversationArtifactVersions.prototype.trackPath = trackPath }
+  })
+
+  it('still delivers a created artifact card when Write creates the file before tool_start is processed', async () => {
+    const docsDir = join(root, 'docs')
+    mkdirSync(docsDir, { recursive: true })
+    const file = join(docsDir, 'misaka-architecture.html')
+    managed.workingDirectory = root
+    install(async function* () {
+      // Simulate Pi subprocess writing the new file to disk before SessionManager consumes tool_start.
+      writeFileSync(file, '<!doctype html><html><body>MISAKA Diagram</body></html>')
+      yield { type: 'tool_start', toolName: 'Write', toolUseId: 'write-race-1', input: { file_path: './docs/misaka-architecture.html' } }
+      yield { type: 'tool_result', toolName: 'Write', toolUseId: 'write-race-1', result: 'Successfully wrote to ./docs/misaka-architecture.html', isError: false }
+      await control!.submit({
+        ...submission,
+        markdown: `[查看 MISAKA 项目架构图](${file})\n\n架构图已完成绘制并通过视觉复核。`,
+      })
+      yield { type: 'complete' }
+    })
+    await manager.sendMessage(managed.id, '画出这个项目的架构图')
+    const answer = loadStoredSession(root, managed.id)!.messages.find(message => message.answerCommitted)!
+    const event = events.find(event => event.type === 'text_complete' && event.answerCommitted)!
+    expect(event.artifactVersions).toEqual(answer.artifactVersions)
+    expect(answer.artifactVersions).toHaveLength(1)
+    expect(answer.artifactVersions![0]).toMatchObject({ ordinal: 1, sessionOrdinal: 1, change: 'created' })
+    expect(sameArtifactLocation(answer.artifactVersions![0]!.path, file)).toBe(true)
+    const versions = new ArtifactVersions(join(root, 'artifacts', 'versions'), hostname(), managed.workspace.id)
+    const record = versions.findByPath(file)!
+    expect(record.versions).toHaveLength(1)
+    expect(record.versions[0]).toMatchObject({
+      ordinal: 1,
+      summary: '架构图已完成绘制并通过视觉复核。',
+      summaryOrigin: 'assistant',
+    })
+    expect(record.versions[0]!.sourceRunId).toStartWith(`${managed.id}/`)
+  })
+
+  it('captures pre-edit baseline in PreToolUse before Write overwrites an existing untracked file', async () => {
+    const file = join(root, 'existing-diagram.html')
+    writeFileSync(file, '<!doctype html><html><body>v1 before edit</body></html>')
+    managed.workingDirectory = root
+    install(async function* () {
+      // Simulate PreToolUse onToolExecutionAllowed running before the subprocess writes to disk,
+      // followed by disk write and then delayed tool_start consumption.
+      await managed.conversationArtifactVersions?.trackPath('./existing-diagram.html')
+      writeFileSync(file, '<!doctype html><html><body>v2 after edit</body></html>')
+      yield { type: 'tool_start', toolName: 'Write', toolUseId: 'write-edit-1', input: { file_path: './existing-diagram.html' } }
+      yield { type: 'tool_result', toolName: 'Write', toolUseId: 'write-edit-1', result: 'Successfully wrote to ./existing-diagram.html', isError: false }
+      await control!.submit({
+        ...submission,
+        markdown: `[查看更新后的图](${file})\n\n已更新架构图内容。`,
+      })
+      yield { type: 'complete' }
+    })
+    await manager.sendMessage(managed.id, '更新现有架构图')
+    const answer = loadStoredSession(root, managed.id)!.messages.find(message => message.answerCommitted)!
+    expect(answer.artifactVersions).toHaveLength(1)
+    expect(answer.artifactVersions![0]).toMatchObject({ ordinal: 2, sessionOrdinal: 1, change: 'modified' })
+    const versions = new ArtifactVersions(join(root, 'artifacts', 'versions'), hostname(), managed.workspace.id)
+    const record = versions.findByPath(file)!
+    expect(record.versions).toHaveLength(2)
+    expect(versions.versionBytes(record.id, record.versions[0]!.id).toString()).toBe('<!doctype html><html><body>v1 before edit</body></html>')
+    expect(versions.versionBytes(record.id, record.versions[1]!.id).toString()).toBe('<!doctype html><html><body>v2 after edit</body></html>')
   })
 
   it('context admission failure preserves input and preview without starting answer recovery or promoting a draft', async () => {
@@ -1091,6 +1128,182 @@ describe('explicit answer delivery lifecycle (#330)', () => {
     expect(new Set(runIds).size).toBe(2)
     expect(events.filter(e => e.answerCommitted)).toHaveLength(2)
     expect(events.some(e => e.type === 'messages_restored')).toBe(false)
+  })
+
+  it('clears answerDelivery on regenerate rollback and clears stale explicit-v1 metadata when regenerating on streaming (261130-bright-bobcat)', async () => {
+    let activeConnection: config.LlmConnection = {
+      slug: 'deepseek-explicit',
+      name: 'DeepSeek',
+      providerType: 'pi',
+      authType: 'api_key',
+      createdAt: 1,
+    } as config.LlmConnection
+    const getConn = spyOn(config, 'getLlmConnection').mockImplementation(() => activeConnection)
+    try {
+      managed.llmConnection = 'deepseek-explicit'
+      managed.messages = [
+        { id: 'u-prev', role: 'user', content: '你知道herdr和Orca么？', timestamp: 1 },
+        { id: 'a-prev', role: 'assistant', content: '知道，两者定位不同。', timestamp: 2, isIntermediate: false, phase: 'unclassified', presentationProtocol: 'legacy', turnId: 'pi-turn-1__m5' },
+        { id: 'u-target', role: 'user', content: 'orca的star数似乎比herdr高很多', timestamp: 3 },
+        { id: 'err-prev', role: 'error', content: 'Connection error.', timestamp: 4 },
+      ]
+
+      // 1) Retry on explicit-v1 connection fails and rolls back
+      install(async function* () {
+        yield { type: 'error', message: '550 status code (no body)' }
+        yield { type: 'complete' }
+      })
+      await manager.regenerateLastResponse(managed.id)
+      for (let i = 0; i < 200 && managed.isProcessing; i++) await new Promise(resolve => setTimeout(resolve, 5))
+      expect(managed.isProcessing).toBe(false)
+      expect(managed.answerDelivery).toBeUndefined()
+
+      const restoredIdx = events.findIndex(e => e.type === 'messages_restored')
+      expect(restoredIdx).toBeGreaterThan(-1)
+      const rollbackComplete = events.slice(restoredIdx + 1).find(e => e.type === 'complete')
+      expect(rollbackComplete).toBeDefined()
+      expect(rollbackComplete.answerRunId).toBeUndefined()
+      expect(rollbackComplete.answerRoutingVersion).toBeUndefined()
+
+      // 2) Switch to streaming connection (e.g., ORDER / Opus) and retry
+      activeConnection = {
+        slug: 'order-streaming',
+        name: 'ORDER',
+        providerType: 'pi_compat',
+        authType: 'api_key_with_endpoint',
+        answerDelivery: 'streaming',
+        createdAt: 1,
+      } as config.LlmConnection
+      managed.llmConnection = 'order-streaming'
+      events.length = 0
+
+      const finalBody = '你说得对，我查了实时数据确认了这一点 —— **Orca 的 star 数差不多是 Herdr 的 2.7 倍**。'
+      install(async function* () {
+        yield { type: 'text_delta', text: 'Let me check GitHub.', phase: 'intermediate', streamKind: 'thinking', presentationProtocol: 'legacy', turnId: 'pi-turn-1__think0' }
+        yield { type: 'text_complete', text: 'Let me check GitHub.', isIntermediate: true, phase: 'intermediate', streamKind: 'thinking', presentationProtocol: 'legacy', turnId: 'pi-turn-1__think0' }
+        yield { type: 'tool_start', toolName: 'Bash', toolUseId: 'call_00_orca', input: { command: 'curl https://api.github.com/repos/stablyai/orca' }, turnId: 'pi-turn-1' }
+        yield { type: 'tool_result', toolUseId: 'call_00_orca', toolName: 'Bash', result: '{"stargazers_count":147459}', isError: false, turnId: 'pi-turn-1' }
+        yield { type: 'text_delta', text: finalBody, phase: 'unclassified', presentationProtocol: 'legacy', turnId: 'pi-turn-1__m4' }
+        yield { type: 'text_complete', text: finalBody, isIntermediate: false, phase: 'unclassified', presentationProtocol: 'legacy', turnId: 'pi-turn-1__m4' }
+        yield { type: 'complete' }
+      })
+
+      await manager.regenerateLastResponse(managed.id)
+      for (let i = 0; i < 200 && managed.isProcessing; i++) await new Promise(resolve => setTimeout(resolve, 5))
+      expect(managed.isProcessing).toBe(false)
+      await manager.flushSession(managed.id)
+
+      const stored = loadStoredSession(root, managed.id)!
+      const storedUser = stored.messages.find(m => m.id === 'u-target')
+      expect(storedUser?.answerProtocol).toBeUndefined()
+      expect(storedUser?.answerRunId).toBeUndefined()
+      expect(storedUser?.answerRoutingVersion).toBeUndefined()
+      const storedFinal = stored.messages.at(-1)
+      expect(storedFinal).toMatchObject({ type: 'assistant', content: finalBody, isIntermediate: false })
+      expect(events.find(e => e.type === 'complete')?.answerRunId).toBeUndefined()
+    } finally {
+      getConn.mockRestore()
+    }
+  })
+
+  it('strips persisted explicit-v1 routing fields from a user message when regenerated on a streaming connection', async () => {
+    let activeConnection: config.LlmConnection = {
+      slug: 'deepseek-explicit',
+      name: 'DeepSeek',
+      providerType: 'pi',
+      authType: 'api_key',
+      createdAt: 1,
+    } as config.LlmConnection
+    const getConn = spyOn(config, 'getLlmConnection').mockImplementation(() => activeConnection)
+    try {
+      managed.llmConnection = 'deepseek-explicit'
+      // Initial turn on explicit-v1 stamps answerProtocol / answerRunId / answerRoutingVersion onto user message
+      install(async function* () {
+        yield { type: 'error', message: '550 status code (no body)' }
+        yield { type: 'complete' }
+      })
+      await manager.sendMessage(managed.id, 'orca的star数似乎比herdr高很多')
+      await manager.flushSession(managed.id)
+      expect(managed.answerDelivery).toBeUndefined()
+      const initialUser = loadStoredSession(root, managed.id)?.messages.find(m => m.type === 'user')
+      expect(initialUser?.answerProtocol).toBe('explicit-v1')
+      expect(initialUser?.answerRunId).toBeTruthy()
+      expect(initialUser?.answerRoutingVersion).toBe(1)
+
+      // Switch to streaming connection and regenerate the same user message
+      activeConnection = {
+        slug: 'order-streaming',
+        name: 'ORDER',
+        providerType: 'pi_compat',
+        authType: 'api_key_with_endpoint',
+        answerDelivery: 'streaming',
+        createdAt: 1,
+      } as config.LlmConnection
+      managed.llmConnection = 'order-streaming'
+      events.length = 0
+
+      const streamingReply = 'Orca 的 star 数差不多是 Herdr 的 2.7 倍。'
+      install(async function* () {
+        yield { type: 'text_delta', text: streamingReply, phase: 'unclassified', presentationProtocol: 'legacy', turnId: 'pi-turn-1__m0' }
+        yield { type: 'text_complete', text: streamingReply, isIntermediate: false, phase: 'unclassified', presentationProtocol: 'legacy', turnId: 'pi-turn-1__m0' }
+        yield { type: 'complete' }
+      })
+      await manager.regenerateLastResponse(managed.id)
+      for (let i = 0; i < 200 && !events.some(e => e.type === 'complete'); i++) await new Promise(resolve => setTimeout(resolve, 5))
+      expect(managed.isProcessing).toBe(false)
+      await manager.flushSession(managed.id)
+
+      const stored = loadStoredSession(root, managed.id)!
+      const storedUser = stored.messages.find(m => m.type === 'user')
+      expect(storedUser?.answerProtocol).toBeUndefined()
+      expect(storedUser?.answerRunId).toBeUndefined()
+      expect(storedUser?.answerRoutingVersion).toBeUndefined()
+      expect(storedUser?.answerRecoveryAttempted).toBeUndefined()
+      expect(stored.messages.at(-1)).toMatchObject({ type: 'assistant', content: streamingReply, isIntermediate: false })
+    } finally {
+      getConn.mockRestore()
+    }
+  })
+
+  it('does not leak prior explicit-v1 answerDelivery onto complete when a subsequent streaming turn fails early', async () => {
+    let activeConnection: config.LlmConnection = {
+      slug: 'deepseek-explicit',
+      name: 'DeepSeek',
+      providerType: 'pi',
+      authType: 'api_key',
+      createdAt: 1,
+    } as config.LlmConnection
+    const getConn = spyOn(config, 'getLlmConnection').mockImplementation(() => activeConnection)
+    try {
+      managed.llmConnection = 'deepseek-explicit'
+      install(async function* () {
+        await control!.submit(submission)
+        yield { type: 'complete' }
+      })
+      await manager.sendMessage(managed.id, '第一轮')
+      expect(managed.answerDelivery).toBeUndefined()
+
+      // Switch to streaming and fail inside getOrCreateAgent before answerDelivery setup
+      activeConnection = {
+        slug: 'order-streaming',
+        name: 'ORDER',
+        providerType: 'pi_compat',
+        authType: 'api_key_with_endpoint',
+        answerDelivery: 'streaming',
+        createdAt: 1,
+      } as config.LlmConnection
+      managed.llmConnection = 'order-streaming'
+      events.length = 0
+      ;(manager as any).getOrCreateAgent = async () => { throw new Error('agent bootstrap failed') }
+
+      await manager.sendMessage(managed.id, '第二轮')
+      const completeEvent = events.find(e => e.type === 'complete')
+      expect(completeEvent).toBeDefined()
+      expect(completeEvent.answerRunId).toBeUndefined()
+      expect(completeEvent.answerRoutingVersion).toBeUndefined()
+    } finally {
+      getConn.mockRestore()
+    }
   })
 
 })

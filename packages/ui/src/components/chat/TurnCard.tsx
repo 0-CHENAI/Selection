@@ -25,7 +25,7 @@ import type { Message } from '@craft-agent/core/types'
 import { normalizePath, pathStartsWith, stripPathPrefix, hasRenderableAssistantText } from '@craft-agent/core/utils'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react'
-import { thinkingLabelSizer, useThinkingCompletionSwap } from './thinking-step-motion'
+import { thinkingLabelSizer, useThinkingCompletionSwap, useWorkChromeEnter } from './thinking-step-motion'
 import {
   PROCESS_CHAIN_EXPAND_MS,
   PROCESS_CHAIN_ROW_PX,
@@ -58,7 +58,7 @@ import { cn } from '../../lib/utils'
 import { TodoList } from './TodoList'
 import { TaskTurnSummary } from './TaskProgressCard'
 import type { TodoRailMode } from './task-progress'
-import { MemoizedMarkdown } from '../markdown'
+import { DeliveredArtifactPathsProvider, MemoizedMarkdown } from '../markdown'
 import { Spinner } from '../ui/LoadingIndicator'
 import { markdownToPlainText } from './markdown-to-plain-text'
 import { type IslandTransitionConfig } from '../ui'
@@ -115,14 +115,10 @@ import {
   createSelectionPreviewAnnotation,
   createTextSelectionAnnotation,
   hashAnnotationSource,
-  collectTextSegments,
   getCanonicalText,
   resolveNodeOffset,
   type AnnotationOverlayRect,
 } from '../annotations/annotation-core'
-import {
-  annotationColorToCss,
-} from '../annotations/annotation-style-tokens'
 import { clearBlockAnnotationMarkers, applyBlockAnnotationMarker } from '../annotations/block-markers'
 import { canAnnotateMessage, shouldRenderAnnotationIslandInPortal } from '../annotations/annotation-host-config'
 import { clearDomSelection } from '../annotations/selection-restore'
@@ -147,6 +143,7 @@ import { useAnnotationCancelRestore } from '../annotations/use-annotation-cancel
 import { AcceptPlanDropdown } from './AcceptPlanDropdown'
 import { CompactAcceptPlanDrawer } from './CompactAcceptPlanDrawer'
 import { parseSkillUsedMarkers } from './skill-used-markers'
+import { formatOfficeToolSummary, isOfficeDocumentTool, stripLegacyPptG4Blocks } from './office-tool-summary'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -457,7 +454,7 @@ export interface TurnCardProps {
   /** Callback when file path is clicked */
   onOpenFile?: (path: string) => void
   /** Resolve and open a generated artifact with the requested action. */
-  onOpenArtifact?: (path: string, action: 'preview' | 'external' | 'reveal' | 'versions', versionId?: string, artifactId?: string) => void
+  onOpenArtifact?: (path: string, action: 'preview' | 'live' | 'external' | 'reveal' | 'versions', versionId?: string, artifactId?: string) => void
   /** Callback when URL is clicked */
   onOpenUrl?: (url: string) => void
   /** Callback to open response in Monaco editor */
@@ -513,7 +510,7 @@ export interface TurnCardProps {
   /** Callback to add an annotation to a response message */
   onAddAnnotation?: (messageId: string, annotation: AnnotationV1) => void
   /** Callback to remove a persisted annotation from a response message */
-  onRemoveAnnotation?: (messageId: string, annotationId: string) => void
+  onRemoveAnnotation?: (messageId: string, annotationId: string) => void | Promise<void>
   /** Callback to update a persisted annotation */
   onUpdateAnnotation?: (messageId: string, annotationId: string, patch: Partial<AnnotationV1>) => void
   /** Input send key behavior used by follow-up editor */
@@ -562,6 +559,10 @@ function getToolDisplayName(name: string): string {
     'list_background_tasks': 'List Background Tasks',
     'send_agent_message': 'Send Agent Message',
     'spawn_session': 'Spawn Session',
+    'document_render': 'Document Render',
+    'document_convert': 'Document Convert',
+    'document_recalculate': 'Document Recalculate',
+    'load_workspace_dependencies': 'Load Office Tools',
   }
 
   return localizedToolLabel(stripped) || displayNames[stripped] || stripped
@@ -1087,42 +1088,30 @@ function WorkHeaderIcon({
 }
 
 /**
- * Same badge as origin/main. When it joins an already-visible “思考中” header it
- * slides open from 0 width (plus the flex gap it introduces) so the title glides
- * right instead of jumping. Width is measured by motion, not a 0fr grid track.
+ * Collapsed work-header row is py-1.5 + h-5 = 32px. Keep this in lockstep
+ * with the tail processing spacer so send → first assistant card does not jump.
+ */
+export const WORK_CHROME_ROW_CLASS = 'h-8 box-border'
+
+/**
+ * Always occupies the badge column so 0 → 1 steps cannot shift the title.
+ * Hidden placeholder uses the same tabular-nums metrics as a two-digit count.
  */
 function WorkHeaderStepCount({
   count,
-  animateIn,
-  reduceMotion,
 }: {
   count: number
-  animateIn: boolean
-  reduceMotion: boolean | null
 }) {
-  if (count <= 0) return null
-  const instant = !!reduceMotion || !animateIn
-  const ref = useRef<HTMLSpanElement>(null)
-  const clip = () => { if (ref.current) ref.current.style.overflow = 'hidden' }
-  const unclip = () => { if (ref.current) ref.current.style.overflow = '' }
   return (
-    <motion.span
-      ref={ref}
-      initial={instant ? false : { width: 0, opacity: 0, marginRight: '-0.5rem' }}
-      animate={{ width: 'auto', opacity: 1, marginRight: '0rem' }}
-      transition={{
-        duration: instant ? 0 : 0.24,
-        ease: WORK_CHAIN_EASE,
-        opacity: { duration: instant ? 0 : 0.18, delay: instant ? 0 : 0.06 },
-      }}
-      onAnimationStart={instant ? undefined : clip}
-      onAnimationComplete={unclip}
-      className="-ml-0.5 inline-flex shrink-0"
+    <span
+      className="-ml-0.5 inline-flex h-5 min-w-[1.75rem] shrink-0 items-center justify-center"
+      style={{ visibility: count > 0 ? 'visible' : 'hidden' }}
+      aria-hidden={count <= 0}
     >
-      <span className="shrink-0 px-1.5 py-0.5 rounded-[4px] bg-background shadow-minimal text-[10px] font-medium tabular-nums">
-        {count}
+      <span className="inline-flex min-w-[1.75rem] justify-center shrink-0 px-1.5 py-0.5 rounded-[4px] bg-background shadow-minimal text-[10px] font-medium tabular-nums">
+        {count > 0 ? count : 0}
       </span>
-    </motion.span>
+    </span>
   )
 }
 
@@ -1200,6 +1189,39 @@ function WorkChrome(props: {
   children: React.ReactNode
 }) {
   return <HeightPresence {...props} className="group select-none" data-search-exclude="true" />
+}
+
+/**
+ * Collapsed work-header toggle. Height is already reserved; a live first mount
+ * fades/rises/blurs on an inner compositor layer while the h-8 slot clips.
+ * The hook lives here so a later preview swap cannot replay the entrance
+ * (the chrome stays mounted; only this instance enters).
+ */
+function WorkChromeToggle({
+  live,
+  reduceMotion,
+  className,
+  children,
+  ...rest
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  live: boolean
+  reduceMotion: boolean | null
+}) {
+  const enter = useWorkChromeEnter(live, reduceMotion)
+  return (
+    <button
+      {...rest}
+      data-work-chrome-enter={enter.pose === 'rest' ? undefined : enter.pose}
+      className={cn(className, enter.clip && 'work-chrome-enter-clip')}
+    >
+      <span
+        ref={enter.ref}
+        className={cn('flex min-w-0 w-full items-center gap-2', enter.className)}
+      >
+        {children}
+      </span>
+    </button>
+  )
 }
 
 /** Per-row enter/exit so “思考中” can collapse into the next tool without a hard cut. */
@@ -1434,6 +1456,33 @@ function ThinkingActivityRow({
 }
 
 /** Single activity row in expanded view */
+function ToolExecutionProgress({ progress }: { progress: NonNullable<Message['toolProgress']> }) {
+  const startedAt = progress.phase === 'running' ? progress.startedAt : undefined
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (startedAt === undefined) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [startedAt])
+
+  const label = i18n.t(progress.phase === 'processing_result'
+    ? 'turnCard.toolProcessingResult'
+    : progress.outputBytes ? 'turnCard.toolOutputReceived' : 'turnCard.toolRunning')
+  const duration = startedAt !== undefined && progress.timeoutMs !== undefined
+    ? i18n.t('turnCard.toolDeadline', {
+      elapsed: Math.floor(Math.max(0, now - startedAt) / 1000),
+      limit: Math.ceil(progress.timeoutMs / 1000),
+    })
+    : undefined
+  return (
+    <span className="inline-flex min-w-0 items-center text-muted-foreground" data-tool-phase={progress.phase}>
+      <span className="truncate">{label}</span>
+      {duration && <span className="ml-1 shrink-0 tabular-nums" title={i18n.t('turnCard.toolDeadlineLabel')}>{duration}</span>}
+    </span>
+  )
+}
+
 function ActivityRow({ activity, onOpenDetails, isLastChild, sessionFolderPath, displayMode = 'detailed' }: ActivityRowProps) {
   const depth = activity.depth || 0
 
@@ -1633,11 +1682,13 @@ function ActivityRow({ activity, onOpenDetails, isLastChild, sessionFolderPath, 
 
   // Intent for MCP tools, description for Bash commands
   const intentOrDescription = activity.intent || (activity.toolInput?.description as string | undefined)
-  const inputSummary = formatToolInput(activity.toolInput, activity.toolName, sessionFolderPath)
+  const officeSummary = formatOfficeToolSummary(activity.toolName, activity.content, activity.toolInput)
+  const inputSummary = officeSummary ? '' : formatToolInput(activity.toolInput, activity.toolName, sessionFolderPath)
   const diffStats = computeEditWriteDiffStats(activity.toolName, activity.toolInput)
   const isComplete = activity.status === 'completed' || activity.status === 'error'
   const isBackgrounded = activity.status === 'backgrounded'
   const orchestrationSummary = formatOrchestrationToolSummary(activity.toolName, activity.content)
+  const toolResultSummary = orchestrationSummary ?? officeSummary
 
   // For backgrounded tasks, show task/shell ID and elapsed time
   const backgroundInfo = isBackgrounded
@@ -1695,10 +1746,13 @@ function ActivityRow({ activity, onOpenDetails, isLastChild, sessionFolderPath, 
                 )}
               </span>
             )}
-            {orchestrationSummary && (
-              <span className="truncate min-w-0 max-w-[420px]">
+            {toolResultSummary && (
+              <span
+                className="truncate min-w-0 max-w-[420px]"
+                data-testid={isOfficeDocumentTool(activity.toolName) ? 'office-tool-summary' : undefined}
+              >
                 <span className="opacity-60"> · </span>
-                <span>{orchestrationSummary}</span>
+                <span>{toolResultSummary}</span>
               </span>
             )}
           </>
@@ -1707,11 +1761,7 @@ function ActivityRow({ activity, onOpenDetails, isLastChild, sessionFolderPath, 
         {!isMcpOrApiTool && (
           <span className={cn("shrink-0", onOpenDetails && isComplete && "group-hover/row:underline")}>{displayedName}</span>
         )}
-        {activity.status === 'running' && activity.toolProgress && (
-          <span className="truncate text-muted-foreground" data-tool-phase={activity.toolProgress.phase}>
-            {i18n.t(activity.toolProgress.phase === 'processing_result' ? 'turnCard.toolProcessingResult' : activity.toolProgress.outputBytes ? 'turnCard.toolOutputReceived' : 'turnCard.toolRunning')}
-          </span>
-        )}
+        {activity.status === 'running' && activity.toolProgress && <ToolExecutionProgress progress={activity.toolProgress} />}
         {/* Diff stats and filename badges - after tool name */}
         {!isMcpOrApiTool && !isBackgrounded && diffStats && (
           <span className="flex items-center gap-1.5 text-[10px] shrink-0">
@@ -1782,10 +1832,13 @@ function ActivityRow({ activity, onOpenDetails, isLastChild, sessionFolderPath, 
             )}
           </span>
         )}
-        {!isMcpOrApiTool && orchestrationSummary && (
-          <span className="truncate min-w-0 max-w-[420px]">
+        {!isMcpOrApiTool && toolResultSummary && (
+          <span
+            className="truncate min-w-0 max-w-[420px]"
+            data-testid={isOfficeDocumentTool(activity.toolName) ? 'office-tool-summary' : undefined}
+          >
             <span className="opacity-60"> · </span>
-            <span>{orchestrationSummary}</span>
+            <span>{toolResultSummary}</span>
           </span>
         )}
         {/* Background task info (task/shell ID + elapsed time) */}
@@ -2021,7 +2074,7 @@ export interface ResponseCardProps {
   /** Callback to open file in editor */
   onOpenFile?: (path: string) => void
   /** Resolve and open a generated artifact with the requested action. */
-  onOpenArtifact?: (path: string, action: 'preview' | 'external' | 'reveal' | 'versions', versionId?: string, artifactId?: string) => void
+  onOpenArtifact?: (path: string, action: 'preview' | 'live' | 'external' | 'reveal' | 'versions', versionId?: string, artifactId?: string) => void
   /** Callback to open URL */
   onOpenUrl?: (url: string) => void
   /** Callback to open response in Monaco editor */
@@ -2030,6 +2083,8 @@ export interface ResponseCardProps {
   variant?: 'response' | 'plan'
   /** Parent session ID (used to reset local annotation/island UI state on session switches) */
   sessionId?: string
+  /** Session folder path used to resolve relative preview paths for artifact deduplication */
+  sessionFolderPath?: string
   /** Underlying message ID for annotation actions */
   revealIdentity?: string
   messageId?: string
@@ -2055,7 +2110,7 @@ export interface ResponseCardProps {
   /** Callback to add annotation from selected text */
   onAddAnnotation?: (messageId: string, annotation: AnnotationV1) => void
   /** Callback to remove persisted annotation */
-  onRemoveAnnotation?: (messageId: string, annotationId: string) => void
+  onRemoveAnnotation?: (messageId: string, annotationId: string) => void | Promise<void>
   /** Callback to update persisted annotation */
   onUpdateAnnotation?: (messageId: string, annotationId: string, patch: Partial<AnnotationV1>) => void
   /** Input send key behavior used by follow-up editor */
@@ -2148,159 +2203,6 @@ function SkillUsedIndicator({ skills }: { skills: string[] }) {
   )
 }
 
-function clearAnnotationMarks(root: HTMLElement): void {
-  const annotatedInlineCodeNodes = root.querySelectorAll<HTMLElement>('code[data-ca-annotation-inline-code="true"]')
-  annotatedInlineCodeNodes.forEach((codeNode) => {
-    codeNode.removeAttribute('data-ca-annotation-inline-code')
-    codeNode.style.backgroundColor = ''
-    codeNode.style.removeProperty('box-shadow')
-  })
-
-  const marks = root.querySelectorAll('span[data-ca-annotation-id]')
-  marks.forEach(mark => {
-    const parent = mark.parentNode
-    if (!parent) return
-
-    const badge = mark.querySelector('[data-ca-annotation-index]')
-    if (badge) badge.remove()
-
-    parent.replaceChild(document.createTextNode(mark.textContent || ''), mark)
-    parent.normalize()
-  })
-}
-
-function createAnnotationIndexBadge(index: number): HTMLSpanElement {
-  const chip = document.createElement('span')
-  chip.setAttribute('data-ca-annotation-index', String(index))
-  chip.textContent = String(index)
-  chip.style.position = 'absolute'
-  chip.style.top = '-7px'
-  chip.style.right = '-7px'
-  chip.style.minWidth = '16px'
-  chip.style.height = '15px'
-  chip.style.padding = '0 3px'
-  chip.style.borderRadius = '9999px'
-  chip.style.backgroundColor = 'var(--info)'
-  chip.style.color = 'rgba(15, 23, 42, 0.95)'
-  chip.style.fontSize = '10px'
-  chip.style.fontWeight = '600'
-  chip.style.lineHeight = '15px'
-  chip.style.textAlign = 'center'
-  chip.classList.add('shadow-tinted')
-  chip.style.setProperty('--shadow-color', 'var(--info-rgb)')
-  chip.style.pointerEvents = 'none'
-  chip.style.userSelect = 'none'
-  return chip
-}
-
-function applyTextHighlightRange(
-  root: HTMLElement,
-  range: { start: number; end: number },
-  annotation: AnnotationV1,
-  annotationIndex?: number,
-): void {
-  if (range.end <= range.start) return
-
-  // Avoid visually highlighting trailing/leading hard newlines.
-  // Those can produce extra apparent blank lines at line boundaries.
-  const fullText = getCanonicalText(root)
-  let displayStart = range.start
-  let displayEnd = range.end
-  while (displayStart < displayEnd && /[\n\r]/.test(fullText[displayStart] ?? '')) displayStart += 1
-  while (displayEnd > displayStart && /[\n\r]/.test(fullText[displayEnd - 1] ?? '')) displayEnd -= 1
-  if (displayEnd <= displayStart) return
-
-  const segments = collectTextSegments(root)
-  const createdMarks: HTMLSpanElement[] = []
-
-  for (const segment of segments) {
-    if (segment.end <= displayStart || segment.start >= displayEnd) continue
-
-    const localStart = Math.max(displayStart, segment.start) - segment.start
-    const localEnd = Math.min(displayEnd, segment.end) - segment.start
-    if (localEnd <= localStart) continue
-
-    const source = segment.node
-    const after = source.splitText(localEnd)
-    const selected = source.splitText(localStart)
-
-    const inlineCodeParent = selected.parentElement?.closest<HTMLElement>('code')
-    if (inlineCodeParent) {
-      inlineCodeParent.setAttribute('data-ca-annotation-inline-code', 'true')
-      inlineCodeParent.style.backgroundColor = annotationColorToCss(annotation.style?.color)
-      inlineCodeParent.style.boxShadow = 'none'
-    }
-
-    const mark = document.createElement('span')
-    mark.setAttribute('data-ca-annotation-id', annotation.id)
-    mark.style.backgroundColor = annotationColorToCss(annotation.style?.color)
-    mark.style.borderRadius = '0'
-    mark.style.padding = '0'
-    mark.style.margin = '0'
-    mark.style.position = 'relative'
-    selected.parentNode?.replaceChild(mark, selected)
-    mark.appendChild(selected)
-    createdMarks.push(mark)
-
-    // Keep reference alive for TS and clarity
-    void after
-  }
-
-  if (createdMarks.length > 0) {
-    type RowBucket = { top: number; marks: HTMLSpanElement[] }
-    const rows: RowBucket[] = []
-
-    for (const mark of createdMarks) {
-      const rect = mark.getBoundingClientRect()
-      const row = rows.find(candidate => Math.abs(candidate.top - rect.top) <= 2)
-      if (row) {
-        row.marks.push(mark)
-      } else {
-        rows.push({ top: rect.top, marks: [mark] })
-      }
-    }
-
-    for (const row of rows) {
-      const rowMarks = row.marks
-      const first = rowMarks[0]
-      const last = rowMarks[rowMarks.length - 1]
-      if (!first || !last) continue
-
-      first.style.borderTopLeftRadius = '6px'
-      first.style.borderBottomLeftRadius = '6px'
-      last.style.borderTopRightRadius = '6px'
-      last.style.borderBottomRightRadius = '6px'
-    }
-  }
-
-  if (annotationIndex != null && createdMarks.length > 0) {
-    // Prefer placing the index badge on non-code marks, then choose the top-right-most
-    // mark on the first visible row for stable placement.
-    const nonCodeMarks = createdMarks.filter(mark => !mark.closest('code'))
-    const badgePool = nonCodeMarks.length > 0 ? nonCodeMarks : createdMarks
-
-    const preferredInitial = badgePool[0]
-    if (!preferredInitial) return
-
-    let preferredMark = preferredInitial
-    let preferredRect = preferredMark.getBoundingClientRect()
-
-    for (const mark of badgePool.slice(1)) {
-      const rect = mark.getBoundingClientRect()
-      const isHigherRow = rect.top < preferredRect.top - 1
-      const sameRow = Math.abs(rect.top - preferredRect.top) <= 2
-      const isMoreRight = rect.right > preferredRect.right
-
-      if (isHigherRow || (sameRow && isMoreRight)) {
-        preferredMark = mark
-        preferredRect = rect
-      }
-    }
-
-    preferredMark.appendChild(createAnnotationIndexBadge(annotationIndex))
-  }
-}
-
 /**
  * ResponseCard - Unified card component for AI responses and plans
  *
@@ -2327,6 +2229,7 @@ export function ResponseCard({
   onPopOut,
   variant = 'response',
   sessionId,
+  sessionFolderPath,
   messageId,
   revealIdentity,
   annotations,
@@ -2379,21 +2282,41 @@ export function ResponseCard({
     }
     return [...merged.values()]
   }, [turnSources, sourceSummary.sources])
-  // Keep the model's answer verbatim. Source-section detection may enrich the
-  // source panel, but it must never erase text from the visible reply.
-  const responseText = parsedSkillUsage.content
+  // Keep the model's answer verbatim (stripping only legacy persisted <ppt_g4> gate tags).
+  // Source-section detection may enrich the source panel, but must never erase visible prose.
+  const responseText = useMemo(
+    () => stripLegacyPptG4Blocks(parsedSkillUsage.content),
+    [parsedSkillUsage.content],
+  )
   const deliveredArtifacts = useMemo(
     () => extractDeliveredResponseArtifacts(artifactVersions),
     [artifactVersions],
   )
   const artifactSupplements = useArtifactSupplements()
-  const artifactAnchors = [messageId, revealIdentity].filter((value): value is string => !!value)
+  const artifactAnchors = useMemo(
+    () => [messageId, revealIdentity].filter((value): value is string => !!value),
+    [messageId, revealIdentity],
+  )
   const presentationStreaming = isStreaming
   const artifactShelfSettled = showArtifacts && !presentationStreaming
-  const artifactRows = canCollectSources
-    ? mergeArtifactSupplements(deliveredArtifacts, artifactSupplements, artifactAnchors, artifactShelfSettled ? 'settled' : 'pending')
-    : []
+  const artifactRows = useMemo(
+    () => canCollectSources
+      ? mergeArtifactSupplements(deliveredArtifacts, artifactSupplements, artifactAnchors, artifactShelfSettled ? 'settled' : 'pending')
+      : [],
+    [canCollectSources, deliveredArtifacts, artifactSupplements, artifactAnchors, artifactShelfSettled],
+  )
   const showArtifactShelf = artifactRows.length > 0 && (artifactShelfSettled || artifactRows.some(row => row.supplement))
+  const shownArtifactPaths = useMemo(
+    () => (showArtifactShelf ? artifactRows.map(row => row.artifact.path) : []),
+    [showArtifactShelf, artifactRows],
+  )
+  const previewBaseDirs = useMemo(() => {
+    if (!sessionFolderPath) return []
+    const workspacePath = normalizePath(sessionFolderPath).replace(/\/sessions\/[^/]+$/, '')
+    return workspacePath && workspacePath !== normalizePath(sessionFolderPath)
+      ? [sessionFolderPath, workspacePath]
+      : [sessionFolderPath]
+  }, [sessionFolderPath])
   // Copy to clipboard state
   const [copied, setCopied] = useState(false)
   // Pending text selection waiting for explicit follow-up action
@@ -2567,9 +2490,6 @@ export function ResponseCard({
 
     // Full recompute: rewrites block-marker DOM. Used for content/annotation changes.
     const recomputeOverlay = () => {
-      clearAnnotationMarks(root)
-      clearBlockAnnotationMarkers(root)
-
       if (!renderedAnnotations.length) {
         setAnnotationOverlay(previous => previous.rects.length || previous.chips.length ? { rects: [], chips: [] } : previous)
         return
@@ -2605,6 +2525,7 @@ export function ResponseCard({
     // viewport inside MarkdownDocBlock (and any future nested scroll surface).
     root.addEventListener('scroll', scheduleCoordsRecompute, { capture: true, passive: true })
     return () => {
+      clearBlockAnnotationMarkers(root)
       if (rafId != null) cancelAnimationFrame(rafId)
       window.removeEventListener('resize', scheduleCoordsRecompute)
       root.removeEventListener('scroll', scheduleCoordsRecompute, { capture: true } as EventListenerOptions)
@@ -2857,6 +2778,7 @@ export function ResponseCard({
   useEffect(() => {
     if (!allowAnnotationIsland) return
 
+    if (!openAnnotationRequest || openAnnotationRequest.messageId !== messageId) return
     const contentRect = contentLayerRef.current?.getBoundingClientRect()
     const fallbackAnchor = {
       x: contentRect ? contentRect.left + contentRect.width / 2 : window.innerWidth / 2,
@@ -2883,13 +2805,17 @@ export function ResponseCard({
     triggerSelectionMenuEntryReplay,
   ])
 
-  const handleDeleteActiveAnnotation = useCallback(() => {
+  const handleDeleteActiveAnnotation = useCallback(async () => {
     if (!onRemoveAnnotation || !messageId || !activeAnnotationDetail) return
     if (isAnnotationFollowUpProcessing(activeAnnotation)) return
 
-    onRemoveAnnotation(messageId, activeAnnotationDetail.annotationId)
-    markDeleteSuccess()
-  }, [onRemoveAnnotation, messageId, activeAnnotationDetail, activeAnnotation, markDeleteSuccess])
+    try {
+      await onRemoveAnnotation(messageId, activeAnnotationDetail.annotationId)
+      markDeleteSuccess()
+    } catch {
+      setFollowUpError(t('toast.couldNotRemoveHighlight'))
+    }
+  }, [onRemoveAnnotation, messageId, activeAnnotationDetail, activeAnnotation, markDeleteSuccess, t])
 
   const handleSelectionPointerDown = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     selectionStartedInContentRef.current = true
@@ -3183,6 +3109,7 @@ export function ResponseCard({
 
   const annotationOverlayLayer = (
     <AnnotationOverlayLayer
+      messageId={messageId}
       rects={annotationOverlay.rects}
       chips={annotationOverlay.chips}
       annotations={renderedAnnotations}
@@ -3250,17 +3177,19 @@ export function ResponseCard({
               : isPlan ? "pl-[22px] pr-4 py-3 text-sm" : "px-2.5 py-1 text-sm")}
           >
             <SkillUsedIndicator skills={parsedSkillUsage.skills} />
-            <div ref={contentLayerRef} className="relative">
-              <MemoizedMarkdown
-                id={revealIdentity ?? (messageId ? `${sessionId}:${messageId}` : undefined)}
-                isStreaming={presentationStreaming && variant === 'response'}
-                revealStartTime={variant === 'response' ? completedRevealStartTime : undefined}
-                mode="minimal"
-                onUrlClick={onOpenUrl}
-                onFileClick={onOpenFile}
-              >
-                {bodyText}
-              </MemoizedMarkdown>
+            <div data-ca-annotatable ref={contentLayerRef} className="relative">
+              <DeliveredArtifactPathsProvider paths={shownArtifactPaths} baseDirs={previewBaseDirs}>
+                <MemoizedMarkdown
+                  id={revealIdentity ?? (messageId ? `${sessionId}:${messageId}` : undefined)}
+                  isStreaming={presentationStreaming && variant === 'response'}
+                  revealStartTime={variant === 'response' ? completedRevealStartTime : undefined}
+                  mode="minimal"
+                  onUrlClick={onOpenUrl}
+                  onFileClick={onOpenFile}
+                >
+                  {bodyText}
+                </MemoizedMarkdown>
+              </DeliveredArtifactPathsProvider>
               {annotationOverlayLayer}
             </div>
           </div>
@@ -3275,6 +3204,7 @@ export function ResponseCard({
                   key={messageId ?? revealIdentity}
                   artifacts={deliveredArtifacts}
                   versions={artifactVersions}
+                  responseText={responseText}
                   onOpenFile={onOpenFile}
                   onOpenArtifact={onOpenArtifact}
                   anchors={artifactAnchors}
@@ -3777,8 +3707,8 @@ function TurnCardContent({
   const reserveThinkingSlot = !animateResponse && hasWorkRecords && !isComplete
     && !hasExternalWorkStatus
     && !(response && hasVisibleResponse)
-  // True once the header has been on screen for a committed render, so a badge
-  // that arrives later slides in while a header that mounts with its badge does not.
+  // True once the header has been on screen for a committed render, so later
+  // process-chain rows can animate without remounting the chrome.
   const chromeWasMounted = chromeMountedRef.current
   const animateLiveBlocks = !isComplete || wasLiveRef.current
   const chainWindow = windowProcessChain
@@ -3812,12 +3742,15 @@ function TurnCardContent({
         <WorkChrome
           key="work-chrome"
           containerRef={chromeRef}
-          animateIn={!isComplete}
+          // Height stays reserved (#805). The live first paint fades on WorkChromeToggle.
+          animateIn={false}
           reduceMotion={reduceMotion}
         >
           {/* Collapsed Header / Toggle */}
-          <button
+          <WorkChromeToggle
             type="button"
+            live={!isComplete}
+            reduceMotion={reduceMotion}
             onClick={canToggleFold ? toggleExpanded : undefined}
             aria-expanded={canToggleFold ? isExpanded : undefined}
             aria-disabled={!canToggleFold}
@@ -3826,6 +3759,7 @@ function TurnCardContent({
             data-clarification-open={clarificationLabel ? (isExpanded ? 'true' : 'false') : undefined}
             className={cn(
               "flex items-center gap-2 w-full pl-2.5 pr-1.5 py-1.5 rounded-[8px] text-left",
+              WORK_CHROME_ROW_CLASS,
               SIZE_CONFIG.fontSize,
               "text-muted-foreground",
               canToggleFold && "hover:bg-muted/50 transition-colors",
@@ -3839,11 +3773,7 @@ function TurnCardContent({
               reduceMotion={reduceMotion}
             />
             {!awaitingClarification && (
-              <WorkHeaderStepCount
-                count={stepCount}
-                animateIn={chromeWasMounted && !isComplete}
-                reduceMotion={reduceMotion}
-              />
+              <WorkHeaderStepCount count={stepCount} />
             )}
 
             {/* Status stays in the brief title. A real step label follows it. */}
@@ -3889,7 +3819,7 @@ function TurnCardContent({
                 hasEditOrWriteActivities={hasEditOrWriteActivities}
               />
             ))}
-          </button>
+          </WorkChromeToggle>
 
           {/* Expanded Activity List — work rows, or a settled clarification on its own */}
           {canToggleFold && (
@@ -3988,6 +3918,9 @@ function TurnCardContent({
         </WorkChrome>
       )}
       </AnimatePresence>
+      {hasExternalWorkStatus && !isComplete && !showWorkChrome && (
+        <div data-work-chrome-reserve="" className={WORK_CHROME_ROW_CLASS} aria-hidden="true" />
+      )}
 
       {todos && todos.length > 0 && todoRail !== 'hidden' && (
         todoRail === 'summary'
@@ -4054,6 +3987,7 @@ function TurnCardContent({
                 streamStartTime={response.streamStartTime}
                 completedRevealStartTime={response.completedRevealStartTime}
                 sessionId={sessionId}
+                sessionFolderPath={sessionFolderPath}
                 onOpenFile={onOpenFile}
                 onOpenArtifact={onOpenArtifact}
                 onOpenUrl={onOpenUrl}
@@ -4121,6 +4055,7 @@ function TurnCardContent({
             streamStartTime={response.streamStartTime}
             completedRevealStartTime={response.completedRevealStartTime}
             sessionId={sessionId}
+            sessionFolderPath={sessionFolderPath}
             onOpenFile={onOpenFile}
             onOpenArtifact={onOpenArtifact}
             onOpenUrl={onOpenUrl}
@@ -4161,12 +4096,8 @@ function TurnCardContent({
   )
 }
 
-export const TurnCard = React.memo(function TurnCard(props: TurnCardProps) {
-  // Context updates skip memo, so a later restyle of a finished pptx still reaches this card.
-  useArtifactSupplements()
-  // A reused component must not carry local folds into another message/session.
-  return <TurnCardContent key={JSON.stringify([props.sessionId, props.turnId])} {...props} />
-}, (prev, next) => {
+/** Skip re-render for finished cards so only the streaming tail pays each token. */
+export function turnCardPropsAreEqual(prev: TurnCardProps, next: TurnCardProps): boolean {
   // Conservative memoization: only skip re-render for completed, non-streaming turns
   // Active turns (streaming or incomplete) always re-render to show updates
 
@@ -4202,6 +4133,7 @@ export const TurnCard = React.memo(function TurnCard(props: TurnCardProps) {
   if (prev.awaitingClarification !== next.awaitingClarification) return false
   if (prev.researchSources !== next.researchSources) return false
   if (prev.workControls !== next.workControls) return false
+  if (prev.todos !== next.todos) return false
 
   // Re-render when response object changes (e.g., annotation updates)
   if (prev.response !== next.response) return false
@@ -4216,4 +4148,11 @@ export const TurnCard = React.memo(function TurnCard(props: TurnCardProps) {
   // session and turn identities match. Prevents stale local UI state from
   // leaking across session switches that may reuse turn IDs/components.
   return prev.sessionId === next.sessionId && prev.turnId === next.turnId
-})
+}
+
+export const TurnCard = React.memo(function TurnCard(props: TurnCardProps) {
+  // Context updates skip memo, so a later restyle of a finished pptx still reaches this card.
+  useArtifactSupplements()
+  // A reused component must not carry local folds into another message/session.
+  return <TurnCardContent key={JSON.stringify([props.sessionId, props.turnId])} {...props} />
+}, turnCardPropsAreEqual)

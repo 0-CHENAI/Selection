@@ -1,3 +1,4 @@
+import type { WeixinLoginRequest, WeixinLoginResult } from '@craft-agent/shared/protocol'
 // =============================================================================
 // Protocol re-exports (channels, DTOs, events, wire types)
 // =============================================================================
@@ -214,6 +215,9 @@ import type {
   SessionFile,
   OAuthResult,
   McpToolsResult,
+  McpGuideMetadata,
+  McpGuideSaveInput,
+  McpResourcesInfo,
   GitBashStatus,
   ClaudeOAuthResult,
   UpdateInfo,
@@ -533,6 +537,8 @@ export interface ElectronAPI {
   getWorkspacePermissionsConfig(workspaceId: string): Promise<import('@craft-agent/shared/agent').PermissionsConfigFile | null>
   getDefaultPermissionsConfig(): Promise<{ config: import('@craft-agent/shared/agent').PermissionsConfigFile | null; path: string }>
   getMcpTools(workspaceId: string, sourceSlug: string): Promise<McpToolsResult>
+  draftMcpGuide(workspaceId: string, sourceSlug: string, metadata: McpGuideMetadata, markdown: string): Promise<string>
+  saveMcpGuide(workspaceId: string, sourceSlug: string, input: McpGuideSaveInput): Promise<string | null>
   retryMcpConnection(workspaceId: string, sourceSlug: string): Promise<{ started: boolean }>
   setSourceDisplayTitle(workspaceId: string, sourceSlug: string, title: string): Promise<{ displayTitle: string | null }>
 
@@ -551,14 +557,6 @@ export interface ElectronAPI {
 
   // Skills
   getSkills(workspaceId: string, workingDirectory?: string): Promise<LoadedSkill[]>
-  getPptCatalog(): Promise<PptCatalog>
-  getPptTemplatePages(templateId: string): Promise<string[]>
-  /** Vector PDF for bundled templates; isolated source HTML for one custom page (1-based). */
-  getPptTemplatePreview(templateId: string, page?: number): Promise<string>
-  importPptTemplate(input: { name: string; base64: string }): Promise<PptTemplateImportResult>
-  renamePptTemplate(id: string, title: string): Promise<PptTemplate>
-  deletePptTemplate(id: string): Promise<void>
-  exportPptTemplate(id: string): Promise<PptTemplateExport>
   getSkillFiles?(workspaceId: string, skillSlug: string): Promise<SkillFile[]>
   deleteSkill(workspaceId: string, skillSlug: string): Promise<void>
   openSkillInEditor(workspaceId: string, skillSlug: string): Promise<void>
@@ -638,6 +636,7 @@ export interface ElectronAPI {
   setNetworkProxySettings(settings: NetworkProxySettings): Promise<void>
 
   // Advanced capability settings. The API key is write-only.
+  githubAppConnection(action: import('@craft-agent/shared/protocol').GitHubConnectionAction): Promise<import('@craft-agent/shared/protocol').GitHubConnectionStatus>
   getAdvancedSettings(): Promise<{
     dagOrchestrationEnabled: boolean
     swarmAgentsEnabled: boolean
@@ -796,6 +795,7 @@ export interface ElectronAPI {
     runtime: Record<string, MessagingPlatformRuntimeInfo | undefined>
   } | null>
   updateMessagingConfig(config: Record<string, unknown>): Promise<void>
+  weixinLogin(request: WeixinLoginRequest): Promise<WeixinLoginResult>
   testLarkCredentials(creds: { appId: string; appSecret: string; domain: 'lark' | 'feishu' }): Promise<{ success: boolean; botName?: string; error?: string }>
   saveLarkCredentials(creds: { appId: string; appSecret: string; domain: 'lark' | 'feishu' }): Promise<void>
   disconnectMessagingPlatform(platform: string): Promise<void>
@@ -823,6 +823,7 @@ export interface ElectronAPI {
 }
 
 export interface MessagingPlatformRuntimeInfo {
+  notifyOnCompletion?: boolean
   platform: string
   configured: boolean
   connected: boolean
@@ -1155,8 +1156,37 @@ export const parseNavigationStateKey = (key: string): NavigationState | null => 
   return parseSessionsKey(key)
 }
 
+/**
+ * Direct ipcRenderer bridge for embedding native macOS NSSwitch controls.
+ * Intentionally outside the WS RPC transport — the control must be embedded
+ * by the local window's main process even in thin-client mode.
+ */
+export interface NativeSwitchProps {
+  x: number
+  y: number
+  width: number
+  height: number
+  on: boolean
+  enabled: boolean
+  visible: boolean
+  appearance: 'light' | 'dark'
+}
+
+export interface NativeSwitchAPI {
+  readonly available: boolean
+  getZoomFactor(): number
+  // A null reply means the window geometry is changing. The instance can retry.
+  create(id: number, props: NativeSwitchProps): Promise<boolean | null>
+  update(id: number, props: NativeSwitchProps): Promise<boolean | null>
+  destroy(id: number): Promise<void>
+  destroyAll(): Promise<void>
+  onGeometryChange(callback: () => void): () => void
+  onClick(id: number, callback: () => void): () => void
+}
+
 declare global {
   interface Window {
     electronAPI: ElectronAPI
+    nativeSwitch?: NativeSwitchAPI
   }
 }

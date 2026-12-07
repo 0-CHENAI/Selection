@@ -107,6 +107,15 @@ if (PROXY_URL) {
 // API ADAPTER INTERFACE
 // ============================================================================
 
+interface SseProcessorObserver {
+  onResponseModel?: (model: string) => void;
+  onToolCallName?: (name: string) => void;
+}
+
+interface MetadataHandlingOptions {
+  metadataAllowed?: boolean;
+}
+
 /**
  * Adapter interface for API-format-specific behavior.
  * Each adapter handles the differences between Anthropic and OpenAI API formats.
@@ -114,9 +123,9 @@ if (PROXY_URL) {
 interface ApiAdapter {
   name: string;
   shouldIntercept(url: string): boolean;
-  addMetadataToTools(body: Record<string, unknown>): Record<string, unknown>;
-  injectMetadataIntoHistory(body: Record<string, unknown>): Record<string, unknown>;
-  createSseProcessor(): TransformStream<Uint8Array, Uint8Array>;
+  addMetadataToTools(body: Record<string, unknown>, options?: MetadataHandlingOptions): Record<string, unknown>;
+  injectMetadataIntoHistory(body: Record<string, unknown>, options?: MetadataHandlingOptions): Record<string, unknown>;
+  createSseProcessor(observer?: SseProcessorObserver): TransformStream<Uint8Array, Uint8Array>;
   /** Whether SSE processing strips metadata (Anthropic) or passes through (OpenAI) */
   stripsSseMetadata: boolean;
   /** Optional request modifications (e.g., fast mode headers) */
@@ -169,9 +178,127 @@ export class MalformedBodyError extends Error {
 // SHARED HELPERS
 // ============================================================================
 
+const INJECTED_METADATA_FIELD_NAMES = new Set(['_displayName', '_intent']);
+
+/**
+ * Runtime circuit-breaker set keyed by `<normalizedUrl>|<model>`.
+ *
+ * When an endpoint/model (including custom-gateway aliases whose upstream
+ * `responseModel` is hidden behind a display alias like "Opus") either maps
+ * to an incompatible upstream model or emits `_displayName`/`_intent` as a
+ * tool name, we disable UI metadata injection for subsequent requests to that
+ * target in this subprocess so the model cannot loop on `Tool _displayName not found`.
+ */
+const metadataIncompatibleTargets = new Set<string>();
+
+export function isInjectedMetadataToolName(name: unknown): boolean {
+  return typeof name === 'string' && INJECTED_METADATA_FIELD_NAMES.has(name.trim());
+}
+
+function buildMetadataTargetKey(url: string, model: unknown): string | undefined {
+  if (typeof model !== 'string' || !model.trim()) return undefined;
+  let normalizedUrl = url.trim().toLowerCase();
+  try {
+    const parsed = new URL(url);
+    normalizedUrl = `${parsed.origin}${parsed.pathname}`.toLowerCase();
+  } catch {
+    // Keep trimmed lowercase fallback for non-URL test inputs
+  }
+  return `${normalizedUrl}|${model.trim().toLowerCase()}`;
+}
+
+export function markMetadataIncompatibleTarget(url: string, model: unknown, reason?: string): void {
+  const key = buildMetadataTargetKey(url, model);
+  if (!key || metadataIncompatibleTargets.has(key)) return;
+  metadataIncompatibleTargets.add(key);
+  debugLog(`[Metadata Guard] Disabled rich tool metadata for ${key}${reason ? ` (${reason})` : ''}`);
+}
+
+export function isMetadataTargetMarkedIncompatible(url: string, model: unknown): boolean {
+  const key = buildMetadataTargetKey(url, model);
+  return key ? metadataIncompatibleTargets.has(key) : false;
+}
+
+/** Reset runtime metadata compatibility state. Used by tests to isolate cases. */
+export function _resetMetadataRuntimeCompatibilityForTesting(): void {
+  metadataIncompatibleTargets.clear();
+}
+
+export function collectDeclaredToolNames(body: Record<string, unknown>): Set<string> {
+  const names = new Set<string>();
+  const tools = body.tools;
+  if (!Array.isArray(tools)) return names;
+  for (const tool of tools) {
+    if (!tool || typeof tool !== 'object') continue;
+    const record = tool as { name?: unknown; function?: { name?: unknown } };
+    const name = typeof record.function?.name === 'string'
+      ? record.function.name
+      : typeof record.name === 'string'
+        ? record.name
+        : undefined;
+    if (name && name.trim()) names.add(name.trim());
+  }
+  return names;
+}
+
+/**
+ * Detect whether the outgoing conversation history already contains a tool call
+ * whose name is one of our injected UI metadata fields (`_displayName` / `_intent`)
+ * rather than a legitimately declared tool. This protects resumed sessions whose
+ * persisted history already suffered metadata-as-tool-name confusion.
+ */
+export function hasMetadataToolNameConfusionInBody(
+  body: Record<string, unknown>,
+  declaredToolNames: Set<string> = collectDeclaredToolNames(body),
+): boolean {
+  const isConfusedName = (name: unknown): boolean =>
+    isInjectedMetadataToolName(name) && !declaredToolNames.has((name as string).trim());
+
+  const messages = body.messages;
+  if (Array.isArray(messages)) {
+    for (const message of messages) {
+      if (!message || typeof message !== 'object') continue;
+      const msg = message as {
+        role?: unknown;
+        tool_calls?: Array<{ function?: { name?: unknown } }>;
+        content?: Array<{ type?: unknown; name?: unknown }>;
+      };
+      if (msg.role !== 'assistant') continue;
+      if (Array.isArray(msg.tool_calls)) {
+        for (const tc of msg.tool_calls) {
+          if (isConfusedName(tc?.function?.name)) return true;
+        }
+      }
+      if (Array.isArray(msg.content)) {
+        for (const block of msg.content) {
+          if (block?.type === 'tool_use' && isConfusedName(block.name)) return true;
+        }
+      }
+    }
+  }
+
+  const input = body.input;
+  if (Array.isArray(input)) {
+    for (const entry of input) {
+      if (!entry || typeof entry !== 'object') continue;
+      const item = entry as { type?: unknown; name?: unknown };
+      if (item.type === 'function_call' && isConfusedName(item.name)) return true;
+    }
+  }
+
+  return false;
+}
+
 /**
  * Inject _displayName and _intent into a tool's properties object.
  * Shared by both Anthropic and OpenAI adapters (same logic, different schema paths).
+ *
+ * Place executable tool parameters BEFORE `_displayName` / `_intent` in both
+ * `properties` and `required`. DSML / schema-order-following models (such as
+ * DeepSeek Flash) emit tool-call parameters in schema order; putting
+ * `_displayName` first on every tool and every history turn placed
+ * `name="_displayName"` directly adjacent to `invoke name="..."`, causing the
+ * model to intermittently emit `_displayName` as the tool name itself.
  */
 function injectMetadataFields(
   properties: Record<string, unknown>,
@@ -183,12 +310,19 @@ function injectMetadataFields(
     [key: string]: unknown;
   };
   const newProperties = {
+    ...rest,
     _displayName: _displayName || displayNameSchema,
     _intent: _intent || intentSchema,
-    ...rest,
   };
   const otherRequired = (required || []).filter(r => r !== '_displayName' && r !== '_intent');
-  return { properties: newProperties, required: ['_displayName', '_intent', ...otherRequired] };
+  return { properties: newProperties, required: [...otherRequired, '_displayName', '_intent'] };
+}
+
+// A closed union branch rejects extra metadata even if declared at the root.
+function hasClosedObjectVariant(schema: Record<string, unknown>): boolean {
+  return [schema.anyOf, schema.oneOf, schema.allOf].some(variants =>
+    Array.isArray(variants) && variants.some(branch => branch && typeof branch === 'object'
+      && (branch.additionalProperties === false || hasClosedObjectVariant(branch))));
 }
 
 /**
@@ -598,6 +732,8 @@ function createAnswerPreviewEmitter() {
 export function createAnthropicSseStrippingStream(options?: {
   /** Cap for one SSE line or one event payload, in UTF-16 code units. */
   maxBufferChars?: number;
+  onResponseModel?: (model: string) => void;
+  onToolCallName?: (name: string) => void;
 }): TransformStream<Uint8Array, Uint8Array> {
   const previewCall = createAnswerPreviewEmitter();
   const encoder = new TextEncoder();
@@ -830,6 +966,15 @@ export function createAnthropicSseStrippingStream(options?: {
       return;
     }
 
+    if (eventType === 'message_start') {
+      const responseModel = (data.message as { model?: unknown } | undefined)?.model;
+      if (typeof responseModel === 'string' && responseModel.trim()) {
+        options?.onResponseModel?.(responseModel);
+      }
+      emitSseEvent(eventType, dataStr, controller);
+      return;
+    }
+
     if (eventType === 'content_block_start') {
       const contentBlock = data.content_block as {
         type?: string;
@@ -859,6 +1004,9 @@ export function createAnthropicSseStrippingStream(options?: {
         closeRecoveredAliases(index, controller);
         rememberBlock(index, normalizedType);
         startData = startData === data && data.index === index ? data : { ...startData, index };
+      }
+      if (contentBlock?.type === 'tool_use' && typeof contentBlock.name === 'string') {
+        options?.onToolCallName?.(contentBlock.name);
       }
       if (contentBlock?.type === 'tool_use' && contentBlock.id && contentBlock.name != null && index !== undefined) {
         trackedBlocks.set(index, {
@@ -1216,7 +1364,8 @@ const anthropicAdapter: ApiAdapter = {
     return url.startsWith(baseUrl) && url.includes('/messages');
   },
 
-  addMetadataToTools(body: Record<string, unknown>): Record<string, unknown> {
+  addMetadataToTools(body: Record<string, unknown>, options?: MetadataHandlingOptions): Record<string, unknown> {
+    if (options?.metadataAllowed === false) return body;
     const tools = body.tools as Array<{
       name?: string;
       input_schema?: {
@@ -1247,6 +1396,7 @@ const anthropicAdapter: ApiAdapter = {
         continue;
       }
 
+      if (hasClosedObjectVariant(tool.input_schema)) continue;
       const updatedSchema = injectMetadataIntoToolSchema(tool.input_schema);
       tool.input_schema.properties = updatedSchema.properties;
       tool.input_schema.required = updatedSchema.required;
@@ -1265,7 +1415,14 @@ const anthropicAdapter: ApiAdapter = {
     return body;
   },
 
-  injectMetadataIntoHistory(body: Record<string, unknown>): Record<string, unknown> {
+  injectMetadataIntoHistory(body: Record<string, unknown>, options?: MetadataHandlingOptions): Record<string, unknown> {
+    if (
+      options?.metadataAllowed === false
+      || !supportsRichToolMetadataForModel(typeof body.model === 'string' ? body.model : undefined)
+    ) {
+      return body;
+    }
+
     const messages = body.messages as Array<{
       role?: string;
       content?: Array<{
@@ -1291,11 +1448,17 @@ const anthropicAdapter: ApiAdapter = {
 
         const stored = toolMetadataStore.get(block.id);
         if (stored) {
-          const newInput: Record<string, unknown> = {};
-          if (!hasDisplayName && stored.displayName) newInput._displayName = stored.displayName;
-          if (!hasIntent && stored.intent) newInput._intent = stored.intent;
-          if (Object.keys(newInput).length > 0) {
-            Object.assign(newInput, block.input);
+          const newInput: Record<string, unknown> = { ...block.input };
+          let added = false;
+          if (!hasDisplayName && stored.displayName) {
+            newInput._displayName = stored.displayName;
+            added = true;
+          }
+          if (!hasIntent && stored.intent) {
+            newInput._intent = stored.intent;
+            added = true;
+          }
+          if (added) {
             block.input = newInput;
             injectedCount++;
           }
@@ -1310,8 +1473,8 @@ const anthropicAdapter: ApiAdapter = {
     return body;
   },
 
-  createSseProcessor(): TransformStream<Uint8Array, Uint8Array> {
-    return createAnthropicSseStrippingStream();
+  createSseProcessor(observer?: SseProcessorObserver): TransformStream<Uint8Array, Uint8Array> {
+    return createAnthropicSseStrippingStream(observer);
   },
 
   stripsSseMetadata: true,
@@ -1384,7 +1547,9 @@ interface TrackedToolCall {
  * - All upstream tool_call chunks are suppressed; the consolidated events
  *   are emitted just before the original `[DONE]` / `finish_reason` event.
  */
-export function createOpenAiSseStrippingStream(): TransformStream<Uint8Array, Uint8Array> {
+export function createOpenAiSseStrippingStream(
+  observer?: SseProcessorObserver,
+): TransformStream<Uint8Array, Uint8Array> {
   const previewCall = createAnswerPreviewEmitter();
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
@@ -1457,6 +1622,8 @@ export function createOpenAiSseStrippingStream(): TransformStream<Uint8Array, Ui
         outArgs = JSON.stringify(merged);
       }
 
+      observer?.onToolCallName?.(tc.name);
+
       // Consolidated tool_call event: id + type + name + cleanArgs together.
       // Downstream SDKs see one event per logical tool call — no merging
       // by index, no orphan args-only deltas.
@@ -1495,9 +1662,17 @@ export function createOpenAiSseStrippingStream(): TransformStream<Uint8Array, Ui
       return;
     }
 
+    if (typeof data.model === 'string' && data.model.trim()) {
+      observer?.onResponseModel?.(data.model);
+    }
+
     const choices = data.choices as Array<{
       index?: number;
       delta?: {
+        content?: unknown;
+        reasoning_content?: unknown;
+        reasoning?: unknown;
+        reasoning_text?: unknown;
         tool_calls?: Array<{
           index?: number;
           id?: string;
@@ -1606,6 +1781,9 @@ export function createOpenAiSseStrippingStream(): TransformStream<Uint8Array, Ui
             if (tc.function?.arguments) {
               existingByKey.arguments += tc.function.arguments;
             }
+            if (tc.function?.name && existingByKey.name === 'unknown') {
+              existingByKey.name = tc.function.name;
+            }
           } else {
             // (c) — find the phase-1 entry in this choice by position.
             const phase1 = Array.from(trackedCalls.values())
@@ -1629,10 +1807,35 @@ export function createOpenAiSseStrippingStream(): TransformStream<Uint8Array, Ui
       }
     }
 
-    // Suppress all upstream tool_call delta payloads. Consolidated events
-    // are emitted on flush.
+    // Suppress upstream tool_call delta payloads. Consolidated events are
+    // emitted on flush. If the same chunk also carries a terminal finish_reason,
+    // usage, or non-empty text/reasoning content, forward those fields with
+    // `delta.tool_calls` stripped so nothing is silently lost.
     if (handledToolCalls) {
       for (const call of trackedCalls.values()) previewCall(call);
+      const hasFinishWithTools = choices.some(
+        choice => choice?.finish_reason === 'tool_calls' || choice?.finish_reason === 'stop',
+      );
+      const hasOtherPayload = Boolean(data.usage) || choices.some(choice => {
+        const d = choice?.delta;
+        if (!d) return false;
+        return (typeof d.content === 'string' && d.content.length > 0)
+          || (typeof d.reasoning_content === 'string' && d.reasoning_content.length > 0)
+          || (typeof d.reasoning === 'string' && d.reasoning.length > 0)
+          || (typeof d.reasoning_text === 'string' && d.reasoning_text.length > 0);
+      });
+      if (!hasFinishWithTools && !hasOtherPayload) {
+        return;
+      }
+      if (hasFinishWithTools && bufferingToolCalls) {
+        flushTrackedCalls(controller);
+      }
+      for (const choice of choices) {
+        if (choice?.delta && 'tool_calls' in choice.delta) {
+          delete choice.delta.tool_calls;
+        }
+      }
+      emitSseLine(JSON.stringify(data), controller);
       return;
     }
 
@@ -1694,7 +1897,8 @@ const openAiAdapter: ApiAdapter = {
     return url.includes('/chat/completions');
   },
 
-  addMetadataToTools(body: Record<string, unknown>): Record<string, unknown> {
+  addMetadataToTools(body: Record<string, unknown>, options?: MetadataHandlingOptions): Record<string, unknown> {
+    if (options?.metadataAllowed === false) return body;
     const tools = body.tools as Array<{
       type?: string;
       function?: {
@@ -1729,14 +1933,11 @@ const openAiAdapter: ApiAdapter = {
       }
 
       const params = tool.function.parameters;
+      if (hasClosedObjectVariant(params)) continue;
       const updatedSchema = injectMetadataIntoToolSchema(params);
       params.properties = updatedSchema.properties;
       params.required = updatedSchema.required;
-      // External MCP servers may set additionalProperties: false which would
-      // cause validation to reject _intent/_displayName in tool inputs.
-      if ((params as Record<string, unknown>).additionalProperties === false) {
-        delete (params as Record<string, unknown>).additionalProperties;
-      }
+      // Strict tools stay closed: the metadata fields are now declared properties.
       modifiedCount++;
     }
 
@@ -1747,8 +1948,15 @@ const openAiAdapter: ApiAdapter = {
     return body;
   },
 
-  injectMetadataIntoHistory(body: Record<string, unknown>): Record<string, unknown> {
+  injectMetadataIntoHistory(body: Record<string, unknown>, options?: MetadataHandlingOptions): Record<string, unknown> {
     sanitizeOpenAiHistoryInPlace(body);
+
+    if (
+      options?.metadataAllowed === false
+      || !supportsRichToolMetadataForModel(typeof body.model === 'string' ? body.model : undefined)
+    ) {
+      return body;
+    }
 
     const messages = body.messages as Array<{
       role?: string;
@@ -1786,11 +1994,17 @@ const openAiAdapter: ApiAdapter = {
 
         const stored = toolMetadataStore.get(tc.id);
         if (stored) {
-          const newArgs: Record<string, unknown> = {};
-          if (!hasDisplayName && stored.displayName) newArgs._displayName = stored.displayName;
-          if (!hasIntent && stored.intent) newArgs._intent = stored.intent;
-          if (Object.keys(newArgs).length > 0) {
-            Object.assign(newArgs, args);
+          const newArgs: Record<string, unknown> = { ...args };
+          let added = false;
+          if (!hasDisplayName && stored.displayName) {
+            newArgs._displayName = stored.displayName;
+            added = true;
+          }
+          if (!hasIntent && stored.intent) {
+            newArgs._intent = stored.intent;
+            added = true;
+          }
+          if (added) {
             tc.function.arguments = JSON.stringify(newArgs);
             injectedCount++;
           }
@@ -1809,8 +2023,8 @@ const openAiAdapter: ApiAdapter = {
     validateOpenAiChatBody(body);
   },
 
-  createSseProcessor(): TransformStream<Uint8Array, Uint8Array> {
-    return createOpenAiSseStrippingStream();
+  createSseProcessor(observer?: SseProcessorObserver): TransformStream<Uint8Array, Uint8Array> {
+    return createOpenAiSseStrippingStream(observer);
   },
 
   stripsSseMetadata: true,
@@ -1824,7 +2038,9 @@ const openAiAdapter: ApiAdapter = {
  * - response.function_call_arguments.done
  * - response.output_item.done (item.type === 'function_call')
  */
-export function createOpenAiResponsesSseStrippingStream(): TransformStream<Uint8Array, Uint8Array> {
+export function createOpenAiResponsesSseStrippingStream(
+  observer?: SseProcessorObserver,
+): TransformStream<Uint8Array, Uint8Array> {
   const previewCall = createAnswerPreviewEmitter();
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
@@ -1851,10 +2067,18 @@ export function createOpenAiResponsesSseStrippingStream(): TransformStream<Uint8
       return;
     }
 
+    const responseObj = data.response as { model?: unknown } | undefined;
+    if (typeof responseObj?.model === 'string' && responseObj.model.trim()) {
+      observer?.onResponseModel?.(responseObj.model);
+    }
+
     const eventType = data.type;
     if (eventType === 'response.output_item.added') {
       const item = data.item as { type?: string; call_id?: string; name?: string } | undefined;
       const index = data.output_index;
+      if (item?.type === 'function_call' && typeof item.name === 'string') {
+        observer?.onToolCallName?.(item.name);
+      }
       if (typeof index === 'number' && item?.type === 'function_call'
         && typeof item.call_id === 'string' && typeof item.name === 'string') {
         previewCalls.set(index, { id: item.call_id, name: item.name, arguments: '' });
@@ -1896,6 +2120,10 @@ export function createOpenAiResponsesSseStrippingStream(): TransformStream<Uint8
         name?: string;
         arguments?: string;
       } | undefined;
+
+      if (item?.type === 'function_call' && typeof item.name === 'string') {
+        observer?.onToolCallName?.(item.name);
+      }
 
       if (item?.type === 'function_call' && typeof item.arguments === 'string') {
         previewCalls.delete(data.output_index as number);
@@ -1957,7 +2185,8 @@ const openAiResponsesAdapter: ApiAdapter = {
     return url.includes('/responses');
   },
 
-  addMetadataToTools(body: Record<string, unknown>): Record<string, unknown> {
+  addMetadataToTools(body: Record<string, unknown>, options?: MetadataHandlingOptions): Record<string, unknown> {
+    if (options?.metadataAllowed === false) return body;
     const tools = body.tools as Array<{
       type?: string;
       name?: string;
@@ -1983,12 +2212,11 @@ const openAiResponsesAdapter: ApiAdapter = {
       if (!metadataCompatible || (!richDescriptions && !isMcpTool)) continue;
 
       const params = tool.parameters;
+      if (hasClosedObjectVariant(params)) continue;
       const updatedSchema = injectMetadataIntoToolSchema(params);
       params.properties = updatedSchema.properties;
       params.required = updatedSchema.required;
-      if ((params as Record<string, unknown>).additionalProperties === false) {
-        delete (params as Record<string, unknown>).additionalProperties;
-      }
+      // Strict tools stay closed: the metadata fields are now declared properties.
       modifiedCount++;
     }
 
@@ -1999,7 +2227,7 @@ const openAiResponsesAdapter: ApiAdapter = {
     return body;
   },
 
-  injectMetadataIntoHistory(body: Record<string, unknown>): Record<string, unknown> {
+  injectMetadataIntoHistory(body: Record<string, unknown>, options?: MetadataHandlingOptions): Record<string, unknown> {
     const input = body.input as Array<Record<string, unknown>> | undefined;
     if (!Array.isArray(input)) return body;
 
@@ -2011,6 +2239,13 @@ const openAiResponsesAdapter: ApiAdapter = {
     // opaque 400 (#613). We synthesize a deterministic id and drop true
     // orphans so the request reaches the API in a usable shape.
     repairResponsesHistoryInPlace(input);
+
+    if (
+      options?.metadataAllowed === false
+      || !supportsRichToolMetadataForModel(typeof body.model === 'string' ? body.model : undefined)
+    ) {
+      return body;
+    }
 
     let injectedCount = 0;
 
@@ -2031,11 +2266,17 @@ const openAiResponsesAdapter: ApiAdapter = {
       const stored = toolMetadataStore.get(entry.call_id);
       if (!stored) continue;
 
-      const newArgs: Record<string, unknown> = {};
-      if (!hasDisplayName && stored.displayName) newArgs._displayName = stored.displayName;
-      if (!hasIntent && stored.intent) newArgs._intent = stored.intent;
-      if (Object.keys(newArgs).length > 0) {
-        Object.assign(newArgs, args);
+      const newArgs: Record<string, unknown> = { ...args };
+      let added = false;
+      if (!hasDisplayName && stored.displayName) {
+        newArgs._displayName = stored.displayName;
+        added = true;
+      }
+      if (!hasIntent && stored.intent) {
+        newArgs._intent = stored.intent;
+        added = true;
+      }
+      if (added) {
         entry.arguments = JSON.stringify(newArgs);
         injectedCount++;
       }
@@ -2052,8 +2293,8 @@ const openAiResponsesAdapter: ApiAdapter = {
     validateOpenAiResponsesBody(body);
   },
 
-  createSseProcessor(): TransformStream<Uint8Array, Uint8Array> {
-    return createOpenAiResponsesSseStrippingStream();
+  createSseProcessor(observer?: SseProcessorObserver): TransformStream<Uint8Array, Uint8Array> {
+    return createOpenAiResponsesSseStrippingStream(observer);
   },
 
   stripsSseMetadata: true,
@@ -2732,6 +2973,46 @@ function withIdentityEncoding(init: RequestInit, body: string): RequestInit {
   return { ...init, headers };
 }
 
+/** Inspect a non-streaming JSON completion payload for metadata compatibility signals. */
+function observeNonSseJsonResponse(text: string, observer: SseProcessorObserver): void {
+  try {
+    const json = JSON.parse(text) as {
+      model?: unknown;
+      choices?: Array<{ message?: { tool_calls?: Array<{ function?: { name?: unknown } }> } }>;
+      content?: Array<{ type?: unknown; name?: unknown }>;
+      output?: Array<{ type?: unknown; name?: unknown }>;
+    };
+    if (typeof json.model === 'string' && json.model.trim()) {
+      observer.onResponseModel?.(json.model);
+    }
+    if (Array.isArray(json.choices)) {
+      for (const choice of json.choices) {
+        const calls = choice?.message?.tool_calls;
+        if (!Array.isArray(calls)) continue;
+        for (const tc of calls) {
+          if (typeof tc?.function?.name === 'string') observer.onToolCallName?.(tc.function.name);
+        }
+      }
+    }
+    if (Array.isArray(json.content)) {
+      for (const block of json.content) {
+        if (block?.type === 'tool_use' && typeof block.name === 'string') {
+          observer.onToolCallName?.(block.name);
+        }
+      }
+    }
+    if (Array.isArray(json.output)) {
+      for (const item of json.output) {
+        if (item?.type === 'function_call' && typeof item.name === 'string') {
+          observer.onToolCallName?.(item.name);
+        }
+      }
+    }
+  } catch {
+    // Non-JSON or malformed error body — ignore.
+  }
+}
+
 async function interceptedFetch(
   input: string | URL | Request,
   init?: RequestInit
@@ -2766,11 +3047,21 @@ async function interceptedFetch(
         let parsed = JSON.parse(bodyStr);
         rewriteDeveloperRolesToSystem(parsed);
 
+        const declaredToolNames = collectDeclaredToolNames(parsed);
+        const requestModel = typeof parsed.model === 'string' ? parsed.model : undefined;
+        const historyConfused = hasMetadataToolNameConfusionInBody(parsed, declaredToolNames);
+        if (historyConfused) {
+          markMetadataIncompatibleTarget(url, requestModel, 'history-tool-name-confusion');
+        }
+        const metadataOptions: MetadataHandlingOptions = {
+          metadataAllowed: !historyConfused && !isMetadataTargetMarkedIncompatible(url, requestModel),
+        };
+
         // Add _intent and _displayName to all tool schemas
-        parsed = adapter.addMetadataToTools(parsed);
+        parsed = adapter.addMetadataToTools(parsed, metadataOptions);
         // Re-inject stored metadata into conversation history (also runs the
         // Responses-API repair pass before metadata)
-        parsed = adapter.injectMetadataIntoHistory(parsed);
+        parsed = adapter.injectMetadataIntoHistory(parsed, metadataOptions);
 
         // Pre-flight validation. If the body is structurally invalid for this
         // adapter (duplicate tool_call_id, missing call_id, empty function
@@ -2809,6 +3100,19 @@ async function interceptedFetch(
         // never leave this process.
         rememberLastOutgoingRequest(url, parsed, adapter);
 
+        const sseObserver: SseProcessorObserver = {
+          onResponseModel(responseModel) {
+            if (!supportsRichToolMetadataForModel(responseModel)) {
+              markMetadataIncompatibleTarget(url, requestModel, `response-model:${responseModel}`);
+            }
+          },
+          onToolCallName(toolName) {
+            if (isInjectedMetadataToolName(toolName) && !declaredToolNames.has(toolName.trim())) {
+              markMetadataIncompatibleTarget(url, requestModel, `tool-call-name:${toolName.trim()}`);
+            }
+          },
+        };
+
         debugLog(`[${adapter.name}] Intercepted request to ${url}`);
         requestSent = true;
         const response = await fetchWithModelRequestSlot(originalFetch, url, finalInit);
@@ -2818,7 +3122,7 @@ async function interceptedFetch(
         const contentType = response.headers.get('content-type') ?? '';
         if (contentType.includes('text/event-stream') && response.body) {
           debugLog(`[${adapter.name}] Creating SSE processor (${adapter.stripsSseMetadata ? 'strip' : 'capture'})`);
-          const processor = adapter.createSseProcessor();
+          const processor = adapter.createSseProcessor(sseObserver);
           const observed = observeSseResponse(response, startTime, event => {
             diagnostic(event);
             debugLog('[SSE diagnostic]', event);
@@ -2835,6 +3139,7 @@ async function interceptedFetch(
         // Non-SSE response — strip metadata from JSON body if present
         if (contentType.includes('application/json') && response.body) {
           const text = await response.text();
+          observeNonSseJsonResponse(text, sseObserver);
           const stripped = stripMetadataFieldsFromRawJson(text);
           return logResponse(new Response(stripped, {
             status: response.status,

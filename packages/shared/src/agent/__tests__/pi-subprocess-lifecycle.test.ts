@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PiAgent } from '../pi-agent.ts';
 import * as configStorage from '../../config/storage.ts';
-import { resolveOfficecliBinary } from '../../utils/officecli.ts';
 
 function fixture(code: string) {
   // Node reports physical cwd; macOS tmpdir() commonly uses the /var symlink.
@@ -74,7 +73,8 @@ describe('Pi subprocess lifecycle fault injection', () => {
     } finally { await f.cleanup(); browserSetting.mockRestore(); }
   });
 
-  it.skipIf(!resolveOfficecliBinary({ trustEnvironment: false }))('passes the Office candidate and trusted runtime into its confined subprocess', async () => {
+  it('passes confined shell directory and CRAFT_OFFICE_PYTHON without OfficeCLI overrides', async () => {
+    const browserSetting = spyOn(configStorage, 'getBrowserToolEnabled').mockReturnValue(false);
     const f = fixture(`
       require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
         const message = JSON.parse(line);
@@ -84,20 +84,17 @@ describe('Pi subprocess lifecycle fault injection', () => {
       });
     `);
     f.internal.config.isolatedShellDirectory = f.root;
-    f.internal.config.isolatedOfficeDocumentPath = join(f.root, 'candidate.docx');
     f.internal.config.denyExternalBrowsers = true;
-    f.internal.config.envOverrides = { CRAFT_OFFICECLI: '/untrusted/officecli' };
     const sent: any[] = [];
     const send = f.internal.send.bind(f.internal);
     f.internal.send = (command: unknown) => { sent.push(command); send(command); };
     try {
       await f.internal.ensureSubprocess(2000);
       const init = sent.find(command => command.type === 'init');
-      expect(init.isolatedOfficeDocument).toEqual({ path: join(f.root, 'candidate.docx'), binary: resolveOfficecliBinary({ trustEnvironment: false }) });
+      expect(init.isolatedOfficeDocument).toBeUndefined();
       expect(init.isolatedShellDirectory).toBe(f.root);
-      expect(init.plansFolderPath).toBe(join(f.root, '.qa', 'plans'));
       expect(init.denyExternalBrowsers).toBe(true);
-    } finally { await f.cleanup(); }
+    } finally { await f.cleanup(); browserSetting.mockRestore(); }
   });
 
   it('returns MCP pool sync failures to the session host', async () => {
@@ -316,15 +313,56 @@ it('a failed startup can be followed by a successful request without late-exit c
 });
 
 
-it('preserves tool timeout classification and aborts host-owned session waits', async () => {
+it('reports the tool timeout once, aborts host waits and preserves real stream errors in the next turn', async () => {
   const f = fixture('');
   const events: any[] = [];
   const controller = new AbortController();
   f.internal.eventQueue.enqueue = (event: any) => events.push(event);
   f.internal.sessionToolControllers.add(controller);
   try {
+    f.internal.adapter.startTurn();
     f.internal.handleLine(JSON.stringify({ type: 'error', code: 'tool_wait_timeout', message: '工具回包超时' }));
+    const aborted = JSON.stringify({ type: 'event', event: { type: 'message_end',
+      message: { role: 'assistant', stopReason: 'aborted', errorMessage: 'Model request cancelled', content: [] } } });
+    f.internal.handleLine(aborted);
     expect(controller.signal.aborted).toBe(true);
     expect(events).toContainEqual({ type: 'error', code: 'tool_wait_timeout', message: '工具回包超时' });
+    expect(events.some(event => event.type === 'typed_error')).toBe(false);
+    f.internal.handleLine(JSON.stringify({ type: 'event', event: { type: 'agent_end' } }));
+    expect(events.some(event => event.type === 'complete')).toBe(true);
+    f.internal.adapter.startTurn();
+    f.internal.handleLine(aborted);
+    expect(events.some(event => event.type === 'typed_error' && event.error.code === 'stream_interrupted')).toBe(true);
   } finally { await f.cleanup(); }
+});
+
+it('disposeForRestart while processing stops the subprocess without emitting a stdout-closed error', async () => {
+  const browserSetting = spyOn(configStorage, 'getBrowserToolEnabled').mockReturnValue(false);
+  const f = fixture(`
+    const send = message => console.log(JSON.stringify(message));
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const message = JSON.parse(line);
+      if (message.type === 'init') send({ type: 'ready' });
+      if (message.type === 'set_auto_compaction') send({ type: 'set_auto_compaction_result', id: message.id, enabled: true });
+      if (message.type === 'shutdown') process.exit(0);
+    });
+  `);
+  try {
+    await f.internal.ensureSubprocess(2000);
+    expect(f.internal.subprocess).not.toBeNull();
+    f.internal._isProcessing = true;
+    f.internal.eventQueue.reset();
+    const drained: any[] = [];
+    const draining = (async () => {
+      for await (const event of f.internal.eventQueue.drain()) drained.push(event);
+    })();
+
+    await f.agent.disposeForRestart();
+    await draining;
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    expect(f.internal.subprocess).toBeNull();
+    expect(f.internal._isProcessing).toBe(false);
+    expect(drained.some(event => event.type === 'typed_error' || event.type === 'error')).toBe(false);
+  } finally { await f.cleanup(); browserSetting.mockRestore(); }
 });

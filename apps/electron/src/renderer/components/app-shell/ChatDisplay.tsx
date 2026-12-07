@@ -7,13 +7,6 @@ import * as React from "react"
 import { useSetAtom } from "jotai"
 import { useTranslation } from "react-i18next"
 import { useEffect, useState, useMemo, useCallback } from "react"
-import { PptHomeGallery } from '@/components/ppt/PptHomeGallery'
-import { OfficeCaseGallery } from '@/components/office/OfficeCaseGallery'
-import { OfficeSessionCase, officeSessionCase } from '@/components/office/OfficeSessionCase'
-import { OfficeModeSwitcher } from '@/components/office/OfficeModeSwitcher'
-import type { OfficeHomeSection } from '@/components/office/office-home'
-import { SentTemplateReference } from '@/components/ppt/SentTemplateReference'
-import { SentOfficeCase, sentOfficeCase } from '@/components/office/SentOfficeCase'
 import type { SendMessageOptions } from '@craft-agent/shared/protocol'
 import {
   AlertTriangle,
@@ -30,7 +23,8 @@ import { toast } from "sonner"
 
 import { ConversationNavigation, type ConversationNavigationItem } from "./ConversationNavigation"
 import { ChatVirtualHistory, shouldShowTailProcessingIndicator, type ChatVirtualHistoryHandle } from './ChatVirtualHistory'
-import { getWorkTimings, workStatusOwnsUser } from './ChatDisplay.work-status'
+import { QuestionScrollAnchor } from './QuestionScrollAnchor'
+import { formatWorkElapsed, getWorkTimings, TAIL_WORK_CHROME_RESERVE_CLASS, WORK_ELAPSED_SLOT_CLASS, WORK_STATUS_CONTENT_CLASS, WORK_STATUS_LABEL_CLASS, workStatusOwnsUser } from './ChatDisplay.work-status'
 import { findRetryableCancelledUser, isCancelledTurnMarker } from '@craft-agent/shared/sessions/cancelled-turn'
 import { useComposerEnter } from '@/lib/composer-enter'
 import { shouldReserveConversationNavigationColumn, shouldShowConversationNavigation } from "./conversation-navigation"
@@ -53,10 +47,12 @@ import {
   JSONPreviewOverlay,
   DocumentFormattedMarkdownOverlay,
   detectLanguage,
+  stripLegacyPptG4Blocks,
   type ActivityItem,
   type FileChange,
   type DiffViewerSettings,
 } from "@craft-agent/ui"
+import { PendingAnnotationIndices } from '@craft-agent/ui/context'
 import { useFocusZone } from "@/hooks/keyboard"
 import { useTheme } from "@/hooks/useTheme"
 import type { Session, Message, FileAttachment, StoredAttachment, PermissionRequest, CredentialRequest, CredentialResponse, LoadedSource, LoadedSkill } from "../../../shared/types"
@@ -102,7 +98,6 @@ import {
 } from "@craft-agent/ui"
 import { MemoizedAuthRequestCard } from "@/components/chat/AuthRequestCard"
 import { ChatInputZone, type StructuredInputState, type StructuredResponse, type PermissionResponse, type AdminApprovalResponse } from "./input"
-import { PptArtifactScope, PptSessionArtifactShelf } from "@/components/ppt/PptResultCard"
 import { cacheHitRateFromTokenUsage, resolveContextUsageTokens } from "./input/context-usage"
 import type { RichTextInputHandle } from "@/components/ui/rich-text-input"
 import { useBackgroundTasks } from "@/hooks/useBackgroundTasks"
@@ -187,15 +182,10 @@ function getTurnKey(turn: Turn, index: number): string {
 }
 
 interface ChatDisplayProps {
-  pptMode?: boolean
-  pptComposerKey?: string
-  /** Blank Office home. `ppt` keeps the existing template gallery. */
-  officeSection?: OfficeHomeSection
-  onOfficeSectionChange?: (section: OfficeHomeSection) => void
   session: Session | null
   onSendMessage: (message: string, attachments?: FileAttachment[], skillSlugs?: string[], annotationFollowUps?: SendMessageOptions['annotationFollowUps']) => boolean | void | Promise<boolean | void>
   onOpenFile: (path: string) => void
-  onOpenArtifact?: (path: string, action: 'preview' | 'external' | 'reveal' | 'versions', versionId?: string, artifactId?: string) => void
+  onOpenArtifact?: (path: string, action: 'preview' | 'live' | 'external' | 'reveal' | 'versions', versionId?: string, artifactId?: string) => void
   onOpenUrl: (url: string) => void
   // Model selection
   currentModel: string
@@ -216,12 +206,16 @@ interface ChatDisplayProps {
     allowed: boolean,
     alwaysAllow: boolean,
     options?: import('../../../shared/types').PermissionResponseOptions
-  ) => void
+  ) => void | Promise<void>
   /** Pending credential request for this session */
   pendingCredential?: CredentialRequest
   /** Callback to respond to credential request */
   onRespondToCredential?: (sessionId: string, requestId: string, response: CredentialResponse) => void
-  onRespondToClarification?: (sessionId: string, requestId: string, response: { skipped: boolean; optionIds: string[]; text: string }) => void
+  onRespondToClarification?: (
+    sessionId: string,
+    requestId: string,
+    response: import('@craft-agent/shared/agent/clarification').ClarificationResponseInput,
+  ) => void
   // Thinking level (session-level setting)
   /** Current thinking level ('off', 'think', 'max') */
   fastMode?: boolean
@@ -292,6 +286,8 @@ interface ChatDisplayProps {
   // Lazy loading
   /** When true, messages are still loading - show spinner in messages area */
   messagesLoading?: boolean
+  /** The composer accepted the first send before navigation mounted this transcript. */
+  anchorFirstQuestion?: boolean
   /** Message load failure shown instead of an infinite spinner */
   messagesLoadError?: string | null
   /** Whether a retry is currently in flight */
@@ -345,8 +341,8 @@ interface ChatDisplayProps {
 }
 
 import {
-  formatFollowUpSection,
-  normalizeFollowUpsMarkdown,
+  composeFollowUpMessage,
+  hasSavedFollowUp,
   truncateForChipTooltip,
   type PendingFollowUpAnnotation,
 } from './ChatDisplay.follow-ups'
@@ -419,16 +415,6 @@ const PROCESSING_MESSAGE_KEYS = [
   'chat.processing.rolling',
 ]
 
-/**
- * Format elapsed time: "45s" under a minute, "1:02" for 1+ minutes
- */
-function formatElapsed(seconds: number): string {
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.floor(seconds / 60)
-  const remainingSeconds = seconds % 60
-  return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`
-}
-
 interface ProcessingIndicatorProps {
   /** Start timestamp (persists across remounts) */
   startTime?: number
@@ -440,13 +426,15 @@ interface ProcessingIndicatorProps {
   /** Exact start time supplied by the completed backend execution. */
   completedStartTime?: number
   trailing?: React.ReactNode
+  /** Reserve the collapsed work-header row before the assistant card exists. */
+  reserveWorkChrome?: boolean
 }
 
 /**
  * ProcessingIndicator - Shows cycling status messages with elapsed time
  * Matches TurnCard header layout for visual continuity
  */
-function ProcessingIndicator({ startTime, statusMessage, isProcessing = true, endTime, interrupted = false, completedStartTime, trailing }: ProcessingIndicatorProps) {
+function ProcessingIndicator({ startTime, statusMessage, isProcessing = true, endTime, interrupted = false, completedStartTime, trailing, reserveWorkChrome = false }: ProcessingIndicatorProps) {
   const { t } = useTranslation()
   const clock = React.useRef({
     start: startTime ?? Date.now(),
@@ -509,31 +497,35 @@ function ProcessingIndicator({ startTime, statusMessage, isProcessing = true, en
 
   return (
     // No -mb-1: a margin outside the presence tween pops 4px on unmount.
-    <div data-chat-processing={isProcessing ? 'running' : 'completed'} className="flex items-center gap-2 px-3 pt-1 pb-3 text-[14px] text-muted-foreground">
-      {/* Spinner in same location as TurnCard chevron */}
-      <div className="size-3.5 flex items-center justify-center shrink-0">
-        <Spinner className="text-[14px]" status={isProcessing ? 'working' : interrupted ? 'error' : 'done'} />
-      </div>
-      {/* Label with crossfade animation on content change only */}
-      <span className="relative h-5 flex items-center">
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.span
-            key={displayMessage}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.4, ease: 'easeInOut' }}
-          >
-            {displayMessage}
-          </motion.span>
-        </AnimatePresence>
-        {(elapsed >= 1 || !isProcessing) && (
-          <span className="text-muted-foreground/60 ml-1 tabular-nums">
-            {formatElapsed(elapsed)}
+    <div data-chat-processing={isProcessing ? 'running' : 'completed'}>
+      <div className="flex items-center gap-2 px-3 pt-1 pb-3 text-[14px] text-muted-foreground">
+        {/* Spinner in same location as TurnCard chevron */}
+        <div className="size-3.5 flex items-center justify-center shrink-0">
+          <Spinner className="text-[14px]" status={isProcessing ? 'working' : interrupted ? 'error' : 'done'} />
+        </div>
+        {/* Label crossfades in a reserved slot; the timer never mounts/unmounts. */}
+        <span className={WORK_STATUS_CONTENT_CLASS}>
+          <span className={WORK_STATUS_LABEL_CLASS}>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.span
+                key={displayMessage}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.4, ease: 'easeInOut' }}
+                className="col-start-1 row-start-1 truncate"
+              >
+                {displayMessage}
+              </motion.span>
+            </AnimatePresence>
           </span>
-        )}
-      </span>
-      {trailing}
+          <span className={WORK_ELAPSED_SLOT_CLASS}>
+            {formatWorkElapsed(elapsed)}
+          </span>
+        </span>
+        {trailing}
+      </div>
+      {reserveWorkChrome && <div data-chat-work-chrome-reserve="" className={TAIL_WORK_CHROME_RESERVE_CLASS} aria-hidden="true" />}
     </div>
   )
 }
@@ -623,6 +615,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   composerSessionId,
   // Lazy loading
   messagesLoading = false,
+  anchorFirstQuestion = false,
   messagesLoadError,
   messagesRetrying = false,
   onRetryMessagesLoad,
@@ -638,10 +631,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   compactInputMaxHeight,
   showRecordNavigation = true,
   placeholder,
-  pptMode = false,
-  pptComposerKey,
-  officeSection,
-  onOfficeSectionChange,
   emptyStateLabel,
   onExplicitStop,
   onBeforeExplicitStop,
@@ -672,10 +661,14 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const isInputDisabled = disabled
   const messagesEndRef = React.useRef<HTMLDivElement>(null)
   const scrollViewportRef = React.useRef<HTMLDivElement>(null)
+  const transcriptRef = React.useRef<HTMLDivElement>(null)
+  const questionPinnedRef = React.useRef(false)
+  const [questionAnchor, setQuestionAnchor] = React.useState<{ sessionId: string; messageId: string } | null>(null)
   const virtualHistoryRef = React.useRef<ChatVirtualHistoryHandle>(null)
   const [historyBounds, setHistoryBounds] = React.useState({ sessionId: session?.id ?? null, start: 0, end: 0 })
   // Sticky-bottom: When true, auto-scroll on content changes. Toggled by user scroll behavior.
   const isStickToBottomRef = React.useRef(true)
+  const previousScrollTopRef = React.useRef<number | null>(null)
   const activeSessionId = session?.id ?? null
   const sessionIdRef = React.useRef(activeSessionId)
   sessionIdRef.current = activeSessionId
@@ -687,15 +680,15 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const ignoreScrollUnstickUntilRef = React.useRef(0)
   const applyStickState = React.useCallback((
     metrics: ScrollMetrics | null,
-    options?: { forceStick?: boolean; ignoreUnstickMs?: number },
+    options?: { forceStick?: boolean; ignoreUnstickMs?: number; allowStick?: boolean },
   ) => {
     if (options?.ignoreUnstickMs != null) {
       ignoreScrollUnstickUntilRef.current = Date.now() + options.ignoreUnstickMs
     }
     const next = options?.forceStick || !metrics
       ? forceStickToBottomState()
-      : resolveStickToBottomState(metrics, showScrollToBottomRef.current)
-    isStickToBottomRef.current = next.isStickToBottom
+      : resolveStickToBottomState(metrics, showScrollToBottomRef.current, options?.allowStick)
+    isStickToBottomRef.current = !questionPinnedRef.current && next.isStickToBottom
     showScrollToBottomRef.current = next.showButton
     setScrollToBottomUi(prev => (
       prev.sessionId === sessionIdRef.current && prev.show === next.showButton
@@ -705,6 +698,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   }, [])
   const stickyFollowRef = React.useRef<ReturnType<typeof createStickyScrollFollow> | null>(null)
   const scrollToLatest = React.useCallback((behavior: ScrollBehavior) => {
+    questionPinnedRef.current = false
+    setQuestionAnchor(null)
     if (!stickyFollowRef.current) virtualHistoryRef.current?.scrollToLatest()
     const resolved: ScrollBehavior = reduceMotion || behavior === 'instant' ? 'instant' : behavior
     applyStickState(null, {
@@ -728,11 +723,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   isFocusedPanelRef.current = isFocusedPanel
   const reduceMotionRef = React.useRef(reduceMotion)
   reduceMotionRef.current = reduceMotion
-  // Track message commit boundaries so we can auto-scroll when a new user message
-  // actually lands in state (important when attachments delay optimistic insertion).
-  const prevLastMessageIdRef = React.useRef<string | null>(null)
-  const prevMessageCountRef = React.useRef(0)
-  const prevSessionIdForCommitScrollRef = React.useRef<string | null>(null)
   const internalTextareaRef = React.useRef<RichTextInputHandle>(null)
   const textareaRef = externalTextareaRef || internalTextareaRef
   const [sendMessageKey, setSendMessageKey] = useState<'enter' | 'cmd-enter'>('enter')
@@ -952,6 +942,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       ? previous : { sessionId: activeSessionId, start, end })
   }, [activeSessionId])
   const revealTurn = useCallback((index: number) => {
+    questionPinnedRef.current = false
     isStickToBottomRef.current = false
     ignoreScrollUnstickUntilRef.current = 0
     virtualHistoryRef.current?.scrollToTurn(index)
@@ -1039,6 +1030,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
         const buffer = 128
         const isVisible = rect.top >= buffer && rect.bottom <= window.innerHeight - buffer
         if (!isVisible) {
+          questionPinnedRef.current = false
           turnEl.scrollIntoView({ behavior: 'instant', block: 'center' })
         }
       }
@@ -1308,11 +1300,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     })
   }, [session])
 
-  // Latest message metadata (for commit-time auto-scroll)
-  const messageCount = session?.messages.length ?? 0
-  const lastMessage = messageCount > 0 ? session?.messages[messageCount - 1] : undefined
-  const lastMessageId = lastMessage?.id
-  const lastMessageRole = lastMessage?.role
+  const latestUserIndex = allTurns.findLastIndex(turn => turn.type === 'user')
+  const latestUserTurn = allTurns[latestUserIndex]
+  const newQuestionId = latestUserTurn?.type === 'user' && (anchorFirstQuestion || enteringUserIds.has(latestUserTurn.message.id))
+    ? latestUserTurn.message.id : null
 
   const pendingFollowUpAnnotations = useMemo<PendingFollowUpAnnotation[]>(() => {
     if (!session?.messages?.length) return []
@@ -1333,7 +1324,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
           annotationId: annotation.id,
           note,
           selectedText: extractAnnotationSelectedText(annotation, message.content),
-          createdAt: annotation.updatedAt ?? annotation.createdAt,
+          createdAt: annotation.createdAt,
+          updatedAt: annotation.updatedAt,
           color: annotation.style?.color,
           meta: asRecord(annotation.meta) ?? undefined,
         })
@@ -1355,6 +1347,17 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     }))
   }, [pendingFollowUpAnnotations])
 
+  const pendingIndices = useMemo(() => {
+    if (!followUpInputItems.length) return null
+    const byMessage = new Map<string, Map<string, number>>()
+    for (const item of followUpInputItems) {
+      const indices = byMessage.get(item.messageId) ?? new Map<string, number>()
+      indices.set(item.annotationId, item.index)
+      byMessage.set(item.messageId, indices)
+    }
+    return byMessage
+  }, [followUpInputItems])
+
   // Track scroll position to toggle sticky-bottom behavior
   // - User scrolls up → unstick (stop auto-scrolling)
   // - User scrolls back to bottom → re-stick (resume auto-scrolling)
@@ -1363,13 +1366,20 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     const viewport = scrollViewportRef.current
     if (!viewport) return
     const metrics = readScrollMetrics(viewport)
-    const atBottom = isAtBottom(metrics)
+    const previousScrollTop = previousScrollTopRef.current
+    previousScrollTopRef.current = metrics.scrollTop
+    const wasStuck = isStickToBottomRef.current
+    // Fractional upward movement can still be within rounding distance of the
+    // end. Only movement toward it can resume following a detached viewport.
+    const reachedBottom = isAtBottom(metrics)
+      && (wasStuck || (previousScrollTop !== null && metrics.scrollTop > previousScrollTop))
     const now = Date.now()
-    if (atBottom) ignoreScrollUnstickUntilRef.current = 0
+    if (reachedBottom) ignoreScrollUnstickUntilRef.current = 0
     // Layout/stream growth can also emit scroll events. Only reader intent
     // may release the sticky bottom; geometry alone must not switch it off.
-    if ((!isStickToBottomRef.current || atBottom) && shouldApplyUserScroll(now, ignoreScrollUnstickUntilRef.current, atBottom)) {
-      applyStickState(metrics)
+    if ((!wasStuck || reachedBottom) && shouldApplyUserScroll(now, ignoreScrollUnstickUntilRef.current, reachedBottom)) {
+      applyStickState(metrics, { allowStick: reachedBottom })
+      if (reachedBottom && !wasStuck) stickyFollowRef.current?.resize()
     }
 
   }, [applyStickState])
@@ -1379,39 +1389,50 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     const viewport = scrollViewportRef.current
     if (!viewport) return
     const cancelProgrammaticLock = () => {
+      questionPinnedRef.current = false
       ignoreScrollUnstickUntilRef.current = 0
       virtualHistoryRef.current?.cancelScroll()
     }
+    const pauseFollowing = () => {
+      previousScrollTopRef.current = viewport.scrollTop
+      isStickToBottomRef.current = false
+    }
     const handleWheel = (event: WheelEvent) => {
       cancelProgrammaticLock()
+      stickyFollowRef.current?.cancel()
       // Hand control back before the next animation frame, even if the native
       // scroll event has not yet updated the distance-to-bottom state.
-      if (event.deltaY < 0) isStickToBottomRef.current = false
+      if (event.deltaY < 0) pauseFollowing()
     }
     const handleTouchMove = () => {
       cancelProgrammaticLock()
-      isStickToBottomRef.current = false
+      stickyFollowRef.current?.cancel()
+      pauseFollowing()
     }
     const handleScrollKey = (event: KeyboardEvent) => {
-      if (!['ArrowUp', 'PageUp', 'Home'].includes(event.key)) return
+      if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) return
       if (event.target instanceof Element && event.target.closest('input,textarea,[contenteditable="true"]')) return
       cancelProgrammaticLock()
-      isStickToBottomRef.current = false
+      stickyFollowRef.current?.cancel()
+      pauseFollowing()
     }
     // Pointer interaction (including dragging the scrollbar) hands scrolling
     // back to the user even while a follow frame is scheduled.
     const handlePointerDown = () => {
       cancelProgrammaticLock()
-      isStickToBottomRef.current = false
+      stickyFollowRef.current?.cancel()
+      pauseFollowing()
     }
-    viewport.addEventListener('pointerdown', handlePointerDown)
+    // The Radix scrollbar is a sibling of the viewport.
+    const scrollArea = viewport.closest('[data-slot="scroll-area"]')
+    scrollArea?.addEventListener('pointerdown', handlePointerDown)
     viewport.addEventListener('keydown', handleScrollKey)
     viewport.addEventListener('scroll', handleScroll, { passive: true })
     viewport.addEventListener('wheel', handleWheel, { passive: true })
     viewport.addEventListener('touchmove', handleTouchMove, { passive: true })
     viewport.addEventListener('touchstart', cancelProgrammaticLock, { passive: true })
     return () => {
-      viewport.removeEventListener('pointerdown', handlePointerDown)
+      scrollArea?.removeEventListener('pointerdown', handlePointerDown)
       viewport.removeEventListener('keydown', handleScrollKey)
       viewport.removeEventListener('scroll', handleScroll)
       viewport.removeEventListener('wheel', handleWheel)
@@ -1422,6 +1443,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
   // Reset stick + pagination before paint so a new session cannot flash the button
   React.useLayoutEffect(() => {
+    questionPinnedRef.current = false
+    setQuestionAnchor(null)
+    previousScrollTopRef.current = null
     applyStickState(null, {
       forceStick: true,
       ignoreUnstickMs: programmaticScrollLockMs('instant'),
@@ -1431,7 +1455,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   React.useLayoutEffect(() => {
     const viewport = scrollViewportRef.current
     if (!viewport) return
-    if (!isStickToBottomRef.current) applyStickState(readScrollMetrics(viewport))
+    if (!isStickToBottomRef.current) applyStickState(readScrollMetrics(viewport), { allowStick: false })
   }, [activeSessionId, startIndex, endIndex, hasMoreBelow, applyStickState])
 
   // Auto-scroll using ResizeObserver for streaming content
@@ -1453,6 +1477,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       // live following. Reader/search navigation retains its own target.
       if (isStickToBottomRef.current) virtualHistoryRef.current?.cancelScroll()
       follow.resize()
+      if (!isStickToBottomRef.current) applyStickState(readScrollMetrics(viewport), { allowStick: false })
     })
 
     if (content) {
@@ -1483,67 +1508,47 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     else snapStickyViewportToBottom(viewport, { focused: true, sticky: true })
   }, [liveTail])
 
-  // Commit-time auto-scroll for new user messages.
-  // This complements submit-time scrolling and covers cases where attachments delay
-  // optimistic message insertion (e.g., thumbnail generation/resizing).
-  React.useEffect(() => {
-    const currentSessionId = session?.id ?? null
-
-    // Reset baseline on session switch; defer to ScrollOnMount/session-switch logic.
-    if (prevSessionIdForCommitScrollRef.current !== currentSessionId) {
-      prevSessionIdForCommitScrollRef.current = currentSessionId
-      prevLastMessageIdRef.current = lastMessageId ?? null
-      prevMessageCountRef.current = messageCount
+  // Use the accepted, visible turn. A queued send or delayed attachment can
+  // arrive after submit returns, sometimes together with the first tool event.
+  React.useLayoutEffect(() => {
+    if (!activeSessionId || !newQuestionId) return
+    if (hideComposer || taskPreview) {
+      scrollToLatest('smooth')
       return
     }
+    stickyFollowRef.current?.cancel()
+    virtualHistoryRef.current?.cancelScroll()
+    ignoreScrollUnstickUntilRef.current = 0
+    isStickToBottomRef.current = false
+    questionPinnedRef.current = true
+    setQuestionAnchor({ sessionId: activeSessionId, messageId: newQuestionId })
+  }, [activeSessionId, newQuestionId, hideComposer, taskPreview, scrollToLatest])
 
-    const previousCount = prevMessageCountRef.current
-    const previousLastId = prevLastMessageIdRef.current
-    const messageActuallyChanged = !!lastMessageId && lastMessageId !== previousLastId
-    const countIncreased = messageCount > previousCount
+  const composerForm = React.useRef<HTMLFormElement>(null)
+  const [sendAfterSave, setSendAfterSave] = useState<{
+    sessionId: string
+    messageId: string
+    annotationId: string
+    note: string
+  } | null>(null)
 
-    // Update baselines before early returns to keep refs consistent.
-    prevLastMessageIdRef.current = lastMessageId ?? null
-    prevMessageCountRef.current = messageCount
-
-    if (!messageActuallyChanged || !countIncreased) return
-    if (lastMessageRole !== 'user') return
-
-    requestAnimationFrame(() => {
-      scrollToLatest('smooth')
-    })
-  }, [session?.id, messageCount, lastMessageId, lastMessageRole, scrollToLatest])
+  const readyToSendSavedNote = !!sendAfterSave && sendAfterSave.sessionId === activeSessionId
+    && hasSavedFollowUp(pendingFollowUpAnnotations, sendAfterSave)
 
   // Handle message submission from InputContainer
   // Backend handles interruption and queueing if currently processing
   const handleSubmit = async (message: string, attachments?: FileAttachment[], skillSlugs?: string[]) => {
-    const hasBaseMessage = message.trim().length > 0
-    const followUpSection = formatFollowUpSection(pendingFollowUpAnnotations, {
-      includeTopSeparator: hasBaseMessage,
-    })
-    const messageWithFollowUps = followUpSection.length > 0
-      ? (hasBaseMessage ? `${message}\n\n${followUpSection}` : followUpSection)
-      : message
-    const normalizedMessage = normalizeFollowUpsMarkdown(messageWithFollowUps)
+    if (sendAfterSave && !readyToSendSavedNote) return false
+    setSendAfterSave(null)
+    const normalizedMessage = composeFollowUpMessage(message, pendingFollowUpAnnotations)
 
-    // Force stick-to-bottom when user sends a message. Lock immediately so a
-    // resize from the new bubble cannot unstick before the rAF scroll starts.
-    applyStickState(null, {
-      forceStick: true,
-      ignoreUnstickMs: programmaticScrollLockMs(reduceMotion ? 'instant' : 'smooth'),
-    })
     const accepted = await onSendMessage(normalizedMessage, attachments, skillSlugs, pendingFollowUpAnnotations.map(item => ({
-      messageId: item.messageId, annotationId: item.annotationId, text: item.note, updatedAt: item.createdAt,
+      messageId: item.messageId, annotationId: item.annotationId, text: item.note, updatedAt: item.updatedAt ?? item.createdAt,
     })))
-    if (accepted === false) return false
-
-    requestAnimationFrame(() => {
-      scrollToLatest('smooth')
-    })
-    return true
+    return accepted !== false
   }
 
-  const handleSaveAndSendFollowUp = useCallback((_target: {
+  const handleSaveAndSendFollowUp = useCallback((target: {
     messageId: string
     annotationId: string
     note: string
@@ -1558,13 +1563,32 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       return
     }
 
-    // Mimic pressing Send in the input after Save completes.
-    window.setTimeout(() => {
-      window.dispatchEvent(new CustomEvent('craft:submit-input', {
-        detail: { sessionId: session.id },
-      }))
-    }, 0)
-  }, [session, isInputDisabled, disableSend, connectionUnavailable])
+    if (sessionIdRef.current === session.id) {
+      setSendAfterSave({ sessionId: session.id, ...target })
+    }
+  }, [session, isInputDisabled, disableSend, connectionUnavailable, t])
+
+  // The IPC acknowledgment and the annotation update can arrive in either order.
+  useEffect(() => {
+    if (!sendAfterSave) return
+    if (sendAfterSave.sessionId !== activeSessionId || isInputDisabled || disableSend || connectionUnavailable) {
+      setSendAfterSave(null)
+      return
+    }
+    if (!readyToSendSavedNote) return
+    setSendAfterSave(null)
+    if (composerForm.current) composerForm.current.requestSubmit()
+    else toast.error(t('toast.cannotSendRightNow'))
+  }, [sendAfterSave, activeSessionId, readyToSendSavedNote, isInputDisabled, disableSend, connectionUnavailable, t])
+
+  useEffect(() => {
+    if (!sendAfterSave) return
+    const timeout = window.setTimeout(() => {
+      setSendAfterSave(null)
+      toast.error(t('toast.cannotSendRightNow'))
+    }, 5000)
+    return () => window.clearTimeout(timeout)
+  }, [sendAfterSave, t])
 
   // Handle stop request from InputContainer
   // silent=true when redirecting (sending new message), silent=false when user clicks Stop button
@@ -1624,8 +1648,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     if (!isStickToBottomRef.current) return
     const viewport = scrollViewportRef.current
     if (!viewport) return
-    // Adjust scroll to maintain position relative to content
-    viewport.scrollTop += delta
+    if (stickyFollowRef.current) stickyFollowRef.current.nudge(delta)
+    else viewport.scrollTop += delta
   }, [])
 
   // Handle structured input responses (permissions and credentials)
@@ -1633,17 +1657,16 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     if ((response.type === 'permission' || response.type === 'admin_approval') && pendingPermission && onRespondToPermission) {
       if (response.type === 'permission') {
         const permResponse = response as PermissionResponse
-        onRespondToPermission(
+        return onRespondToPermission(
           pendingPermission.sessionId,
           pendingPermission.requestId,
           permResponse.allowed,
           permResponse.alwaysAllow
         )
-        return
       }
 
       const adminResponse = response as AdminApprovalResponse
-      onRespondToPermission(
+      return onRespondToPermission(
         pendingPermission.sessionId,
         pendingPermission.requestId,
         adminResponse.approved,
@@ -1667,6 +1690,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
         return {
           type: 'admin_approval',
           data: {
+            requestId: pendingPermission.requestId,
             appName: pendingPermission.appName || pendingPermission.toolName || 'System action',
             reason: pendingPermission.reason || pendingPermission.description,
             impact: pendingPermission.impact,
@@ -1692,7 +1716,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   )
 
   // Bind recovery to the current user turn's latest error, never a historical error.
-  const latestUserIndex = allTurns.findLastIndex(turn => turn.type === 'user')
   const processingTurnIndex = allTurns.findLastIndex((turn, index) =>
     turn.type === 'assistant' && index > latestUserIndex,
   )
@@ -1795,6 +1818,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       const turnContainer = turnRefs.current.get(turnKey)
       if (!turnContainer) return false
 
+      questionPinnedRef.current = false
       turnContainer.scrollIntoView({ behavior: 'smooth', block: 'center' })
       return true
     }
@@ -1849,19 +1873,12 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     setOpenAnnotationRequest({
       messageId: item.messageId,
       annotationId: item.annotationId,
-      mode: 'view',
+      mode: 'edit',
       anchorX: anchor?.x,
       anchorY: anchor?.y,
       nonce: followUpOpenNonceRef.current,
     })
   }, [assistantTurnIndexByMessageId, startIndex, endIndex, revealTurn])
-
-  const handleFollowUpIndexClick = useCallback((item: {
-    messageId: string
-    annotationId: string
-  }) => {
-    scrollToFollowUpTurn(item)
-  }, [scrollToFollowUpTurn])
 
   // Compute if we should skip scroll-to-bottom (when search is active on session switch)
   // At render time, prevSessionIdForScrollRef still has the OLD session ID, so we can detect the switch
@@ -1878,15 +1895,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     messageCount: session?.messages.length ?? 0,
     sessionBusy,
   })
-  const homeSection = officeSection ?? (pptMode ? 'ppt' : null)
-  const officeHome = !!homeSection && !compactMode && !sessionBusy && !messagesLoading && (session?.messages.length ?? 0) === 0
-  const homeCopy = homeSection === 'word'
-    ? { title: t('office.hero.wordTitle'), description: t('office.hero.wordDescription'), placeholder: t('office.placeholder.word') }
-    : homeSection === 'excel'
-      ? { title: t('office.hero.excelTitle'), description: t('office.hero.excelDescription'), placeholder: t('office.placeholder.excel') }
-      : { title: t('ppt.heroTitle'), description: t('ppt.heroDescription'), placeholder: t('ppt.placeholder') }
   const showNavigationRail = shouldShowConversationNavigation(showRecordNavigation, navigationItems.length)
-  const reserveNavigationColumn = !officeHome && shouldReserveConversationNavigationColumn(showRecordNavigation)
+  const reserveNavigationColumn = shouldReserveConversationNavigationColumn(showRecordNavigation)
   // Keep the live status above the current reply as its body grows. Before
   // the first assistant turn exists, it follows the latest user message.
   const retryUserId = !sessionBusy && !disableSend
@@ -1937,7 +1947,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     if (!timing) return null
     const isProcessing = sessionBusy && sharesUserRequest(allTurns, index, processingTurnIndex)
     return (
-      <HeightPresence key="work-status" animateIn={isProcessing} reduceMotion={reduceMotion}>
+      <HeightPresence key="work-status" animateIn={false} reduceMotion={reduceMotion}>
         <ProcessingIndicator
           isProcessing={isProcessing}
           startTime={isProcessing
@@ -1956,10 +1966,11 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       {/* This sits at the logical tail already. The virtual window can lag a
           newly sent message, so gating on it can hide the only live status. */}
       {sessionBusy && (
-        <HeightPresence key="processing-indicator" animateIn reduceMotion={reduceMotion}>
+        <HeightPresence key="processing-indicator" animateIn={false} reduceMotion={reduceMotion}>
           <ProcessingIndicator
             startTime={session?.processingStartedAt ?? session?.tokenUsage?.currentTurn?.startedAt ?? session?.messages.findLast(m => m.role === 'user' && !m.isQueued)?.timestamp}
             statusMessage={session?.currentStatus?.message}
+            reserveWorkChrome
           />
         </HeightPresence>
       )}
@@ -1967,8 +1978,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   )
 
   return (
-    <PptArtifactScope session={session}>
+    <PendingAnnotationIndices.Provider value={pendingIndices}>
     <div ref={zoneRef} className="flex h-full min-h-0 min-w-0 flex-col" data-focus-zone="chat"
+      data-work-mode={session?.workMode}
       data-chat-window-start={startIndex} data-chat-window-end={endIndex} data-chat-total-turns={allTurns.length}>
       <BodyFeedbackDialog target={bodyFeedbackTarget?.sessionId === session?.id ? bodyFeedbackTarget : null}
         refreshKey={sessionMessages?.findLast(message => message.answerCommitted)?.id}
@@ -1984,23 +1996,20 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
               <ConversationNavigation key={session.id} items={navigationItems} viewportRef={scrollViewportRef} turnRefs={turnRefs} onNavigate={navigateToRecord} />
             )}
           <div className={reserveNavigationColumn ? CHAT_CLASSES.recordRailGrid : "flex flex-1 min-h-0 min-w-0 flex-col"}>
-          <div className={reserveNavigationColumn ? CHAT_CLASSES.recordRailContent : "flex min-h-0 min-w-0 flex-col"}>
+          <div className={reserveNavigationColumn ? CHAT_CLASSES.recordRailContent : "flex flex-1 min-h-0 min-w-0 flex-col"}>
           {/* === MESSAGES AREA: Scrollable list of message bubbles === */}
-          <div className={cn('relative min-h-0', officeHome ? 'shrink-0 overflow-hidden' : 'flex-1')} style={officeHome ? { height: 126 } : undefined}>
-            {officeHome ? <div data-testid={homeSection === 'ppt' ? 'ppt-home-hero' : 'office-home-hero'} className="px-5 pt-10 text-center"><h1 className="text-[23px] font-semibold">{homeCopy.title}</h1><p className="mt-2 text-[13px] text-muted-foreground">{homeCopy.description}</p></div> : showNewSessionBrand && <NewSessionBrand />}
+          <div className="relative flex-1 min-h-0">
+            {showNewSessionBrand && <NewSessionBrand />}
             {/* Mask wrapper - fades content at top and bottom over transparent/image backgrounds */}
-            {/* The Office home hero already fills this box. Keep the empty message list
-                out of layout there: otherwise it overflows the fixed-height box and
-                sits on top of the PPT | Word | Excel switch, swallowing its clicks. */}
             <div
-              className={cn('h-full', officeHome && 'hidden')}
+              className="h-full"
               style={{
                 maskImage: 'linear-gradient(to bottom, transparent 0%, black 32px, black calc(100% - 32px), transparent 100%)',
                 WebkitMaskImage: 'linear-gradient(to bottom, transparent 0%, black 32px, black calc(100% - 32px), transparent 100%)'
               }}
             >
               <ScrollArea className="h-full min-w-0" viewportRef={scrollViewportRef} constrainContentWidth={compactMode}>
-              <div className={cn(
+              <div ref={transcriptRef} className={cn(
                 CHAT_LAYOUT.maxWidth,
                 "mx-auto min-w-0",
                 taskPreview ? "w-full px-5 py-5 space-y-3 [overflow-wrap:anywhere]" : compactMode ? "w-full px-3 py-4 space-y-2 [overflow-wrap:anywhere]" : [CHAT_LAYOUT.containerPadding, CHAT_LAYOUT.messageSpacing]
@@ -2096,7 +2105,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                   )}
                   <HandoverMessageBubble session={session} compactMode={compactMode} />
                   <ChatVirtualHistory key={session.id} ref={virtualHistoryRef} turns={allTurns}
-                    activeTurnStartIndex={sessionBusy ? Math.max(0, latestUserIndex) : undefined}
+                    activeTurnStartIndex={sessionBusy || questionAnchor?.sessionId === session.id ? Math.max(0, latestUserIndex) : undefined}
                     viewportRef={scrollViewportRef} getTurnKey={getTurnKey} onWindowChange={handleHistoryWindowChange}>
                   {(turn, index) => {
                     // Compute turn key and check if it's a search match
@@ -2119,6 +2128,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             isAnyMatch && !isCurrentMatch && "ring-1 ring-info/30"
                           )}
                         >
+                          {questionAnchor?.sessionId === session.id && questionAnchor.messageId === turn.message.id && (
+                            <QuestionScrollAnchor viewportRef={scrollViewportRef} transcriptRef={transcriptRef} pinned={questionPinnedRef} />
+                          )}
                           <MemoizedMessageBubble
                             message={turn.message}
                             onOpenFile={onOpenFile}
@@ -2416,17 +2428,11 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                         }}
                         onRemoveAnnotation={async (messageId, annotationId) => {
                           if (!session) return
-                          try {
-                            await window.electronAPI.sessionCommand(session.id, {
-                              type: 'removeAnnotation',
-                              messageId,
-                              annotationId,
-                            })
-                          } catch (error) {
-                            toast.error(t('toast.couldNotRemoveHighlight'), {
-                              description: error instanceof Error ? error.message : 'Unknown error',
-                            })
-                          }
+                          await window.electronAPI.sessionCommand(session.id, {
+                            type: 'removeAnnotation',
+                            messageId,
+                            annotationId,
+                          })
                         }}
                         onUpdateAnnotation={async (messageId, annotationId, patch) => {
                           if (!session) return
@@ -2561,7 +2567,11 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                     </button>
                   </div>
                 )}
-                {showTailProcessingIndicator && !clarificationLayout && processingIndicator}
+                {showTailProcessingIndicator && !clarificationLayout && (
+                  <div className="pt-2" data-chat-tail-processing="">
+                    {processingIndicator}
+                  </div>
+                )}
                 {/* Scroll anchor. The capsule and back-to-bottom control live in the composer toolbar, so the transcript does not reserve a gap for either. */}
                 <div ref={messagesEndRef} />
               </div>
@@ -2612,9 +2622,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
           {/* === INPUT CONTAINER: FreeForm or Structured Input === */}
           {(!hideComposer || pendingPermission || pendingCredential) && (
-          <>
-          <PptSessionArtifactShelf sessionId={session.id} onOpenFile={onOpenFile} onOpenArtifact={onOpenArtifact} />
           <ChatInputZone
+            messagingWorkspaceId={session.workspaceId}
             toolbarCenter={scrollInToolbar ? (slot) => (
               <TaskProgressCard
                 placement="toolbar"
@@ -2631,10 +2640,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                 onScrollToBottom={() => scrollToLatest('smooth')}
               />
             ) : undefined}
-            className={officeHome ? 'max-w-[1000px] px-8 @xs/panel:px-8 pb-0' : compactMode ? 'px-3' : 'px-5 @xs/panel:px-5'}
-            showOptionBadges={officeHome ? false : undefined}
-            {...(officeHome && homeSection && onOfficeSectionChange ? { beforeInput: <OfficeModeSwitcher section={homeSection} onChange={onOfficeSectionChange} /> }
-              : !officeHome && session && officeSessionCase(session.office) ? { beforeInput: <OfficeSessionCase sessionId={session.id} office={session.office} /> } : {})}
+            className={compactMode ? 'px-3' : 'px-5 @xs/panel:px-5'}
             compactMode={compactMode}
             permissionMode={permissionMode}
             onPermissionModeChange={onPermissionModeChange}
@@ -2654,9 +2660,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
             swarmRunning={swarmRunning}
             queuedMessages={queuedMessages}
             inputProps={{
-              pptMode,
               workMode: session.workMode,
-              placeholder: officeHome ? homeCopy.placeholder : placeholder,
+              placeholder,
               disabled: isInputDisabled,
               isProcessing: sessionBusy,
               onAnimatedHeightChange: handleAnimatedHeightChange,
@@ -2679,7 +2684,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
               onAttachmentsChange,
               sources,
               enabledSourceSlugs: session.enabledSourceSlugs,
-              sourceSelectionKey: pptComposerKey ?? session.id,
+              sourceSelectionKey: session.id,
               onSourcesChange,
               skills,
               workspaceId,
@@ -2698,16 +2703,13 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                 cacheHitRate: cacheHitRateFromTokenUsage(session.tokenUsage),
                 contextBreakdown: session.tokenUsage?.contextBreakdown,
               },
+              formRef: composerForm,
               followUpItems: followUpInputItems,
               onFollowUpClick: handleFollowUpChipClick,
-              onFollowUpIndexClick: handleFollowUpIndexClick,
               compactInputMaxHeight,
             }}
           />
-          </>
           )}
-          {officeHome && homeSection === 'ppt' && <PptHomeGallery composerKey={pptComposerKey ?? session.id} />}
-          {officeHome && (homeSection === 'word' || homeSection === 'excel') && <OfficeCaseGallery mode={homeSection} composerKey={pptComposerKey ?? session.id} />}
           </div>
           </div>
           </div>
@@ -2849,7 +2851,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
         )
       )}
     </div>
-    </PptArtifactScope>
+    </PendingAnnotationIndices.Provider>
   )
 })
 
@@ -2888,6 +2890,33 @@ interface MessageBubbleProps {
   executionRecovery?: React.ComponentProps<typeof ExecutionRecoveryStatus>
 }
 
+/** Graceful static summary for legacy persisted PPT/Office turnContext entries (zero IPC, never throws). */
+function renderLegacyTurnContextSummary(turnContext: Message['turnContext']): React.ReactNode {
+  if (!turnContext || typeof turnContext !== 'object') return undefined
+  const ppt = turnContext.ppt as { templateId?: unknown } | undefined
+  const pptTemplateId = typeof ppt?.templateId === 'string' ? ppt.templateId.trim() : ''
+  if (pptTemplateId) {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-md bg-foreground/[0.05] px-2 py-0.5 text-xs text-muted-foreground">
+        <span>PPT</span>
+        <span className="truncate max-w-[200px]">{pptTemplateId}</span>
+      </span>
+    )
+  }
+  const office = turnContext.office as { caseId?: unknown; mode?: unknown } | undefined
+  const officeCaseId = typeof office?.caseId === 'string' ? office.caseId.trim() : ''
+  if (officeCaseId) {
+    const modeLabel = office?.mode === 'excel' ? 'Excel' : office?.mode === 'word' ? 'Word' : 'Office'
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-md bg-foreground/[0.05] px-2 py-0.5 text-xs text-muted-foreground">
+        <span>{modeLabel}</span>
+        <span className="truncate max-w-[200px]">{officeCaseId}</span>
+      </span>
+    )
+  }
+  return undefined
+}
+
 function MessageBubble({
   message,
   onOpenFile,
@@ -2905,11 +2934,12 @@ function MessageBubble({
 
   // === USER MESSAGE: Right-aligned bubble with attachments above ===
   if (message.role === 'user') {
+    const legacyLabel = renderLegacyTurnContextSummary(message.turnContext)
     return (
       <UserMessageBubble
         content={message.content}
         attachments={message.attachments}
-        leadingAttachment={message.turnContext?.ppt ? <SentTemplateReference request={message.turnContext.ppt} /> : sentOfficeCase(message.turnContext?.office) ? <SentOfficeCase office={message.turnContext?.office} sessionId={sessionId} /> : undefined}
+        leadingAttachment={legacyLabel}
         badges={message.badges}
         isPending={message.isPending}
         isQueued={message.isQueued}
@@ -2939,7 +2969,7 @@ function MessageBubble({
               className="text-sm"
               collapsible
             >
-              {message.content}
+              {stripLegacyPptG4Blocks(message.content)}
             </Markdown>
           </CollapsibleMarkdownProvider>
         </div>

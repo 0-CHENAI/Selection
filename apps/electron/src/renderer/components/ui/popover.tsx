@@ -1,6 +1,7 @@
 import * as React from "react"
 import * as PopoverPrimitive from "@radix-ui/react-popover"
 
+import { menuZIndexClass, useOverlayLayer } from "@craft-agent/ui/overlay-layer"
 import { cn } from "@/lib/utils"
 
 function Popover({
@@ -22,6 +23,7 @@ function PopoverContent({
   collisionPadding = 20,
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content>) {
+  const insideOverlayLayer = useOverlayLayer()
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content
@@ -30,7 +32,8 @@ function PopoverContent({
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(
-          "popover-styled data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 motion-reduce:animate-none z-dropdown w-72 origin-(--radix-popover-content-transform-origin) p-4 outline-hidden",
+          "popover-styled data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 motion-reduce:animate-none w-72 max-w-[calc(100vw-2rem)] overflow-x-clip [&>*]:min-w-0 origin-(--radix-popover-content-transform-origin) p-4 outline-hidden",
+          menuZIndexClass(insideOverlayLayer),
           className
         )}
         {...props}

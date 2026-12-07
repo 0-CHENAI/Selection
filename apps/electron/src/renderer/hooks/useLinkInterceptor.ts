@@ -15,8 +15,11 @@
  * preventing unnecessary re-renders of consumers (AppShellContext, PlatformProvider).
  */
 
-import { useState, useCallback, useRef, useEffect } from 'react'
-import { resolveFileOpenRoute, type FilePreviewType } from '@craft-agent/ui'
+import { useState, useCallback, useRef, useEffect, useLayoutEffect } from 'react'
+import type { FilePreviewType } from '@craft-agent/ui'
+import { resolveFileOpenRoute } from '@craft-agent/ui/file-open-route'
+import { parseRouteToNavigationState } from '../../shared/route-parser'
+import type { ViewRoute } from '../../shared/routes'
 import { getLanguageFromPath } from '@/lib/file-utils'
 
 // ── Preview state types ────────────────────────────────────────────────────────
@@ -31,6 +34,11 @@ interface ImagePreview {
 
 interface PDFPreview {
   type: 'pdf'
+  filePath: string
+}
+
+interface OfficePreview {
+  type: 'office'
   filePath: string
 }
 
@@ -66,6 +74,7 @@ interface TextPreview {
 export type FilePreviewState =
   | ImagePreview
   | PDFPreview
+  | OfficePreview
   | CodePreview
   | MarkdownPreview
   | JSONPreview
@@ -74,7 +83,16 @@ export type FilePreviewState =
 // ── Hook options ───────────────────────────────────────────────────────────────
 // Callbacks injected by App.tsx so the hook doesn't depend on window.electronAPI directly.
 
+export function getDocumentPreviewOwner(workspaceId: string | null, route: ViewRoute | null) {
+  const page = route && parseRouteToNavigationState(route)
+  if (!page || page.navigator !== 'sessions' || page.viewMode === 'board') return null
+  const sessionId = page.details?.sessionId
+  return { scope: JSON.stringify([workspaceId, sessionId ?? null]), sessionId }
+}
+
 interface LinkInterceptorOptions {
+  /** Workspace and focused conversation that own the docked document. */
+  previewScope: string | null
   /** Open HTML in the isolated built-in browser, with its document resources. */
   openHtmlFile: (path: string) => Promise<boolean>
   /** Open file in default external application (e.g., VS Code) */
@@ -117,13 +135,21 @@ interface LinkInterceptorResult {
 // ── Hook implementation ────────────────────────────────────────────────────────
 
 export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterceptorResult {
-  const [previewState, setPreviewState] = useState<FilePreviewState | null>(null)
+  const { previewScope } = options
+  const [documents, setDocuments] = useState(() => new Map<string, PDFPreview | OfficePreview>())
+  const [overlay, setOverlay] = useState<FilePreviewState | null>(null)
+  const previewState = overlay ?? (previewScope === null ? null : documents.get(previewScope) ?? null)
+  const openRequest = useRef(0)
+  useLayoutEffect(() => {
+    setOverlay(null)
+    return () => { openRequest.current += 1 }
+  }, [previewScope])
 
   // Use refs for options so callbacks remain referentially stable.
   // Without this, every render creates a new options object → new callbacks → cascading
   // re-renders of AppShellContext and PlatformProvider consumers.
   const optionsRef = useRef(options)
-  useEffect(() => { optionsRef.current = options }, [options])
+  useLayoutEffect(() => { optionsRef.current = options }, [options])
 
   // Also track previewState in a ref for the openCurrentExternal/revealCurrentInFinder
   // callbacks, so they don't need previewState in their dependency array.
@@ -141,10 +167,14 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
    * (e.g., @uiw/react-json-view crashes on null value).
    */
   const handleOpenFile = useCallback(async (path: string) => {
+    const request = ++openRequest.current
+    const owner = optionsRef.current.previewScope
     const route = await resolveFileOpenRoute(path, async (candidate) => {
       await optionsRef.current.readFileDataUrl(candidate)
       return true
     })
+
+    if (request !== openRequest.current) return true
 
     if (route.kind === 'external') {
       return (await optionsRef.current.openFileExternal(path)) !== false
@@ -153,9 +183,15 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
     if (route.kind === 'html') return optionsRef.current.openHtmlFile(path)
 
     const type = route.type
-    // For image/pdf: set state immediately — the overlay handles its own async loading
-    if (type === 'image' || type === 'pdf') {
-      setPreviewState({ type, filePath: path })
+    // For image/pdf/office: set state immediately — the overlay handles its own async loading/conversion
+    if (type === 'pdf' || type === 'office') {
+      if (owner === null) return (await optionsRef.current.openFileExternal(path)) !== false
+      setDocuments(previous => new Map(previous).set(owner, { type, filePath: path }))
+      setOverlay(null)
+      return true
+    }
+    if (type === 'image') {
+      setOverlay({ type, filePath: path })
       return true
     }
 
@@ -164,12 +200,12 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
     try {
       const content = await optionsRef.current.readFile(path)
       const state = buildInitialTextState(type, path)
-      setPreviewState({ ...state, content } as FilePreviewState)
+      if (request === openRequest.current) setOverlay({ ...state, content } as FilePreviewState)
       return true
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : 'Failed to read file'
       const state = buildInitialTextState(type, path)
-      setPreviewState({ ...state, content: '', error: errorMsg } as FilePreviewState)
+      if (request === openRequest.current) setOverlay({ ...state, content: '', error: errorMsg } as FilePreviewState)
       return false
     }
   }, []) // Stable: uses optionsRef
@@ -186,8 +222,18 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
   }, []) // Stable: uses optionsRef
 
   const closePreview = useCallback(() => {
-    setPreviewState(null)
-  }, [])
+    openRequest.current += 1
+    if (overlay) {
+      setOverlay(null)
+      return
+    }
+    if (previewScope === null) return
+    setDocuments(previous => {
+      const next = new Map(previous)
+      next.delete(previewScope)
+      return next
+    })
+  }, [overlay, previewScope])
 
   /** Open the currently previewed file in external app (from overlay header) */
   const openCurrentExternal = useCallback(() => {

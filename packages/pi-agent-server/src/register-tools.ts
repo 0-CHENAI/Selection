@@ -2,6 +2,7 @@ export interface ProxyToolDef {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  activationGroup?: string;
 }
 
 /**

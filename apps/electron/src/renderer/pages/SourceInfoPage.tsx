@@ -13,6 +13,8 @@ import { EditPopover, EditButton, getEditConfig } from '@/components/ui/EditPopo
 import { SourceAvatar } from '@/components/ui/source-avatar'
 import { SourceMenu } from '@/components/app-shell/SourceMenu'
 import { ResourceTransferDialog } from '@/components/resources/ResourceTransferDialog'
+import { McpGuideSection } from '@/components/resources/McpGuideSection'
+import type { McpGuideMetadata } from '@craft-agent/shared/protocol'
 import { DisplayTitleField, useDisplayTitleRename } from '@/hooks/useDisplayTitleRename'
 import { resolveSourceTitle } from '@craft-agent/shared/display-titles'
 import { cn } from '@/lib/utils'
@@ -30,7 +32,7 @@ import {
   type PermissionRow,
   type ToolRow,
 } from '@/components/info'
-import type { LoadedSource, McpToolWithPermission } from '../../shared/types'
+import type { LoadedSource, McpResourcesInfo, McpToolWithPermission } from '../../shared/types'
 import type { PermissionsConfigFile } from '@craft-agent/shared/agent/modes'
 
 interface SourceInfoPageProps {
@@ -182,6 +184,9 @@ export default function SourceInfoPage({ sourceSlug, workspaceId, onDelete }: So
   const [mcpTools, setMcpTools] = useState<McpToolWithPermission[] | null>(null)
   const [mcpToolsLoading, setMcpToolsLoading] = useState(false)
   const [mcpToolsError, setMcpToolsError] = useState<string | null>(null)
+  const [mcpResources, setMcpResources] = useState<McpResourcesInfo | null>(null)
+  const [guideMetadata, setGuideMetadata] = useState<McpGuideMetadata | null>(null)
+  const { type, connectionStatus, updatedAt, id: sourceId } = source?.config ?? {}
   const [localMcpEnabled, setLocalMcpEnabled] = useState(true)
 
 
@@ -223,22 +228,25 @@ export default function SourceInfoPage({ sourceSlug, workspaceId, onDelete }: So
     }
   }, [workspaceId, sourceSlug])
 
-  // Load MCP tools when source is loaded and is MCP type
+  // Refresh discovery on connection/config changes, not on guide edits.
   useEffect(() => {
-    if (!source || source.config.type !== 'mcp') {
+    setGuideMetadata(null)
+    if (type !== 'mcp') {
       setMcpTools(null)
       setMcpToolsError(null)
+      setMcpResources(null)
       return
     }
     if (
-      source.config.connectionStatus === 'connecting'
-      || source.config.connectionStatus === 'needs_auth'
-      || source.config.connectionStatus === 'failed'
-      || source.config.connectionStatus === 'untested'
+      connectionStatus === 'connecting'
+      || connectionStatus === 'needs_auth'
+      || connectionStatus === 'failed'
+      || connectionStatus === 'untested'
     ) {
       setMcpTools(null)
       setMcpToolsError(null)
-      setMcpToolsLoading(source.config.connectionStatus === 'connecting')
+      setMcpResources(null)
+      setMcpToolsLoading(connectionStatus === 'connecting')
       return
     }
 
@@ -251,10 +259,13 @@ export default function SourceInfoPage({ sourceSlug, workspaceId, onDelete }: So
         const result = await window.electronAPI.getMcpTools(workspaceId, sourceSlug)
         if (!isMounted) return
 
-        if (result.success && result.tools) {
-          setMcpTools(result.tools)
+        if (result.success) {
+          setMcpTools(result.tools ?? [])
+          setMcpResources(result.resources ?? null)
+          setGuideMetadata(result.guideMetadata ?? null)
         } else {
           setMcpToolsError(result.error || t('sourceInfo.failedToLoadTools'))
+          setMcpResources(null)
         }
       } catch (err) {
         if (!isMounted) return
@@ -269,7 +280,7 @@ export default function SourceInfoPage({ sourceSlug, workspaceId, onDelete }: So
     return () => {
       isMounted = false
     }
-  }, [source, workspaceId, sourceSlug])
+  }, [type, connectionStatus, updatedAt, sourceId, workspaceId, sourceSlug])
 
   // Load workspace settings (for localMcpEnabled)
   useEffect(() => {
@@ -454,7 +465,7 @@ export default function SourceInfoPage({ sourceSlug, workspaceId, onDelete }: So
                 <div className="px-4 py-2 border-t border-border/30 bg-destructive/5">
                   <div className="flex items-start gap-2 text-sm text-destructive">
                     <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                    <span className="flex-1">{source.config.connectionError}</span>
+                    <span className="min-w-0 flex-1 break-words">{source.config.connectionError}</span>
                     {source.config.type === 'mcp' && (
                       <button
                         type="button"
@@ -488,6 +499,12 @@ export default function SourceInfoPage({ sourceSlug, workspaceId, onDelete }: So
                 </Info_Table.Row>
               )}
               <Info_Table.Row label={t('sourceInfo.lastTested')} value={formatRelativeTime(source.config.lastTestedAt, t)} />
+              {source.config.type === 'mcp' && mcpResources && (
+                <Info_Table.Row
+                  label={t('sourceInfo.mcpResources')}
+                  value={mcpResources.supported ? t('sourceInfo.resourcesSupported') : t('sourceInfo.resourcesNotDeclared')}
+                />
+              )}
             </Info_Table>
           </Info_Section>
 
@@ -509,6 +526,33 @@ export default function SourceInfoPage({ sourceSlug, workspaceId, onDelete }: So
               }
             >
               <PermissionsDataTable data={apiPermissionsData} fullscreen fullscreenTitle="Permissions" />
+            </Info_Section>
+          )}
+
+          {/* Resources - for MCP sources that declared the capability */}
+          {source.config.type === 'mcp' && mcpResources?.supported && (
+            <Info_Section
+              title={t('sourceInfo.resources')}
+              description={t('sourceInfo.resourcesDesc')}
+            >
+              {mcpResources.items.length === 0 && mcpResources.templates.length === 0 ? (
+                <p className="px-4 py-3 text-sm text-muted-foreground">{t('table.noResourcesAvailable')}</p>
+              ) : (
+                <ul className="divide-y divide-border/30">
+                  {mcpResources.items.map((item) => (
+                    <li key={item.uri} className="px-4 py-2.5 text-sm min-w-0">
+                      <div className="truncate font-medium">{item.name || item.uri}</div>
+                      <div className="truncate text-muted-foreground">{item.uri}</div>
+                    </li>
+                  ))}
+                  {mcpResources.templates.map((item) => (
+                    <li key={item.uriTemplate} className="px-4 py-2.5 text-sm min-w-0">
+                      <div className="truncate font-medium">{item.name || item.uriTemplate}</div>
+                      <div className="truncate text-muted-foreground">{t('sourceInfo.resourceTemplates')}: {item.uriTemplate}</div>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </Info_Section>
           )}
 
@@ -559,7 +603,19 @@ export default function SourceInfoPage({ sourceSlug, workspaceId, onDelete }: So
           )}
 
           {/* Documentation */}
-          {source.guide?.raw && (
+          {source.config.type === 'mcp' ? (
+            <McpGuideSection
+              key={`${workspaceId}:${source.config.id}`}
+              workspaceId={workspaceId}
+              sourceId={source.config.id}
+              sourceSlug={sourceSlug}
+              savedGuide={source.guide?.raw ?? null}
+              guideMetadata={guideMetadata}
+              onSaved={(raw) => setSource((current) => current?.config.id === source.config.id
+                ? { ...current, guide: { raw } }
+                : current)}
+            />
+          ) : source.guide?.raw && (
             <Info_Section
               title={t('sourceInfo.documentation')}
               description={t('sourceInfo.documentationDesc')}

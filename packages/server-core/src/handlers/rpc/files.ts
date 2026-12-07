@@ -1,14 +1,15 @@
 import { ArtifactVersions } from '../../reliability/artifact-versions'
+import { OfficePreviewService } from '../../reliability/office-preview'
 import { sessionArtifactRecord, withHistoricalAnswerTitles } from '../../reliability/conversation-artifact-versions'
 import { fileFingerprint } from '../../../../shared/src/agent/backend/pi/file-operation-receipts'
 import { existsSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { readFile, writeFile, unlink, mkdir, readdir, stat } from 'fs/promises'
+import { copyFile, readFile, writeFile, unlink, mkdir, readdir, stat } from 'fs/promises'
 import { isAbsolute, join, resolve, dirname, parse as parsePath } from 'path'
 import { homedir } from 'os'
 import { validatePathFormat } from '../../utils/path-validation'
 import { randomUUID } from 'crypto'
-import { OFFICE_CASE_PREVIEW_SESSION, RPC_CHANNELS, type FileAttachment, type DirectoryListingResult, type FilePathStat } from '@craft-agent/shared/protocol'
+import { MAX_ATTACHMENT_BYTES, RPC_CHANNELS, type FileAttachment, type DirectoryListingResult, type FilePathStat } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { HeicPreviewUnavailableError, heicCacheKey, isHeicImage, readFileAttachment, resolveImageSendPolicy, tryConvertHeicToJpeg } from '@craft-agent/shared/utils'
 import { getSessionAttachmentsPath, loadSession as loadStoredSession, validateSessionId } from '@craft-agent/shared/sessions'
@@ -53,14 +54,22 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   })
   server.handle(RPC_CHANNELS.artifacts.OFFICE_PREVIEW, async (ctx, operation: import('@craft-agent/shared/protocol').OfficePreviewOperation) => {
     const workspaceId = resolveWorkspaceIdForFileAccess(ctx, deps.windowManager)
-    if (operation?.sessionId === OFFICE_CASE_PREVIEW_SESSION) {
-      // Empty Office home: no chat yet, so only bundled case samples, scoped to this workspace.
-      if (!workspaceId) throw new Error('Workspace required')
-      if (!deps.sessionManager.officeHomePreview) throw new Error('Office preview is unavailable')
-      return deps.sessionManager.officeHomePreview(operation, workspaceId, ctx.clientId)
+    if (!workspaceId) throw new Error('Workspace required')
+    if (operation?.type === 'render') {
+      if (operation.sessionId) {
+        const session = await deps.sessionManager.getSession(operation.sessionId)
+        if (!session || session.workspaceId !== workspaceId) throw new Error('Session does not belong to this workspace')
+        if (!deps.sessionManager.officePreview) throw new Error('Office preview is unavailable')
+        return deps.sessionManager.officePreview(operation, ctx.clientId)
+      }
+      const safePath = await validateWorkspaceFilePath(operation.path, workspaceId)
+      return new OfficePreviewService().render({
+        path: safePath,
+        ...(operation.knownSha256 ? { knownSha256: operation.knownSha256 } : {}),
+      })
     }
     const session = operation && await deps.sessionManager.getSession(operation.sessionId)
-    if (!workspaceId || !session || session.workspaceId !== workspaceId) throw new Error('Session does not belong to this workspace')
+    if (!session || session.workspaceId !== workspaceId) throw new Error('Session does not belong to this workspace')
     if (!deps.sessionManager.officePreview) throw new Error('Office preview is unavailable')
     return deps.sessionManager.officePreview(operation, ctx.clientId)
   })
@@ -382,7 +391,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // previous user-initiated OS-picker / Finder-drag attach, so the path implies consent.
   // NOT exposed to agent code — no equivalent MCP tool. Kept separate from readFileAttachment
   // on purpose to preserve the agent-facing read's narrow trust boundary.
-  const USER_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024
+  const USER_ATTACHMENT_MAX_BYTES = MAX_ATTACHMENT_BYTES
   server.handle(RPC_CHANNELS.file.READ_USER_ATTACHMENT, async (_ctx, path: string) => {
     try {
       if (!path || typeof path !== 'string' || !isAbsolute(path)) return null
@@ -392,16 +401,24 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
         deps.platform.logger.warn(`[readUserAttachment] file exceeds ${USER_ATTACHMENT_MAX_BYTES} bytes, skipping: ${path}`)
         return null
       }
-      const attachment = readFileAttachment(path)
+      // Local desktop drafts keep non-image attachments (including large text files)
+      // path-backed so STORE_ATTACHMENT copies exact bytes directly from disk without
+      // 100KB text truncation or huge renderer base64 strings (up to 200MB).
+      const attachment = readFileAttachment(path, {
+        includeBinaryBase64: false,
+        includeTextContent: false,
+      })
       if (!attachment) return null
-      try {
-        const thumbBuffer = await deps.platform.imageProcessor.process(path, {
-          resize: { width: 200, height: 200 },
-          format: 'png',
-        })
-        ;(attachment as { thumbnailBase64?: string }).thumbnailBase64 = thumbBuffer.toString('base64')
-      } catch {
-        // Non-image or corrupt — icon fallback, same as readFileAttachment
+      if (attachment.type === 'image') {
+        try {
+          const thumbBuffer = await deps.platform.imageProcessor.process(path, {
+            resize: { width: 200, height: 200 },
+            format: 'png',
+          })
+          ;(attachment as { thumbnailBase64?: string }).thumbnailBase64 = thumbBuffer.toString('base64')
+        } catch {
+          // Non-image or corrupt — icon fallback, same as readFileAttachment
+        }
       }
       return attachment
     } catch (error) {
@@ -432,9 +449,12 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     const filesToCleanup: string[] = []
 
     try {
-      // Reject empty files early
+      // Reject empty or oversized files early
       if (attachment.size === 0) {
         throw new Error('Cannot attach empty file')
+      }
+      if (attachment.size > MAX_ATTACHMENT_BYTES) {
+        throw new Error(`Attachment exceeds 200MB limit (${attachment.size} bytes)`)
       }
 
       // Get workspace slug from the calling window
@@ -476,7 +496,10 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       // 1. Save the file (with image validation and resizing)
       if (attachment.base64) {
         // Images, PDFs, Office files - decode from base64
-        let decoded: Buffer = Buffer.from(attachment.base64, 'base64')
+        const decoded: Buffer = Buffer.from(attachment.base64, 'base64')
+        if (decoded.length > MAX_ATTACHMENT_BYTES) {
+          throw new Error(`Attachment exceeds 200MB limit (${decoded.length} bytes)`)
+        }
         // Validate decoded size matches expected (allow small variance for encoding overhead)
         if (Math.abs(decoded.length - attachment.size) > 100) {
           throw new Error(`Attachment corrupted: size mismatch (expected ${attachment.size}, got ${decoded.length})`)
@@ -515,10 +538,66 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
         }
       } else if (attachment.text) {
         // Text files - save as UTF-8
+        const textBytes = Buffer.byteLength(attachment.text, 'utf-8')
+        if (textBytes > MAX_ATTACHMENT_BYTES) {
+          throw new Error(`Attachment exceeds 200MB limit (${textBytes} bytes)`)
+        }
+        finalSize = textBytes
         await writeFile(storedPath, attachment.text, 'utf-8')
         filesToCleanup.push(storedPath)
+      } else if (attachment.path && isAbsolute(attachment.path)) {
+        // SECURITY: Only allow path-backed disk copies for verified local Electron
+        // desktop windows. Remote / headless clients must upload attachment bytes
+        // over RPC so they cannot coerce the server into copying arbitrary host files.
+        const isLocalDesktopWindow = ctx.webContentsId != null
+          && Boolean(deps.windowManager?.getWindowByWebContentsId(ctx.webContentsId))
+        if (!isLocalDesktopWindow) {
+          throw new Error('Path-backed attachment storage is only available for local desktop windows')
+        }
+        // Path-backed local desktop attachment (avoids base64-encoding large files up to 200MB in the renderer)
+        const sourceInfo = await stat(attachment.path)
+        if (!sourceInfo.isFile()) {
+          throw new Error('Attachment source path is not a file')
+        }
+        if (sourceInfo.size === 0) {
+          throw new Error('Cannot attach empty file')
+        }
+        if (sourceInfo.size > MAX_ATTACHMENT_BYTES) {
+          throw new Error(`Attachment exceeds 200MB limit (${sourceInfo.size} bytes)`)
+        }
+        finalSize = sourceInfo.size
+        if (attachment.type === 'image') {
+          const decoded = await readFile(attachment.path)
+          const storedSession = loadStoredSession(workspaceRootPath, sessionId)
+          const connection = storedSession?.llmConnection
+            ? getLlmConnection(storedSession.llmConnection)
+            : null
+          const saved = await storeAttachmentImage({
+            bytes: decoded,
+            mimeType: attachment.mimeType,
+            declaredSize: sourceInfo.size,
+            attachmentsDir,
+            storedFileName,
+            processor: deps.platform.imageProcessor,
+            logger: deps.platform.logger,
+            policy: resolveImageSendPolicy(connection),
+          })
+          wasResized = saved.wasResized
+          finalSize = saved.finalSize
+          resizedBase64 = saved.resizedBase64
+          originalPath = saved.originalPath
+          originalWidth = saved.originalWidth
+          originalHeight = saved.originalHeight
+          sentWidth = saved.sentWidth
+          sentHeight = saved.sentHeight
+          outputMimeType = saved.outputMimeType
+          filesToCleanup.push(...saved.writtenPaths)
+        } else {
+          await copyFile(attachment.path, storedPath)
+          filesToCleanup.push(storedPath)
+        }
       } else {
-        throw new Error('Attachment has no content (neither base64 nor text)')
+        throw new Error('Attachment has no content (neither base64, text, nor local path)')
       }
 
       // 2. Generate thumbnails for real images only. PDFs and Office files use
@@ -544,9 +623,8 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       }
 
       // Office documents stay as the original binary. Do not eagerly generate a
-      // Markdown sidecar here: it adds upload latency and previously caused the
-      // model to bypass officecli. If officecli reports the document
-      // unsupported, the agent can invoke markitdown against storedPath on demand.
+      // Markdown sidecar here: it adds upload latency. The agent can read Office
+      // files directly with bundled Python libraries or markitdown on demand.
 
       // Return StoredAttachment metadata
       // Include wasResized flag so UI can show notification

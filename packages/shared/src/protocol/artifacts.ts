@@ -1,3 +1,5 @@
+import type { OfficeKitPreviewRenderRequest, OfficeKitPreviewResult } from './office-kit'
+
 export interface ArtifactVersion {
   ordinal?: number; id: string; hash: string; size: number; createdAt: number; sourceRunId?: string; restoredFrom?: string; summary?: string; summaryOrigin?: 'assistant'
 }
@@ -40,6 +42,8 @@ export interface OfficeSelection {
   elements: Array<{ path: string; type: string; summary: string; digest: string }>
 }
 export type OfficePreviewOperation =
+  /** Wave 0 lightweight read-only Office -> PDF modal preview render request. */
+  | ({ type: 'render'; sessionId: string } & Omit<OfficeKitPreviewRenderRequest, 'sessionId'>)
   | { type: 'open'; sessionId: string; path: string; previewId?: string }
   /** Copy a bundled Word / Excel case sample to a private read-only file. Returns its path for `open`. */
   | { type: 'prepareCase'; sessionId: string; caseId: string }
@@ -50,7 +54,7 @@ export const OFFICE_CASE_PREVIEW_SESSION = '@office-case'
 export const OFFICE_PREVIEW_MAX_OPEN = 5
 export const OFFICE_PREVIEW_IDLE_TTL_MS = 6 * 60 * 60 * 1000
 export const OFFICE_PREVIEW_MAX_SELECTION = 256
-export interface OfficePreviewResult {
+export interface OfficePreviewResult extends Partial<Omit<OfficeKitPreviewResult, 'path'>> {
   previewId: string; artifactId: string; baseVersion: string; path: string
   html?: string; selection?: OfficeSelection
   isDraft?: boolean

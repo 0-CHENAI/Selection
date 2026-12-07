@@ -13,32 +13,23 @@
 
 import { cpSync, copyFileSync, rmSync } from 'fs';
 import { join } from 'path';
-import { copyPiAgentServer, copySessionServer, downloadBun, downloadOfficecliDesktopTargets, verifyMcpServersExist, type BuildConfig } from '../../../scripts/build/common.ts';
+import { copyPiAgentServer, copySessionServer, downloadBun, verifyMcpServersExist } from '../../../scripts/build/common.ts';
+import { downloadHostRuntimesIfSupported, resolveBundleConfig } from '../../../scripts/build/host-runtimes.ts';
 
-const config: BuildConfig = {
-  platform: process.platform as BuildConfig['platform'], arch: process.arch as BuildConfig['arch'],
+const config = resolveBundleConfig({
   upload: false, uploadLatest: false, uploadScript: false,
   rootDir: join(import.meta.dir, '..', '..', '..'), electronDir: join(import.meta.dir, '..'),
-};
+});
 // The main build produces these bundles; ordinary distribution commands must ship them too.
 copySessionServer(config);
 copyPiAgentServer(config);
 verifyMcpServersExist(config);
 await downloadBun(config);
-
-await downloadOfficecliDesktopTargets({
-  upload: false,
-  uploadLatest: false,
-  uploadScript: false,
-  rootDir: join(import.meta.dir, '..', '..', '..'),
-  electronDir: join(import.meta.dir, '..'),
-})
+await downloadHostRuntimesIfSupported(config);
 
 // Replace resources so removed bundled assets do not survive incremental builds.
 rmSync('dist/resources', { recursive: true, force: true });
 cpSync('resources', 'dist/resources', { recursive: true });
-// Archived PPT samples stay in the repo for old ids and comparison, and are not shipped.
-rmSync('dist/resources/skills/ppt-design/styles/_archive', { recursive: true, force: true });
 
 console.log('✓ Copied resources/ → dist/resources/');
 

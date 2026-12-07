@@ -88,4 +88,74 @@ describe('getSessionToolProxyDefs', () => {
     expect(alias?.inputSchema).toEqual(prefixed?.inputSchema);
     expect(alias?.description).toBe(prefixed?.description);
   });
+
+  it('context-gates source, messaging, GitHub, project, sandbox, and idle Conductor tools for lean Turn-0 budgets', () => {
+    const leanNorm = getSessionToolProxyDefs({
+      executionSession: { id: 'norm', workMode: 'NORM' },
+      hasSources: false,
+      hasProjectContext: false,
+      hasMessagingChannels: false,
+      hasGitHubContext: false,
+      hasExploreMode: false,
+    }).map(d => d.name);
+
+    for (const omitted of [
+      'mcp__session__render_template',
+      'mcp__session__project_history',
+      'mcp__session__list_messaging_channels',
+      'mcp__session__unbind_messaging_channel',
+      'mcp__session__github_repository',
+      'mcp__session__github_issue',
+      'mcp__session__script_sandbox',
+      'mcp__session__get_task_results',
+      'mcp__session__submit_task_verdict',
+      'mcp__session__list_background_tasks',
+      'mcp__session__spawn_session',
+      'mcp__session__create_task',
+    ]) {
+      expect(leanNorm).not.toContain(omitted);
+    }
+    // Keep source setup bootstrap tools registered so first-source creation works in the same turn
+    expect(leanNorm).toContain('mcp__session__source_test');
+    expect(leanNorm).toContain('mcp__session__source_oauth_trigger');
+    expect(leanNorm).toContain('mcp__session__source_credential_prompt');
+
+    // Idle PRO root keeps create_task/run_task/spawn_session/task_help/get_task_results but hides run-phase-only mutation tools
+    const idlePro = getSessionToolProxyDefs({
+      executionSession: { id: 'pro', workMode: 'PRO' },
+      hasSources: false,
+      hasProjectContext: false,
+      hasMessagingChannels: false,
+      hasGitHubContext: false,
+      hasExploreMode: false,
+    }).map(d => d.name);
+    expect(idlePro).toContain('mcp__session__create_task');
+    expect(idlePro).toContain('mcp__session__run_task');
+    expect(idlePro).toContain('mcp__session__spawn_session');
+    expect(idlePro).toContain('mcp__session__task_help');
+    expect(idlePro).toContain('mcp__session__get_task_results');
+    for (const runOnly of [
+      'mcp__session__submit_orchestration_decision',
+      'mcp__session__submit_orchestration_patch',
+      'mcp__session__submit_task_verdict',
+      'mcp__session__control_task_run',
+      'mcp__session__submit_task_definition',
+    ]) {
+      expect(idlePro).not.toContain(runOnly);
+    }
+
+    // Draft sessions expose submit_task_definition; bound task sessions expose checkpoint/verdict tools
+    const draftPro = getSessionToolProxyDefs({
+      executionSession: { id: 'draft', workMode: 'PRO', taskDraft: true },
+    }).map(d => d.name);
+    expect(draftPro).toContain('mcp__session__submit_task_definition');
+
+    const boundPro = getSessionToolProxyDefs({
+      executionSession: { id: 'bound', workMode: 'PRO', taskSlug: 'weekly-review' },
+    }).map(d => d.name);
+    expect(boundPro).toContain('mcp__session__submit_orchestration_decision');
+    expect(boundPro).toContain('mcp__session__submit_orchestration_patch');
+    expect(boundPro).toContain('mcp__session__submit_task_verdict');
+    expect(boundPro).toContain('mcp__session__control_task_run');
+  });
 });

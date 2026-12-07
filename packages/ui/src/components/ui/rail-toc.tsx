@@ -27,8 +27,8 @@ const RAIL_X = 5
 const LABEL_GAP = 14
 const TRAVEL_SPRING = { stiffness: 140, damping: 26, mass: 0.6 }
 const TURN_SPRING = { stiffness: 260, damping: 30 }
-// rail length the plane must back up before it turns around
-const TURN_SLACK = 2
+const DOWNWARD_HEADING = 180
+const TANGENT_EPSILON = 1e-6
 
 const PLANE = "M12 2 20.5 21 12 17.5 3.5 21z"
 // the plane is narrower than a dot, so the rail and dots under it are cut away
@@ -37,10 +37,12 @@ const PLANE_HOLE = 4
 const useIsoLayoutEffect =
   typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect
 
-type Point = { x: number; y: number }
-type Geometry = { nodes: Point[]; d: string; width: number; height: number }
+export type RailTocPoint = { x: number; y: number }
+export type RailPathSample = { getPointAtLength(distance: number): RailTocPoint }
+export type RailPlanePose = { x: number; y: number; heading: number; filled: number }
+type Geometry = { nodes: RailTocPoint[]; d: string; width: number; height: number }
 
-function buildPath(nodes: Point[]) {
+export function buildRailPath(nodes: readonly RailTocPoint[]) {
   const first = nodes[0]
   if (!first) return ""
   const commands = [`M${first.x} 0`, `L${first.x} ${first.y}`]
@@ -57,6 +59,42 @@ function buildPath(nodes: Point[]) {
     commands.push(`C${from.x} ${mid} ${to.x} ${mid} ${to.x} ${to.y}`)
   }
   return commands.join(" ")
+}
+
+/**
+ * Forward tangent angle (degrees, 0 = up, 180 = straight down) along a
+ * downward-flowing task rail. Always stays in [90, 270] so layout shrinkage,
+ * resize reflow, or step resets never flip the arrow upside down.
+ */
+export function railForwardHeading(behind: RailTocPoint, ahead: RailTocPoint): number {
+  const dx = ahead.x - behind.x
+  const dy = ahead.y - behind.y
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return DOWNWARD_HEADING
+  // Positive-only guard also normalizes IEEE-754 -0 to +0 so atan2 stays in [0, pi].
+  const safeDy = dy > 0 ? dy : 0
+  if (Math.hypot(dx, safeDy) < TANGENT_EPSILON) return DOWNWARD_HEADING
+  return (Math.atan2(safeDy, dx) * 180) / Math.PI + 90
+}
+
+/** Sample plane position, forward heading, and progress fill with clamped rail length. */
+export function sampleRailPlanePose(
+  path: RailPathSample,
+  length: number,
+  rawDistance: number,
+): RailPlanePose | null {
+  if (!Number.isFinite(length) || !(length > 0)) return null
+  const clamped = Number.isFinite(rawDistance)
+    ? Math.min(length, Math.max(0, rawDistance))
+    : 0
+  const at = path.getPointAtLength(clamped)
+  const behind = path.getPointAtLength(Math.max(0, clamped - 1))
+  const ahead = path.getPointAtLength(Math.min(length, clamped + 1))
+  return {
+    x: at.x,
+    y: at.y,
+    heading: railForwardHeading(behind, ahead),
+    filled: clamped / length,
+  }
 }
 
 // the rail only ever runs downward, so y is monotonic along its length
@@ -141,8 +179,6 @@ const RailToc = ({
   const lengths = React.useRef<number[]>([])
   const total = React.useRef(0)
   const placed = React.useRef(false)
-  const facing = React.useRef<1 | -1>(1)
-  const turnFrom = React.useRef(0)
 
   const target = useMotionValue(0)
   const travel = useSpring(target, TRAVEL_SPRING)
@@ -150,7 +186,7 @@ const RailToc = ({
 
   const x = useMotionValue(0)
   const y = useMotionValue(0)
-  const heading = useMotionValue(180)
+  const heading = useMotionValue(DOWNWARD_HEADING)
   const turn = useSpring(heading, TURN_SPRING)
   const filled = useMotionValue(0)
 
@@ -207,55 +243,35 @@ const RailToc = ({
   const pose = React.useCallback(
     (l: number) => {
       const path = pathRef.current
-      const length = total.current
-      if (!path || !length) return
-      const at = path.getPointAtLength(l)
-      const behind = path.getPointAtLength(Math.max(0, l - 1))
-      const ahead = path.getPointAtLength(Math.min(length, l + 1))
-      x.set(at.x)
+      const sampled = path ? sampleRailPlanePose(path, total.current, l) : null
+      if (!sampled) return
+      x.set(sampled.x)
       holeRefs.current.forEach((hole) => {
-        hole?.setAttribute("cx", `${at.x}`)
-        hole?.setAttribute("cy", `${at.y}`)
+        hole?.setAttribute("cx", `${sampled.x}`)
+        hole?.setAttribute("cy", `${sampled.y}`)
       })
-      y.set(at.y)
-      const angle =
-        (Math.atan2(ahead.y - behind.y, ahead.x - behind.x) * 180) / Math.PI +
-        90 +
-        (facing.current < 0 ? 180 : 0)
-      // unwrapped against the current heading so the turn spring takes the short way round
-      const prev = heading.get()
-      heading.set(angle + 360 * Math.round((prev - angle) / 360))
-      filled.set(l / length)
+      y.set(sampled.y)
+      heading.set(sampled.heading)
+      filled.set(sampled.filled)
     },
     [x, y, heading, filled],
   )
 
   useMotionValueEvent(distance, "change", pose)
 
-  const aim = React.useCallback(
-    (next: number) => {
-      const from = turnFrom.current
-      if ((next - from) * facing.current > 0) turnFrom.current = next
-      else if (Math.abs(next - from) > TURN_SLACK) {
-        facing.current = facing.current > 0 ? -1 : 1
-        turnFrom.current = next
-      }
-      target.set(next)
-    },
-    [target],
-  )
-
   useIsoLayoutEffect(() => {
     const list = listRef.current
     if (!list || !items.length) return
+    let active = true
 
     const measure = () => {
-      const nodes: Point[] = []
+      if (!active || list.offsetHeight <= 0) return
+      const nodes: RailTocPoint[] = []
       for (let i = 0; i < items.length; i++) {
         const row = rowRefs.current[i]
         const item = items[i]
-        // A missing row would pin later nodes to the wrong step.
-        if (!row || !item) return
+        // A missing or collapsed row would pin later nodes to the wrong step.
+        if (!row || !item || row.offsetHeight <= 0) return
         nodes.push({
           x: RAIL_X + (item.depth ?? 0) * indent,
           y: row.offsetTop + row.offsetHeight / 2,
@@ -266,18 +282,27 @@ const RailToc = ({
       signatureRef.current = signature
       setGeometry({
         nodes,
-        d: buildPath(nodes),
+        d: buildRailPath(nodes),
         width: Math.max(...nodes.map((n) => n.x)) + RAIL_X + 4,
         height: list.offsetHeight,
       })
     }
 
     measure()
-    if (typeof ResizeObserver === "undefined") return
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        active = false
+      }
+    }
     const ro = new ResizeObserver(measure)
     ro.observe(list)
-    document.fonts?.ready.then(measure).catch(() => {})
-    return () => ro.disconnect()
+    if (typeof document !== "undefined") {
+      document.fonts?.ready.then(measure).catch(() => {})
+    }
+    return () => {
+      active = false
+      ro.disconnect()
+    }
   }, [items, indent])
 
   useIsoLayoutEffect(() => {
@@ -298,8 +323,19 @@ const RailToc = ({
       turn.jump(heading.get())
       return
     }
-    aim(next)
-  }, [activeIndex, aim, geometry, heading, pose, reduceMotion, target, travel, turn])
+    const current = travel.get()
+    const clamped = Math.min(length, Math.max(0, current))
+    if (clamped !== current) {
+      travel.jump(clamped)
+    }
+    pose(distance.get())
+    if (target.get() !== next) {
+      target.set(next)
+    } else if (clamped !== current && travel.get() !== next) {
+      // travel.jump stopped an in-flight spring while target stayed unchanged; resume toward next.
+      travel.set(next)
+    }
+  }, [activeIndex, distance, geometry, heading, pose, reduceMotion, target, travel, turn])
 
   if (items.length === 0) return null
 

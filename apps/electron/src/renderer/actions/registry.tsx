@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useCallback, useRef, useEffect } from 'react'
+import { isArtifactEscapeTarget } from '@craft-agent/ui/chat/sources-panel'
 import { actions, type ActionId } from './definitions'
 import type { ActionDefinition, ActionHandler } from './types'
 import { isMac } from '@/lib/platform'
@@ -82,6 +83,8 @@ export function ActionRegistryProvider({ children }: { children: React.ReactNode
       // IME composition (keyCode 229 / isComposing) must not be stolen by
       // app shortcuts — first CJK keydown can look like a Latin letter (#84).
       if (e.isComposing || e.keyCode === 229) return
+
+      if (e.key === 'Escape' && isArtifactEscapeTarget(e.target)) return
 
       // Build context snapshot from DOM state at event time
       const context = getKeybindingContext(e)

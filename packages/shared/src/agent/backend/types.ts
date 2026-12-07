@@ -398,6 +398,8 @@ export interface AgentBackend {
   queryLlm?(request: import('../llm-tool').LLMQueryRequest, signal?: AbortSignal): Promise<import('../llm-tool').LLMQueryResult>;
   /** Current model image capability, when this backend can resolve it. */
   currentModelSupportsImages?(): boolean;
+  /** Update active on-demand skill groups (e.g. 'office') so gated tools activate immediately. */
+  setActiveSkillGroups?(groups: ReadonlySet<string> | readonly string[]): void;
   /** Interrupt only the current model request; resolves after SDK abort drains. */
   interruptForProgress?(): Promise<void>;
   // ============================================================
@@ -648,6 +650,15 @@ export interface AgentBackend {
   /** Update the SDK cwd (transcript storage location) */
   updateSdkCwd(path: string): void;
 
+  /** Sync live Conductor/task binding fields onto the agent's session snapshot. */
+  syncSessionTaskBinding?(binding: {
+    taskSlug?: string;
+    taskDraft?: boolean;
+    taskRunId?: string;
+    orchestrationId?: string;
+    projectId?: string;
+  }): void;
+
   /** Set workspace configuration */
   setWorkspace(workspace: Workspace): void;
 
@@ -682,6 +693,8 @@ export interface AgentBackend {
 
   /** Called when a tool requires permission */
   onBeforeToolExecution?: (toolName: string, input: Record<string, unknown>, toolCallId?: string, recoveryClass?: 'read-only' | 'idempotent' | 'file-verifiable' | 'unknown', confinedShellDirectory?: string) => void;
+  /** Called after PreToolUse checks approve a tool, before allowing the subprocess to execute it. */
+  onToolExecutionAllowed?: (toolName: string, input: Record<string, unknown>, toolCallId?: string) => void | Promise<void>;
   onPermissionRequest: PermissionCallback | null;
 
   /** Called when agent submits a plan */

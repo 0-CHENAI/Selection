@@ -8,8 +8,10 @@ export { preprocessLinks, detectLinks, hasLinks, isFilePathTarget } from './link
 export {
   resolveMarkdownLinkTarget,
   classifyMarkdownLinkTarget,
+  classifyLocalPathTarget,
   decodeFilePath,
   type ResolvedMarkdownLinkTarget,
+  type LocalPathTargetClassification,
 } from './link-target'
 export { CollapsibleSection } from './CollapsibleSection'
 export { CollapsibleMarkdownProvider, useCollapsibleMarkdown } from './CollapsibleMarkdownContext'
@@ -23,8 +25,14 @@ export {
 } from './markdown-image-source'
 export { MarkdownDocBlock, type MarkdownDocBlockProps } from './MarkdownDocBlock'
 export {
+  MarkdownHtmlBlock,
+  DeliveredArtifactPathsProvider,
+  type MarkdownHtmlBlockProps,
+} from './MarkdownHtmlBlock'
+export {
   parseMarkdownPreviewSpec,
   normalizePreviewItems,
+  isHtmlPreviewCoveredByArtifacts,
   type MarkdownPreviewItem,
   type MarkdownPreviewSpec,
 } from './markdown-preview-helpers'

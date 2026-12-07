@@ -4,6 +4,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { UsersRound, X } from 'lucide-react'
 import { useAtomValue, useSetAtom } from 'jotai'
 import { useTranslation } from 'react-i18next'
+import { forwardPreviewEscapeToPanel, isArtifactEscapeTarget } from '@craft-agent/ui/chat/sources-panel'
 import { ResponseSourcesLayout } from '@craft-agent/ui/chat'
 import { ChatDisplay } from '@/components/app-shell/ChatDisplay'
 import {
@@ -76,7 +77,10 @@ export function ChildSessionPreviewDialog({
         overlay={false}
         showCloseButton={false}
         portalContainer={container}
-        onEscapeKeyDown={(event) => event.stopPropagation()}
+        onEscapeKeyDown={event => {
+          if (isArtifactEscapeTarget(event.target)) forwardPreviewEscapeToPanel(event)
+          else event.stopPropagation()
+        }}
         onOpenAutoFocus={(event) => {
           previewFocus.current = {
             content: event.target as HTMLElement,

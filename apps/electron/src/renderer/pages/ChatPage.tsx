@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next'
 import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
 import { AlertCircle, FolderOpen, X } from 'lucide-react'
 import { ChatDisplay, type ChatDisplayHandle } from '@/components/app-shell/ChatDisplay'
+import { ChatPaneFileDrop } from '@/components/app-shell/ChatPaneFileDrop'
 import { useOrchestrationRuns } from '@/hooks/useOrchestrationRuns'
 import { canPreviewOrchestrationChild, nodeStateForSession } from '@/components/app-shell/kanban/orchestration-run-progress'
 import { PanelHeader } from '@/components/app-shell/PanelHeader'
@@ -29,18 +30,14 @@ import { useAppShellContext, usePendingPermission, usePendingCredential, useSess
 import { rendererPerf } from '@/lib/perf'
 import { useGeneratedFileActions } from '@/hooks/useGeneratedFileActions'
 import { resolveMarkdownLinkTarget } from '@craft-agent/ui'
-import { draftSessionNavigateOptions, navigate, routes } from '@/lib/navigate'
+import { navigate, routes } from '@/lib/navigate'
 import { useAdvancedSettings } from '@/hooks/useAdvancedSettings'
 import { createDraftDisplaySession, createDraftSubmission, resolveDraftWorkingDirectory, draftSessionOptionsId } from '@/lib/draft-session'
 import { isProjectConversation } from '@craft-agent/shared/projects/working-directory'
 import { coerceInputText } from '@/lib/input-text'
 import type { Session } from '../../shared/types'
-import type { OfficeRequest, PptRequest, SendMessageOptions } from '@craft-agent/shared/protocol'
+import type { SendMessageOptions } from '@craft-agent/shared/protocol'
 import type { FileAttachment } from '../../shared/types'
-import { pptComposerAtomFamily } from '@/atoms/ppt'
-import { officeComposerAtomFamily } from '@/atoms/office'
-import { rememberOfficeSection, resolveOfficeDraftRequest, type OfficeHomeSection } from '@/components/office/office-home'
-import { ensurePptProSession } from '@/lib/ppt-handover'
 import { deriveSessionMessagesLoadState, formatSessionLoadFailure } from '@/lib/session-load'
 import {
   ensureSessionMessagesLoadedAtom,
@@ -68,12 +65,9 @@ function SourcesResizeHandle(props: React.HTMLAttributes<HTMLDivElement>) {
 
 export interface ChatPageProps {
   sessionId: string | null
-  pptMode?: boolean
-  /** Preselects the Office home. Routes `ppt` and `office/ppt|word|excel` set this. */
-  officeSection?: OfficeHomeSection
 }
 
-const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, officeSection: officeSectionProp }: ChatPageProps) {
+const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
   const { t } = useTranslation()
   const isDraft = sessionId == null
   // Diagnostic: mark when component runs
@@ -118,15 +112,8 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
   } = useAppShellContext()
 
   const draftStore = useStore()
-  const officeSection = officeSectionProp ?? (pptMode ? 'ppt' : undefined)
-  const isPptHome = officeSection === 'ppt'
-  React.useEffect(() => {
-    if (officeSection) rememberOfficeSection(officeSection)
-  }, [officeSection])
-  const selectedDraftWorkMode = useAtomValue(workModeViewAtom)
-  const draftWorkMode = isPptHome ? 'PRO' : selectedDraftWorkMode
-  const draftSuffix = officeSection === 'word' || officeSection === 'excel' ? `:office:${officeSection}` : isPptHome ? ':ppt' : ''
-  const optionsSessionId = sessionId ?? `${draftSessionOptionsId(activeWorkspaceId ?? '', isPptHome ? undefined : orchestrationProjectId ?? undefined, draftWorkMode)}${draftSuffix}`
+  const draftWorkMode = useAtomValue(workModeViewAtom)
+  const optionsSessionId = sessionId ?? draftSessionOptionsId(activeWorkspaceId ?? '', orchestrationProjectId ?? undefined, draftWorkMode)
   const [draftComposer, setDraftComposer] = useAtom(draftComposerAtomFamily(optionsSessionId))
 
   // Use the unified session options hook for clean access
@@ -146,11 +133,10 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
   // Check if session exists in metadata (for loading state detection)
   const sessionMetaMap = useAtomValue(sessionMetaMapAtom)
   const sessionMeta = sessionId ? sessionMetaMap.get(sessionId) : undefined
-  const isPptSession = pptMode || session?.ppt !== undefined || sessionMeta?.ppt !== undefined
-  const pptSendAbort = React.useRef<AbortController>()
-  React.useEffect(() => () => pptSendAbort.current?.abort(), [optionsSessionId])
+  const sendAbort = React.useRef<AbortController>()
+  React.useEffect(() => () => sendAbort.current?.abort(), [optionsSessionId])
   React.useEffect(() => {
-    if (!isFocusedPanel) pptSendAbort.current?.abort()
+    if (!isFocusedPanel) sendAbort.current?.abort()
   }, [isFocusedPanel])
 
   // Fallback: ensure messages are loaded when session is viewed
@@ -325,14 +311,8 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
   }
   const createCurrentDraft = () => {
     const ctx = draftCreateRef.current
-    const office = officeSection === 'word' || officeSection === 'excel'
-      ? resolveOfficeDraftRequest(officeSection, draftStore.get(officeComposerAtomFamily(optionsSessionId)))
-      : undefined
-    const ppt = office ? undefined : draftStore.get(pptComposerAtomFamily(optionsSessionId)) ?? (isPptHome ? {} : undefined)
     return ctx.onCreateSession(ctx.activeWorkspaceId!, {
-      workMode: isPptHome || ppt ? 'PRO' : ctx.workMode,
-      ppt,
-      office,
+      workMode: ctx.workMode,
       projectId: ctx.projectId,
       model: ctx.model || undefined,
       llmConnection: ctx.connection,
@@ -616,7 +596,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
   // Get display title for header - use getSessionTitle for consistent fallback logic with SessionList
   // Priority: name > first user message > preview > "New chat"
   const displayTitle = isDraft
-    ? t(officeSection ? 'office.new' : 'session.newSession')
+    ? t('session.newSession')
     : session ? getSessionTitle(session) : (sessionMeta ? getSessionTitle(sessionMeta) : t('chat.session'))
   const isFlagged = session?.isFlagged || sessionMeta?.isFlagged || false
   const hasMessages = !!(session?.messages?.length || sessionMeta?.lastFinalMessageId)
@@ -728,7 +708,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
   const headerActions = (
     <div className="flex items-center gap-1.5">
       {sessionHeaderActions}
-      {sessionId && !isPptSession && <HandoverPanel key={sessionId} sessionId={sessionId} mode={currentWorkMode}
+      {sessionId && <HandoverPanel key={sessionId} sessionId={sessionId} mode={currentWorkMode}
         sourceLink={session?.handover ?? sessionMeta?.handover} headerOnly />}
     </div>
   )
@@ -817,17 +797,17 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
   ])
 
   const pendingCreatedSessionRef = React.useRef<Session | null>(null)
+  const [firstQuestionSessionId, setFirstQuestionSessionId] = React.useState<string | null>(null)
+  const anchorFirstQuestion = !!session && session.id === firstQuestionSessionId && messageLoadState.messagesReady
+    && session.messages.some(message => message.role === 'user' && !message.hidden && !message.isQueued)
+  React.useEffect(() => {
+    if (anchorFirstQuestion) setFirstQuestionSessionId(null)
+  }, [anchorFirstQuestion])
   const handleSendMessage = React.useCallback(async (message: string, attachments?: FileAttachment[], skillSlugs?: string[], annotationFollowUps?: SendMessageOptions['annotationFollowUps']) => {
-    const office: OfficeRequest | undefined = (officeSection === 'word' || officeSection === 'excel') && (isDraft || (session?.messages.length ?? 0) === 0)
-      ? resolveOfficeDraftRequest(officeSection, draftStore.get(officeComposerAtomFamily(optionsSessionId)))
-      : undefined
-    const chosen = draftStore.get(pptComposerAtomFamily(optionsSessionId))
-    const ppt: PptRequest | undefined = office ? undefined : chosen === null ? (isPptSession ? {} : undefined) : chosen ?? session?.ppt ?? sessionMeta?.ppt ?? (isPptHome ? {} : undefined)
-    const outgoingSkills = ppt ? [...new Set([...(skillSlugs ?? []), 'ppt-design'])] : skillSlugs
     if (draftBusy) return false
     setDraftBusy(true)
     const abort = new AbortController()
-    pptSendAbort.current = abort
+    sendAbort.current = abort
     try {
       if (isDraft) {
         if (!activeWorkspaceId) return false
@@ -835,32 +815,26 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
         await submitDraftRef.current(async created => {
           pendingCreatedSessionRef.current = created
           abort.signal.throwIfAborted()
-          accepted = await onSendMessage(created.id, message, attachments, outgoingSkills, undefined, annotationFollowUps, ppt, office) === true
+          accepted = await onSendMessage(created.id, message, attachments, skillSlugs, undefined, annotationFollowUps) === true
           if (!accepted) return
+          setFirstQuestionSessionId(created.id)
           onInputChange(optionsSessionId, '')
           onAttachmentsChange(optionsSessionId, [])
           setDraftComposer(previous => prepareNextDraft(previous, created.projectId))
-          if (!abort.signal.aborted) navigate(office ? routes.view.office(office.mode, created.id) : ppt ? routes.view.ppt(created.id) : routes.view.allSessions(created.id))
+          if (!abort.signal.aborted) navigate(routes.view.allSessions(created.id))
         })
         return accepted
       }
       if (!session) return false
-      const targetId = session.id
-      if (ppt && session.workMode !== 'PRO') {
-        await ensurePptProSession(session, (id, command) => window.electronAPI.sessionCommand(id, command), abort.signal)
-        updateSessionMeta(session.id, { workMode: 'PRO' })
-      }
       abort.signal.throwIfAborted()
-      const accepted = await onSendMessage(targetId, message, attachments, outgoingSkills, undefined, annotationFollowUps, ppt, office) === true
-      if (accepted && ppt && !abort.signal.aborted) navigate(routes.view.ppt(targetId))
-      return accepted
+      return await onSendMessage(session.id, message, attachments, skillSlugs, undefined, annotationFollowUps) === true
     } catch (error) {
       if (!abort.signal.aborted) toast.error(error instanceof Error ? error.message : String(error))
       return false
     } finally {
-      if (pptSendAbort.current === abort) setDraftBusy(false)
+      if (sendAbort.current === abort) setDraftBusy(false)
     }
-  }, [draftStore, optionsSessionId, session, sessionMeta?.ppt, isPptHome, officeSection, isPptSession, draftBusy, isDraft, activeWorkspaceId, onSendMessage, onInputChange, onAttachmentsChange, setDraftComposer, updateSessionMeta])
+  }, [optionsSessionId, session, draftBusy, isDraft, activeWorkspaceId, onSendMessage, onInputChange, onAttachmentsChange, setDraftComposer])
 
   if (session && pendingCreatedSessionRef.current?.id === session.id) {
     pendingCreatedSessionRef.current = null
@@ -910,6 +884,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
 
       return (
         <>
+          <ChatPaneFileDrop>
           <div className="h-full flex flex-col">
             <PanelHeader title={displayTitle} titleMenu={titleMenu} compactTitleMenu={compactTitleMenu} leadingAction={leadingAction} actions={headerActions} rightSidebarButton={rightSidebarButton} isRegeneratingTitle={isAsyncOperationOngoing} />
             <div className="relative flex-1 flex flex-col min-h-0">
@@ -975,6 +950,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
               </div>
             </div>
           </div>
+          </ChatPaneFileDrop>
           <RenameDialog
             open={renameDialogOpen}
             onOpenChange={setRenameDialogOpen}
@@ -1005,6 +981,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
   return (
     <ResponseSourcesLayout resizeHandle={SourcesResizeHandle} key={optionsSessionId} messages={(displaySession ?? draftSession).messages} onOpenUrl={handleOpenUrl}
       renderHeader={(title, onClose) => <PanelHeader title={title} leadingAction={<></>} compensateForStoplight={false} rightSidebarButton={<PanelHeaderCenterButton icon={<X className="size-4" />} onClick={onClose} tooltip={t('common.close')} />} />}>
+      <ChatPaneFileDrop>
       <div className="h-full flex flex-col">
         <PanelHeader title={displayTitle} titleMenu={titleMenu} compactTitleMenu={compactTitleMenu} leadingAction={leadingAction} actions={headerActions} rightSidebarButton={rightSidebarButton} isRegeneratingTitle={isAsyncOperationOngoing} />
         <div className="relative flex-1 flex flex-col min-h-0">
@@ -1017,13 +994,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
             <ChatDisplay
               ref={chatDisplayRef}
               session={displaySession ?? draftSession}
-              pptMode={isPptSession}
-              pptComposerKey={optionsSessionId}
-              officeSection={officeSection}
-              onOfficeSectionChange={officeSection ? section => {
-                rememberOfficeSection(section)
-                navigate(routes.view.office(section), draftSessionNavigateOptions())
-              } : undefined}
+              anchorFirstQuestion={anchorFirstQuestion}
               onSendMessage={handleSendMessage}
               onOpenFile={handleOpenFile}
               onOpenArtifact={handleOpenArtifact}
@@ -1079,6 +1050,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, pptMode = false, offi
           </div>
         </div>
       </div>
+      </ChatPaneFileDrop>
       <RenameDialog
         open={renameDialogOpen}
         onOpenChange={setRenameDialogOpen}

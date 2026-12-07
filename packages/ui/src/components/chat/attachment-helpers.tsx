@@ -5,9 +5,34 @@
  * Used by both Electron app and web viewer.
  */
 
-import { File, FileCode, FileArchive, FileAudio, FileVideo, Image as ImageIcon } from 'lucide-react'
+import { File, FileCode, FileArchive, FileAudio, FileVideo, Folder, Image as ImageIcon } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import type { AttachmentType } from '@craft-agent/core'
+
+/**
+ * Shared uniform sizing classes for file attachment cards in user messages
+ * and the composer attachment strip. Fixed width + fixed height prevents
+ * side-by-side cards from becoming jagged when filenames differ in length,
+ * while `max-w-full` and `min-w-0` prevent horizontal overflow on narrow panes.
+ */
+export const ATTACHMENT_CARD_CLASSES = {
+  /** Shared fixed width for document cards, clamped to the container on narrow screens */
+  documentWidth: 'w-[200px] max-w-full',
+  /** User message document card: fixed 200x56px to align with 56x56px image thumbnails */
+  messageDocument: 'h-14 w-[200px] max-w-full flex items-center gap-2.5 rounded-[8px] bg-user-message-bubble pl-1.5 pr-3 overflow-hidden',
+  /** User message image card: 56x56px square thumbnail */
+  messageImage: 'h-14 w-14 rounded-[8px] overflow-hidden bg-background shadow-minimal',
+  /** Composer strip document card: fixed 200x64px to align with 64x64px image thumbnails */
+  composerDocument: 'h-16 w-[200px] max-w-full flex items-center gap-2.5 rounded-[8px] bg-foreground/5 pl-1.5 pr-3 overflow-hidden',
+  /** Composer strip image card: 64x64px square thumbnail */
+  composerImage: 'h-16 w-16 rounded-[8px] overflow-hidden bg-background shadow-minimal',
+  /** Text column fills the fixed card width and vertically centers 1- or 2-line filenames */
+  textColumn: 'flex flex-col justify-center min-w-0 flex-1',
+  /** Fixed max 2-line filename truncation so card height stays constant */
+  fileName: 'text-xs leading-4 font-medium line-clamp-2 break-words [overflow-wrap:anywhere]',
+  /** Single-line type subtitle so long labels never wrap onto a second line */
+  fileType: 'text-[10px] leading-[14px] text-muted-foreground truncate',
+} as const
 
 // Comprehensive MIME type to human-friendly label mapping
 const MIME_TYPE_LABELS: Record<string, string> = {
@@ -154,27 +179,30 @@ export interface FileTypeIconProps {
   type?: AttachmentType
   mimeType?: string
   fileName?: string
+  isDirectory?: boolean
   className?: string
 }
 
-type FileIconKind = 'word' | 'excel' | 'powerpoint' | 'pdf' | 'markdown' | 'text' | 'image' | 'code' | 'archive' | 'audio' | 'video' | 'file'
+type FileIconKind = 'folder' | 'word' | 'excel' | 'powerpoint' | 'pdf' | 'latex' | 'markdown' | 'text' | 'image' | 'code' | 'archive' | 'audio' | 'video' | 'file'
 
 const ICON_EXTENSIONS: Partial<Record<FileIconKind, readonly string[]>> = {
-  word: ['doc', 'docx', 'docm', 'dot', 'dotx', 'odt', 'rtf'],
-  excel: ['xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'ods', 'csv', 'tsv'],
-  powerpoint: ['ppt', 'pptx', 'pptm', 'pps', 'ppsx', 'pot', 'potx', 'odp'],
+  word: ['doc', 'docx', 'docm', 'dot', 'dotx', 'dotm', 'odt', 'rtf'],
+  excel: ['xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'xltm', 'ods', 'csv', 'tsv'],
+  powerpoint: ['ppt', 'pptx', 'pptm', 'pps', 'ppsx', 'pot', 'potx', 'potm', 'ppsm', 'odp'],
   pdf: ['pdf'],
+  latex: ['tex', 'latex'],
   markdown: ['md', 'markdown', 'mdx'],
   text: ['txt', 'text', 'log'],
   image: ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp', 'tiff', 'tif', 'avif', 'heic', 'heif'],
-  code: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'py', 'rs', 'go', 'java', 'rb', 'swift', 'kt', 'c', 'cpp', 'h', 'hpp', 'cs', 'css', 'scss', 'less', 'html', 'vue', 'svelte', 'json', 'yaml', 'yml', 'toml', 'xml', 'sh', 'bash', 'zsh', 'fish', 'sql', 'graphql', 'proto', 'php'],
+  code: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'py', 'rs', 'go', 'java', 'rb', 'swift', 'kt', 'c', 'cpp', 'h', 'hpp', 'cs', 'css', 'scss', 'less', 'html', 'htm', 'vue', 'svelte', 'json', 'yaml', 'yml', 'toml', 'xml', 'sh', 'bash', 'zsh', 'fish', 'sql', 'graphql', 'proto', 'php'],
   archive: ['zip', 'rar', '7z', 'gz', 'tar'],
   audio: ['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a'],
   video: ['mp4', 'mov', 'avi', 'mkv', 'webm'],
 }
 
 /** Filename first: text/plain and octet-stream often hide a more specific format. */
-export function getFileIconKind({ fileName, mimeType = '', type }: FileTypeIconProps): FileIconKind {
+export function getFileIconKind({ fileName, mimeType = '', type, isDirectory }: FileTypeIconProps): FileIconKind {
+  if (isDirectory) return 'folder'
   const basename = fileName?.split(/[/\\]/).pop() ?? ''
   const dot = basename.lastIndexOf('.')
   const extension = dot > 0 ? basename.slice(dot + 1).toLowerCase() : ''
@@ -197,7 +225,7 @@ export function getFileIconKind({ fileName, mimeType = '', type }: FileTypeIconP
   return 'file'
 }
 
-const DOCUMENT_MARKS = { word: 'W', excel: 'X', powerpoint: 'P', pdf: 'PDF', markdown: 'MD', text: 'TXT' } as const
+const DOCUMENT_MARKS = { word: 'W', excel: 'X', powerpoint: 'P', pdf: 'PDF', latex: 'TeX', markdown: 'MD', text: 'TXT' } as const
 
 /** Shared by mentions, attachments and the session file tree. */
 export function FileTypeIcon(props: FileTypeIconProps) {
@@ -221,7 +249,7 @@ export function FileTypeIcon(props: FileTypeIconProps) {
       </svg>
     )
   }
-  const Icon = { image: ImageIcon, code: FileCode, archive: FileArchive, audio: FileAudio, video: FileVideo, file: File }[kind as Exclude<FileIconKind, keyof typeof DOCUMENT_MARKS>]
+  const Icon = { folder: Folder, image: ImageIcon, code: FileCode, archive: FileArchive, audio: FileAudio, video: FileVideo, file: File }[kind as Exclude<FileIconKind, keyof typeof DOCUMENT_MARKS>]
   return <Icon className={className} aria-hidden="true" data-file-kind={kind} />
 }
 

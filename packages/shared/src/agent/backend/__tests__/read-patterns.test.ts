@@ -16,6 +16,11 @@ import {
   setPowerShellValidatorRoot,
 } from '../../powershell-validator.ts';
 
+// PowerShell AST parsing spawns a `pwsh` / `powershell` subprocess with a 10s
+// timeout; on a cold parallel CI runner, first-time .NET / ConvertTo-Json module
+// loading can exceed Bun's 5s default test timeout.
+const POWERSHELL_AST_TEST_TIMEOUT_MS = 15_000;
+
 beforeAll(() => {
   // Production startup injects this resource root. Keep this suite independent
   // from test execution order and other suites that initialize the validator.
@@ -128,13 +133,13 @@ describe('parseReadCommand - PowerShell gating', () => {
       const result = parseReadCommand('Get-Content guide.md');
       expect(result).not.toBeNull();
       expect(result!.filePath).toBe('guide.md');
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('detects Get-Content with -Path parameter', () => {
       const result = parseReadCommand('Get-Content -Path "C:\\Users\\guide.md"');
       expect(result).not.toBeNull();
       expect(result!.filePath).toBe('C:\\Users\\guide.md');
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('detects gc alias', () => {
       const result = parseReadCommand('gc guide.md');
@@ -144,18 +149,18 @@ describe('parseReadCommand - PowerShell gating', () => {
         expect(result).not.toBeNull();
         expect(result!.filePath).toBe('guide.md');
       }
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('detects Get-Content in pipeline', () => {
       const result = parseReadCommand('Get-Content guide.md | Select-String "pattern"');
       expect(result).not.toBeNull();
       expect(result!.filePath).toBe('guide.md');
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
 
     it('detects Get-Content with -Encoding', () => {
       const result = parseReadCommand('Get-Content -Path guide.md -Encoding UTF8');
       expect(result).not.toBeNull();
       expect(result!.filePath).toBe('guide.md');
-    });
+    }, POWERSHELL_AST_TEST_TIMEOUT_MS);
   }
 });

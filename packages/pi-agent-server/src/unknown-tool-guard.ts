@@ -2,6 +2,12 @@ import { createAssistantMessageEventStream, getCurrentTools, normalizeContext, t
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { classifyPreviewFenceToolName } from '../../shared/src/agent/core/tool-input-recovery';
 
+const METADATA_FIELD_TOOL_NAMES = new Set(['_displayName', '_intent']);
+
+function isMetadataFieldToolName(name: string): boolean {
+  return METADATA_FIELD_TOOL_NAMES.has(name.trim());
+}
+
 /** Inspect only the current turn's trailing unknown-tool failures. Never retry or alias execution. */
 export function unknownToolRecovery(context: Context | TranscriptContext): { context: TranscriptContext; stop?: string } {
   const transcript = normalizeContext(context);
@@ -19,11 +25,13 @@ export function unknownToolRecovery(context: Context | TranscriptContext): { con
   if (!latest) return { context: transcript };
   const repeated = failures.filter(name => name === latest).length;
   if (repeated >= 3 || failures.length >= 6) return { context: transcript, stop: `工具 ${latest} 不存在，本轮已连续出现 ${failures.length} 次无效工具调用，已停止重复调用。请使用当前注册的工具继续。` };
-  const preview = classifyPreviewFenceToolName(latest)
+  const guidance = classifyPreviewFenceToolName(latest)
     ? `${latest} is a Markdown fenced-code rendering format, NOT a callable tool. To inspect an image, use the registered read tool if available. To display it, emit the preview fence in assistant text after the file exists. Do not claim the image was inspected merely by displaying it.`
-    : 'Do not retry this unavailable name or invent aliases. Choose a registered tool that can perform the task, or explain the capability limitation.';
+    : isMetadataFieldToolName(latest)
+      ? `${latest} is a UI metadata argument field, NOT a callable tool name. Call one of the registered tools below with its required executable arguments.`
+      : 'Do not retry this unavailable name or invent aliases. Choose a registered tool that can perform the task, or explain the capability limitation.';
   return { context: normalizeContext({ messages: [...transcript.messages, {
-    role: 'system', content: `Tool-call correction: ${latest} is unavailable. ${preview}\nCurrently registered tools: ${[...available].join(', ') || '(none)'}.`, timestamp: Date.now(),
+    role: 'system', content: `Tool-call correction: ${latest} is unavailable. ${guidance}\nCurrently registered tools: ${[...available].join(', ') || '(none)'}.`, timestamp: Date.now(),
   }] }) };
 }
 

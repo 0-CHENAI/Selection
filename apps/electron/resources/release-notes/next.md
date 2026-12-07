@@ -4,6 +4,26 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Features
 
+- **PPT 升级至 SVG-Native 矢量管线、企业模板桥接与美学质检** — 新建或整套重设计演示文稿改为先编写矢量页面再编译为 100% 原生可编辑的 PowerPoint 幻灯片，内置商务与印刷视觉风格参考图及 33 套图表与表格范本，同时修复中文文本框在渲染时的过早换行与文本基线垂直居中问题；套用企业或自定义 `.pptx` 模板时，完整保留原有母版、版式、配色字体、Logo 与演讲者备注，自动提取安全内容区并将透明矢量前景无损合流；交付前通过美学与几何碰撞质检自动排查文字切线、文字重叠和模板 Logo 遮挡并生成整套接触点预览图，局部 1–3 页微调仍保持 `python-pptx` 原位修改。（#902）
+
+- **聊天中的 Office 文档制作与预览** — 使用内置的离线工具生成和修改 Word、Excel 与 PowerPoint 文件，在预览区查看分页效果、放大页面或打开 PDF 链接。
+
+- **新问题平滑滚动到聊天区顶部** — 发送后，问题会平滑移到标题栏下方，滚动期间可随时手动接管。开启系统的减少动态效果后会直接定位。中间回复展开或收起时保持阅读位置，手动滚到底部可继续跟随最新输出。
+
+- **流式回复可补验最终 PPT** — 最后保存后只生成了截图、尚未看图就提交验收时，会话会提示模型补看缺页。补验通过后交付原文件，仍缺少证据时显示待验页码。
+
+- **macOS 原生黑白开关** — 桌面开关使用 macOS 原生控件，随应用在浅色与深色主题之间切换。弹层打开时使用网页开关，避免遮住弹层；不支持原生控件的平台保持原样。
+
+- **模型读图按目录能力发送** — 发送图片时使用 Pi 目录里该模型是否接受 `image`，而不是只靠名字猜测。Kimi K3.1 Pro（Kimi Code / Moonshot）会带上原图像素；目录标明纯文本的模型不再把图悄悄丢掉后让模型瞎编，而是提示当前模型不能看图，并保留会话附件。自定义网关别名即使与内置目录同名也不会被目录能力覆盖；未知模型仍会尝试发送，显式关闭的模型仍会拒绝发送。
+
+- **PPT 交付核对视觉验收结果** — 仅最终保存版本的视觉验收通过后才标记就绪；从未看图、截图失效、不可读图或仍有未解决版式问题时，直接说明卡在哪一步及受影响页，不自动加开检查。若本轮已通过 `office_render` / Read 对当前保存版本完成直看，但仅因漏写或写错结构化 `<ppt_g4>` 标签（或仅缺部分页）被拦截，宿主会触发有界 1 次同轮恢复以补齐验收，并保留完整答复与成果卡片。
+
+- **PPT 预检直接返回成品路径** — 保存后可在同一次预检中拿到本次导出的文件，不用反复查找；生成文件不再声明不存在的幻灯片母版。Office 校验与验收要求不变。
+
+- **PPT 制作指南明确版式和导出位置** — 直接说明文字和表格的预检规则及成品路径，修正 OfficeCLI 读回命令的参数顺序；计时包含由 deck-cli 启动的截图。校验与验收要求不变。
+
+- **安装包内置 Git 与 Python** — Windows / macOS 安装包完整内置 Git 2.56 与 CPython 3.12，开箱即可离线使用 `git`、`python3` 和 `uv run`，无需系统已安装 Git、Python 或 Xcode 命令行工具，也不会在首次使用时再下载。Agent 终端、MCP stdio 与隔离工作区优先走内置副本；主进程 pip 写入用户数据目录，隔离沙箱把 pip 写入私有 HOME，避免泄漏。Linux x64 无头服务端同样打包这些运行时。可用 `CRAFT_PREFER_SYSTEM_GIT=1` / `CRAFT_PREFER_SYSTEM_PYTHON=1` 改用系统安装。
+
 - **Office 首页 Word 网格只展示内容案例** — 七款自动套用的「文档样式」模板（设计报告、实验分析、投资备忘录、法律备忘录、简约信笺、战略备忘录、系统设计）不再出现在新建 Office 卡片中；普通聊天写 Word 时仍按用途自动选择这些样式。
 
 - **分离成品与临时文件** — 未选择项目目录时，最终文件默认交付到会话 outputs/；data/ 仅存放中间文件。Word 模板工具拒绝向会话临时目录写入成品，避免文件存在却不显示产物卡片。
@@ -153,6 +173,14 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 - **Unified work-chain header** — Thinking and numbered steps share one title row and enter or leave on the same height curve as the processing indicator. The collapsed title no longer appends an error count, and the chevron stays in document flow so the rounded chrome does not clip it. Fixes #405.
 
 ## Bug Fixes
+
+- **PPT 视觉验收同轮恢复与 `_displayName` 工具误调自愈** — 在 `office_render` 提示、`<session_state>` 与 PPT 技能入口中显式透出 `<ppt_g4>` 验收标签格式，实时流式阶段过滤该隐藏标签避免外泄，并在中间消息或有界 1 次同轮恢复中自动消费与承接未改清洁页（已知缺陷页严格排除）；`office_render` 同步兼容 `intent` 等 UI 元数据字段。同时修复部分模型/网关反复误将 `_displayName` 当成工具名调用的问题，按 `(端点, 模型)` 运行时自愈并补全 SSE 延迟函数名分片处理。（#852）
+
+- **旧版 Word 和长篇资料读取更稳定** — 直接读取 Word 97–2003 文档的正文，续读复用同一文件版本的提取结果。长篇 DOCX 可按段落定位原文，正文索引只解压所需内容。Windows 命令显示已用时间和执行时限，旧版 Word 提取超时后结束子进程并返回明确错误。（`ede3f8b97`）
+
+- **PPT 局部编辑保留未改页的验收结果** — 最终保存稿重新截图后，只有截图与先前一致且没有遗留问题的页才可沿用视觉验收；OfficeCLI 重写文件结构不再让这些页误报缺失。
+
+- **PPT 截图输出截断不再误拦截交付** — 无界面截图将验收绑定信息另存到会话，工具输出即使被截短也不会丢失；最终保存版本和截图仍须通过指纹校验。
 
 - **内置技能按需调用** — 应用随包技能不再显示在技能管理页、slash 命令和其他用户选择列表中；模型目录、自然语言路由与 Office 案例的按需注入保持可用。
 

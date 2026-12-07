@@ -22,6 +22,9 @@
  * feel rather than a CSS reflow.
  */
 
+import { useTranslation } from 'react-i18next'
+import * as Dialog from '@radix-ui/react-dialog'
+import './WorkspaceNavigationDrawer.css'
 import { useRef, useEffect } from 'react'
 import { useAtomValue } from 'jotai'
 import { motion, useReducedMotion } from 'motion/react'
@@ -42,6 +45,7 @@ import {
 
 /** Same spring as Office and reference sources. Dragging and reduced motion snap. */
 import { panelPushTransition } from '@craft-agent/ui'
+import { OverlayLayerProvider } from '@craft-agent/ui/overlay-layer'
 
 /** Visual breathing room between the fixed compact TopBar and the first panel. */
 const COMPACT_PANEL_TOP_GAP = 8
@@ -49,6 +53,13 @@ const COMPACT_PANEL_TOP_GAP = 8
 interface PanelStackContainerProps {
   sidebarSlot: React.ReactNode
   sidebarWidth: number
+  navigationDrawer?: {
+    frame: HTMLElement
+    sidebarWidth: number
+    navigatorWidth: number
+    onOpenAutoFocus?: (event: Event) => void
+    onCloseAutoFocus?: (event: Event) => void
+  }
   navigatorSlot: React.ReactNode
   navigatorWidth: number
   isSidebarAndNavigatorHidden: boolean
@@ -62,6 +73,7 @@ interface PanelStackContainerProps {
 
 export function PanelStackContainer({
   sidebarSlot,
+  navigationDrawer,
   sidebarWidth,
   navigatorSlot,
   navigatorWidth,
@@ -71,6 +83,7 @@ export function PanelStackContainer({
   isResizing,
   immersive = false,
 }: PanelStackContainerProps) {
+  const { t } = useTranslation()
   const panelStack = useAtomValue(panelStackAtom)
   const focusedPanelId = useAtomValue(focusedPanelIdAtom)
   const focusedRoute = useAtomValue(focusedPanelRouteAtom)
@@ -133,7 +146,7 @@ export function PanelStackContainer({
           marginBlock: -PANEL_STACK_VERTICAL_OVERFLOW,
           marginBottom: isRightSidebarVisible ? 0 : -PANEL_EDGE_INSET,
           paddingBottom: isRightSidebarVisible ? 0 : PANEL_EDGE_INSET,
-          '--compact-panel-stack-top': `${PANEL_STACK_VERTICAL_OVERFLOW + COMPACT_PANEL_TOP_GAP}px`,
+          '--compact-panel-stack-top': `${PANEL_STACK_VERTICAL_OVERFLOW + (isRightSidebarVisible ? 0 : COMPACT_PANEL_TOP_GAP)}px`,
         } as React.CSSProperties}
       >
         {/* Navigator slot — full width, slides left to -30% when detail focused. */}
@@ -182,19 +195,19 @@ export function PanelStackContainer({
   }
 
   // === DESKTOP BRANCH ===
-  // Same flex-row layout as before; behavior is unchanged.
-  return (
+  // The named shell query enables touch controls only in the compact branch above.
+  const desktopStack = (
     <div
       ref={scrollRef}
       data-mobile-menu-root="true"
-      className="flex-1 min-w-0 flex relative z-panel panel-scroll @container/shell"
+      className="flex-1 min-w-0 flex relative z-panel panel-scroll @container"
       style={{
         overflowX: 'auto',
         overflowY: 'hidden',
         paddingBlock: PANEL_STACK_VERTICAL_OVERFLOW,
         marginBlock: -PANEL_STACK_VERTICAL_OVERFLOW,
-        marginBottom: -6,
-        paddingBottom: 6,
+        marginBottom: -PANEL_EDGE_INSET,
+        paddingBottom: isRightSidebarVisible ? 0 : PANEL_EDGE_INSET,
         paddingRight: 8,
         marginRight: -8,
       }}
@@ -204,7 +217,13 @@ export function PanelStackContainer({
         initial={false}
         animate={{ paddingLeft: !hasSidebar ? PANEL_EDGE_INSET : 0 }}
         transition={transition}
-        style={{ gap: PANEL_GAP, flexGrow: 1, minWidth: 0 }}
+        style={{
+          gap: PANEL_GAP,
+          flexGrow: 1,
+          minWidth: 0,
+          // Keep the horizontal scrollbar in the bottom inset of the split view.
+          height: isRightSidebarVisible ? '100cqh' : undefined,
+        }}
       >
         {/* === SIDEBAR SLOT === */}
         <motion.div
@@ -220,7 +239,7 @@ export function PanelStackContainer({
           style={{ overflowX: 'clip', overflowY: 'visible' }}
         >
           <div className="h-full" style={{ width: sidebarWidth }}>
-            {sidebarSlot}
+            {!navigationDrawer && sidebarSlot}
           </div>
         </motion.div>
 
@@ -246,7 +265,7 @@ export function PanelStackContainer({
           }}
         >
           <div className="h-full" style={{ width: navigatorWidth }}>
-            {navigatorSlot}
+            {!navigationDrawer && navigatorSlot}
           </div>
         </motion.div>
 
@@ -277,5 +296,68 @@ export function PanelStackContainer({
         )}
       </motion.div>
     </div>
+  )
+
+  return (
+    <>
+      {desktopStack}
+      {navigationDrawer && (
+        <Dialog.Portal container={navigationDrawer.frame}>
+          <Dialog.Content
+            aria-describedby={undefined}
+            data-navigation-overlay=""
+            onOpenAutoFocus={(event) => {
+              navigationDrawer.onOpenAutoFocus?.(event)
+              if (event.defaultPrevented) return
+              const searchInput = (event.currentTarget as HTMLElement | null)
+                ?.querySelector<HTMLInputElement>('[data-session-search-input]')
+              if (searchInput) {
+                event.preventDefault()
+                searchInput.focus()
+              }
+            }}
+            onCloseAutoFocus={(event) => {
+              navigationDrawer.onCloseAutoFocus?.(event)
+              if (event.defaultPrevented) return
+              if (typeof document !== 'undefined' && document.activeElement && document.activeElement !== document.body) {
+                event.preventDefault()
+              }
+            }}
+            className="workspace-navigation-overlay absolute top-0 z-modal outline-none"
+            style={{
+              left: PANEL_EDGE_INSET,
+              right: PANEL_EDGE_INSET,
+              bottom: PANEL_EDGE_INSET,
+              borderRadius: RADIUS_INNER,
+              borderBottomLeftRadius: RADIUS_EDGE,
+              borderBottomRightRadius: RADIUS_EDGE,
+            }}
+          >
+            <OverlayLayerProvider>
+              <Dialog.Title className="sr-only">{t('shortcuts.category.navigation')}</Dialog.Title>
+              <Dialog.Close
+                aria-hidden="true"
+                tabIndex={-1}
+                className="workspace-navigation-backdrop absolute inset-0"
+              />
+              {/* Clip the moving drawer separately: Chromium flattens the blur mask
+                  when an overflow clip wraps the backdrop as well. */}
+              <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit] [clip-path:border-box]">
+                <div
+                  data-navigation-drawer=""
+                  className="workspace-navigation-drawer pointer-events-auto relative grid h-full w-[clamp(24rem,40%,42rem)] max-w-[calc(100%-2rem)] overflow-hidden rounded-r-[10px] border-r border-border bg-background shadow-strong"
+                  style={{
+                    gridTemplateColumns: `minmax(0, ${navigationDrawer.sidebarWidth}fr) minmax(0, ${navigationDrawer.navigatorWidth}fr)`,
+                  }}
+                >
+                  <div className="min-w-0 border-r border-border bg-foreground/[0.03] py-2">{sidebarSlot}</div>
+                  <div className="min-w-0">{navigatorSlot}</div>
+                </div>
+              </div>
+            </OverlayLayerProvider>
+          </Dialog.Content>
+        </Dialog.Portal>
+      )}
+    </>
   )
 }

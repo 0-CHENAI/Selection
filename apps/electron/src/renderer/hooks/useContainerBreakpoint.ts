@@ -1,12 +1,12 @@
 import { useState, useEffect, type RefObject } from 'react'
 
 /** Only publish breakpoint crossings, not every pixel of a window resize. */
-export function useContainerBreakpoint(ref: RefObject<HTMLElement | null>, threshold: number): boolean {
+export function useContainerBreakpoint(ref: RefObject<HTMLElement | null>, threshold: number | null): boolean {
   const [below, setBelow] = useState(false)
 
   useEffect(() => {
     const el = ref.current
-    if (!el) return
+    if (!el || threshold === null) return
 
     // Keep repeated observer notifications out of React altogether. Calling a
     // setter with the same value can still schedule a render after a change.
@@ -23,5 +23,5 @@ export function useContainerBreakpoint(ref: RefObject<HTMLElement | null>, thres
     return () => observer.disconnect()
   }, [ref, threshold])
 
-  return below
+  return threshold !== null && below
 }

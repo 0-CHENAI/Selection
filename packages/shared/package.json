@@ -1,6 +1,6 @@
 {
   "name": "@craft-agent/shared",
-  "version": "3.2.0",
+  "version": "3.4.0",
   "license": "Apache-2.0",
   "description": "Shared business logic for Selection - agent, auth, config, credentials, MCP integration",
   "type": "module",
@@ -51,6 +51,7 @@
     "./projects/working-directory": "./src/projects/working-directory.ts",
     "./sources": "./src/sources/index.ts",
     "./sources/types": "./src/sources/types.ts",
+    "./sources/guide-content": "./src/sources/guide-content.ts",
     "./skills": "./src/skills/index.ts",
     "./workspaces": "./src/workspaces/index.ts",
     "./utils": "./src/utils/index.ts",

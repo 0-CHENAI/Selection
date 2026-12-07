@@ -22,6 +22,7 @@ import {
   resolveCustomModelMaxTokens,
   resolveModelImageSupportFromCatalog,
   setModelImageSupport,
+  usesBuiltInPiCatalogLookup,
 } from './model-image-support';
 import {
   lookupKnownModelContextWindow,
@@ -29,6 +30,7 @@ import {
 } from './model-context-window.ts';
 import type { CredentialManager } from '../credentials/manager.ts';
 import { isOrderGatewayUrl } from './order-gateway.ts';
+import { GOOGLE_PREFERRED_MODELS } from './google-catalog.ts';
 
 /** Stable fallback label when the OAuth token does not expose a known plan. */
 export const CHATGPT_OAUTH_CONNECTION_NAME = 'ChatGPT';
@@ -67,10 +69,13 @@ export {
   inferModelSupportsImages,
   isUnsupportedImageInputError,
   learnModelRejectsImages,
+  lookupCatalogImageSupport,
   lookupKnownModelImageSupport,
   normalizeConnectionModelId,
+  planPromptImagesForModel,
   planUnsupportedImageRetry,
   readStoredImageSupport,
+  registerCatalogImageSupportLookup,
   resolveModelImageSupportFromCatalog,
   setModelImageSupport,
   resolveCustomModelContextWindow,
@@ -78,12 +83,16 @@ export {
   sanitizeCustomContextWindow,
   sanitizeCustomMaxTokens,
   toCustomEndpointModelPayload,
+  usesBuiltInPiCatalogLookup,
 } from './model-image-support';
 export type {
+  CatalogImageSupportLookup,
   ImageSupportMode,
   ImageSupportResolution,
   ImageSupportSource,
   ModelImageRecord,
+  PromptImageBlock,
+  PromptImagePlan,
 } from './model-image-support';
 
 // ============================================================
@@ -241,6 +250,8 @@ export interface LlmConnection {
    *   Historical name: this used to be the Best/Balanced/Fast triple.
    */
   modelSelectionMode?: ModelSelectionMode;
+  /** Account catalog fetched successfully, including a valid empty list. */
+  chatgptCatalogFetchedAt?: number;
 
   /**
    * Pi auth provider name (e.g., 'anthropic', 'openai', 'github-copilot').
@@ -385,6 +396,21 @@ export function getSummarizationModel(
  * Skips models denied by {@link isDeniedMiniModelId} for the connection's
  * auth flavor.
  */
+const SMALL_MODEL_KEYWORD_PATTERNS: Record<string, RegExp> = {
+  haiku: /(?:^|[^a-z])haiku(?:[^a-z]|$)/,
+  mini: /(?:^|[^a-z])mini(?:[^a-z]|$)/,
+  flash: /(?:^|[^a-z])flash(?:[^a-z]|$)/,
+};
+
+function smallModelKeywordPattern(keyword: string): RegExp {
+  const cached = SMALL_MODEL_KEYWORD_PATTERNS[keyword];
+  if (cached) return cached;
+  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const compiled = new RegExp(`(?:^|[^a-z])${escaped}(?:[^a-z]|$)`);
+  SMALL_MODEL_KEYWORD_PATTERNS[keyword] = compiled;
+  return compiled;
+}
+
 function findSmallModel(
   connection: Pick<LlmConnection, 'models' | 'providerType' | 'piAuthProvider' | 'defaultModel'>,
 ): string | undefined {
@@ -426,10 +452,11 @@ function findSmallModel(
   }
 
   if (keywords.length > 0) {
+    const patterns = keywords.map(smallModelKeywordPattern);
     const match = connection.models.find(m => {
       if (!isAllowedModel(m)) return false;
       const searchStr = toSearchStr(m);
-      return keywords.some(k => searchStr.includes(k));
+      return patterns.some(pattern => pattern.test(searchStr));
     });
     if (match) {
       return toId(match);
@@ -667,17 +694,20 @@ export function setModelSupportsImages(
  *
  * Renderer banners and runtime send paths both call this. Precedence lives in
  * `resolveModelImageSupportFromCatalog`: explicit on/off, then a learned
- * rejection, then a connection endpoint default, then the known table, then
- * an optimistic attempt.
+ * rejection, then a connection endpoint default, then a stored catalog flag,
+ * then the live Pi SDK catalog (built-in providers only), then the known-name
+ * table, then an optimistic attempt. Custom gateways skip the built-in catalog
+ * so an alias that collides with a text-only official id still tries images.
  */
 export function modelSupportsImages(
-  connection: Pick<LlmConnection, 'models' | 'customEndpoint'>,
+  connection: Pick<LlmConnection, 'models' | 'customEndpoint' | 'providerType'>,
   modelId: string,
 ): boolean {
   return resolveModelImageSupportFromCatalog({
     modelId,
     models: connection.models,
     endpointSupportsImages: connection.customEndpoint?.supportsImages,
+    allowCatalogLookup: usesBuiltInPiCatalogLookup(connection),
   }).supportsImages
 }
 
@@ -753,18 +783,11 @@ export const PI_PREFERRED_DEFAULTS: Record<string, string[]> = {
   // provider's Pi catalog still lists them. gpt-4* is excluded from the
   // selectable OpenAI catalog, so it is not a preferred default.
   openai: ['gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.2', 'gpt-5.1', 'gpt-5', 'o4-mini', 'o3'],
-  // Codex ChatGPT catalog (Pi 1.4.0) is gpt-6.1-sol, gpt-6-*, and gpt-5.6-*.
-  // Pi 1.4.0 removed gpt-5.5 and gpt-5.3-codex-spark because the Codex backend
-  // rejects them for ChatGPT accounts. gpt-5.2 / gpt-5.1 / gpt-5 / o4-mini /
-  // o3 / gpt-4o are not in that catalog. The OpenAI API-key catalog still
-  // lists gpt-5.5, so it stays on the `openai` preferred list above.
-  'openai-codex': ['gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'],
-  // Stable models first so the connection-setup test (which uses
-  // getDefaultModelForConnection) lands on a reliable model.
-  // gemini-3-pro-preview and gemini-3.1-pro-preview are intermittently
-  // unresponsive on generateContent — verified against the live API in
-  // April 2026 — and are deliberately excluded from defaults.
-  google: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview'],
+  // ChatGPT subscription models are resolved against the OAuth catalog.
+  'openai-codex': ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'],
+  // Active Gemini 4 & 3.x models first. Legacy Gemini 2.5 models are scheduled
+  // for shutdown and already return 404 on newly created AI Studio API keys.
+  google: [...GOOGLE_PREFERRED_MODELS],
   deepseek: ['deepseek-v4-pro', 'deepseek-flash'],
   moonshotai: ['kimi-k3', 'kimi-k2.6'],
   'moonshotai-cn': ['kimi-k3', 'kimi-k2.6'],

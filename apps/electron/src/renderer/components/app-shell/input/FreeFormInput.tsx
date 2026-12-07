@@ -5,14 +5,12 @@ import { modelThinkingCapability, modelThinkingLevels, type ThinkingModelRef } f
 import { useThinkingCatalog } from '@/hooks/useThinkingCatalog'
 import * as React from 'react'
 import { useTranslation } from "react-i18next"
-import { useAtom, useAtomValue } from 'jotai'
-import { pptComposerAtomFamily, pptComposerOverrideAtomFamily } from '@/atoms/ppt'
-import { officeComposerAtomFamily } from '@/atoms/office'
-import { attachedOfficeCase } from '@/components/office/OfficeSelectedCase'
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
 import { toast } from 'sonner'
-import { findAttachmentSizeProblem, formatAttachmentSizeProblem } from '@/lib/attachment-size'
+import { findAttachmentSizeProblem, showAttachmentSizeAlert } from '@/lib/attachment-size'
 import { clipboardFiles } from '@/lib/clipboard-files'
+import { droppedFilesFromDataTransfer, hasFileDragType } from '@/lib/external-file-drag'
+import { useComposerFileDropSink } from '@/components/app-shell/ChatPaneFileDrop'
 import {
   Paperclip,
   ArrowUp,
@@ -72,6 +70,7 @@ import { getModelShortName, getModelDisplayName } from '@config/models'
 import {
   resolveEffectiveConnectionSlug,
   resolveModelImageSupportFromCatalog,
+  usesBuiltInPiCatalogLookup,
 } from '@config/llm-connections'
 import { useOptionalAppShellContext } from '@/context/AppShellContext'
 import { EditPopover, getEditConfig } from '@/components/ui/EditPopover'
@@ -87,7 +86,6 @@ import type { FileAttachment, LoadedSource, LoadedSkill } from '../../../../shar
 import type { PermissionMode } from '@craft-agent/shared/agent/modes'
 import type { WorkMode } from '@craft-agent/shared/sessions/work-mode'
 import { type ThinkingLevel, getThinkingLevelNameKey } from '@craft-agent/shared/agent/thinking-levels'
-import { resolveSourceTitle } from '@craft-agent/shared/display-titles'
 import { useEscapeInterrupt } from '@/context/EscapeInterruptContext'
 import { hasOpenOverlay } from '@/lib/overlay-detection'
 import { ToolbarStatusSlot } from './ToolbarStatusSlot'
@@ -267,16 +265,6 @@ function SwitcherConnectionModels({
   )
 }
 
-function formatFollowUpChipText(text: string, fallback: string, maxLength = 50): string {
-  const normalized = text.replace(/\s+/g, ' ').trim()
-  if (!normalized) return fallback
-
-  return normalized.length > maxLength
-    ? `${normalized.slice(0, maxLength - 1).trimEnd()}…`
-    : normalized
-}
-
-
 /** Platform-specific modifier key for keyboard shortcuts */
 const cmdKey = isMac ? '⌘' : 'Ctrl'
 
@@ -303,7 +291,7 @@ export interface FollowUpInputItem {
 }
 
 export interface FreeFormInputProps {
-  pptMode?: boolean
+  formRef?: React.Ref<HTMLFormElement>
   /** Placeholder text(s) for the textarea - can be array for rotation */
   placeholder?: string | string[]
   /** Whether input is disabled */
@@ -394,8 +382,6 @@ export interface FreeFormInputProps {
   followUpItems?: FollowUpInputItem[]
   /** Callback when user clicks a follow-up chip body */
   onFollowUpClick?: (item: FollowUpInputItem, anchor?: { x: number; y: number }) => void
-  /** Callback when user clicks the follow-up index badge */
-  onFollowUpIndexClick?: (item: FollowUpInputItem) => void
   /**
    * Compact-footer layout. Used by EditPopover (popover embedding) and by
    * ChatPage in auto-compact / WebUI mobile mode. The popover case hides the
@@ -443,7 +429,6 @@ const NO_SLASH_FOLDERS: string[] = []
 
 export function FreeFormInput({
   placeholder,
-  pptMode = false,
   disabled = false,
   isProcessing = false,
   onSubmit,
@@ -485,9 +470,9 @@ export function FreeFormInput({
   disableSend = false,
   isEmptySession = false,
   contextStatus,
+  formRef,
   followUpItems = [],
   onFollowUpClick,
-  onFollowUpIndexClick,
   compactMode = false,
   enableCompactModelPicker = false,
   compactInputMaxHeight,
@@ -501,10 +486,6 @@ export function FreeFormInput({
   const usePromptAppearance = appearance === 'prompt' && !compactMode
   const typingEnergy = React.useRef(0)
   const { t } = useTranslation()
-  const pptComposerKey = sourceSelectionKey ?? sessionId ?? ''
-  const [, setPptRequest] = useAtom(pptComposerAtomFamily(pptComposerKey))
-  const pptOverride = useAtomValue(pptComposerOverrideAtomFamily(pptComposerKey))
-  const officeCase = useAtomValue(officeComposerAtomFamily(pptComposerKey))
 
   // Default rotating placeholders for onboarding/empty state (i18n-aware)
   const defaultPlaceholders = React.useMemo(() => [
@@ -608,6 +589,15 @@ export function FreeFormInput({
   }, [appShellCtx, workspaceId])
 
   // Workspace slug for SDK skill qualification (server-computed)
+  // Remote workspaces route STORE_ATTACHMENT to a different machine, so local OS
+  // paths cannot be copied server-side and must upload bytes instead.
+  const isRemoteWorkspace = React.useMemo(() => {
+    if (!appShellCtx) return false
+    const targetId = workspaceId ?? appShellCtx.activeWorkspaceId
+    if (!targetId) return false
+    return Boolean(appShellCtx.workspaces.find(w => w.id === targetId)?.remoteServer)
+  }, [appShellCtx, workspaceId])
+
   // SDK expects "workspaceSlug:skillSlug" format, NOT UUID
   const workspaceSlug = React.useMemo(() => {
     if (!appShellCtx || !workspaceId) return workspaceId
@@ -653,6 +643,7 @@ export function FreeFormInput({
       modelId: currentModel,
       models: effectiveConnectionDetails.models,
       endpointSupportsImages: effectiveConnectionDetails.customEndpoint?.supportsImages,
+      allowCatalogLookup: usesBuiltInPiCatalogLookup(effectiveConnectionDetails),
     }).supportsImages
 
   // Ref to track current attachments for use in event handlers (avoids stale closure issues)
@@ -700,6 +691,7 @@ export function FreeFormInput({
   // composer's unacknowledged selection even for one render/event.
   if (currentSourceSelection !== sourceSelection) setSourceSelection(currentSourceSelection)
   const optimisticSourceSlugs = currentSourceSelection.slugs
+  const selectedSourcesLabel = t("chat.selectedSourcesCount", { count: optimisticSourceSlugs.length })
   const setOptimisticSourceSlugs = React.useCallback((slugs: string[]) => {
     setSourceSelection(previous => ({ ...previous, slugs }))
   }, [])
@@ -1246,7 +1238,6 @@ export function FreeFormInput({
 
   // Handle slash command selection (feature commands — modes use the badge UI / Shift+Tab)
   const handleSlashCommand = React.useCallback((commandId: SlashCommandId) => {
-    if (commandId === 'office-edit' && !isProcessing) onSubmit('/office-edit', undefined)
     if (commandId === 'compact' && !isProcessing) onSubmit('/compact', undefined)
   }, [isProcessing, onSubmit])
 
@@ -1427,7 +1418,7 @@ export function FreeFormInput({
     e.preventDefault()
     e.stopPropagation()
     dragCounterRef.current++
-    if (e.dataTransfer.types.includes('Files')) {
+    if (hasFileDragType(e.dataTransfer.types)) {
       setIsDraggingOver(true)
     }
   }
@@ -1446,17 +1437,46 @@ export function FreeFormInput({
     e.stopPropagation()
   }
 
-  // Helper to read a File using FileReader API
+  // Helper to read a File as an attachment (fast path-backed for large local non-image/non-text files)
   const readFileAsAttachment = async (file: File, overrideName?: string): Promise<FileAttachment | null> => {
-    const tooLarge = findAttachmentSizeProblem([{ name: overrideName || file.name, size: file.size, type: file.type }])
+    const fileName = overrideName || file.name
+    const candidate = { name: fileName, size: file.size, type: file.type }
+    const tooLarge = findAttachmentSizeProblem([candidate])
+      ?? findAttachmentSizeProblem([...attachmentsRef.current, candidate])
     if (tooLarge) {
-      toast.warning(formatAttachmentSizeProblem(tooLarge, t))
+      showAttachmentSizeAlert(tooLarge, t)
       return null
     }
-    // Capture the absolute OS path at attach time. Works for <input type="file"> and
-    // OS drag-drop; returns null for clipboard paste and web-drag (no disk origin).
-    // When null, the draft layer falls back to persisting content inline (Track C).
-    const realPath = hasElectronAPI ? window.electronAPI.getFilePath?.(file) ?? null : null
+
+    let type: FileAttachment['type'] = 'unknown'
+    if (file.type.startsWith('image/')) type = 'image'
+    else if (file.type === 'application/pdf' || /\.pdf$/i.test(fileName)) type = 'pdf'
+    else if (file.type.includes('text') || fileName.match(/\.(txt|md|json|js|ts|tsx|py|css|html)$/i)) type = 'text'
+    else if (file.type.includes('officedocument') || fileName.match(/\.(docx?|xlsx?|pptx?)$/i)) type = 'office'
+    else if (file.type.startsWith('audio/') || fileName.match(/\.(mp3|m4a|ogg|oga|opus|aac|wav|flac|weba|webm)$/i)) type = 'audio'
+
+    const mimeType = file.type || 'application/octet-stream'
+
+    // Capture the absolute OS path at attach time for local workspaces only.
+    // Works for <input type="file"> and OS drag-drop; returns null for clipboard
+    // paste, web-drag, and remote workspaces (so remote drafts never reference
+    // local desktop paths and always fall back to inline bytes / Track C).
+    const realPath = hasElectronAPI && !isRemoteWorkspace
+      ? window.electronAPI.getFilePath?.(file) ?? null
+      : null
+
+    // For path-backed local desktop non-image files (Office, PDF, audio, text, etc.),
+    // skip reading up to 200MB into renderer RAM / base64 — STORE_ATTACHMENT copies
+    // directly from disk when sending. Remote workspaces always have realPath === null.
+    if (realPath && type !== 'image') {
+      return {
+        type,
+        path: realPath,
+        name: fileName,
+        mimeType,
+        size: file.size,
+      }
+    }
 
     return new Promise((resolve) => {
       const reader = new FileReader()
@@ -1472,23 +1492,16 @@ export function FreeFormInput({
         }
         const base64 = btoa(binary)
 
-        let type: FileAttachment['type'] = 'unknown'
-        const fileName = overrideName || file.name
-        if (file.type.startsWith('image/')) type = 'image'
-        else if (file.type === 'application/pdf') type = 'pdf'
-        else if (file.type.includes('text') || fileName.match(/\.(txt|md|json|js|ts|tsx|py|css|html)$/i)) type = 'text'
-        else if (file.type.includes('officedocument') || fileName.match(/\.(docx?|xlsx?|pptx?)$/i)) type = 'office'
-
-        const mimeType = file.type || 'application/octet-stream'
-
-        // For text files, decode the ArrayBuffer as UTF-8 text
+        // Only decode small inline text files (<= 100KB). Larger text files already carry
+        // their exact UTF-8 bytes in `base64`; sending both copies would nearly double the
+        // WebSocket RPC frame size and reject allowed >129MiB text files.
         let text: string | undefined
-        if (type === 'text') {
+        if (type === 'text' && file.size <= 100 * 1024) {
           text = new TextDecoder('utf-8').decode(new Uint8Array(result))
         }
 
         let thumbnailBase64: string | undefined
-        if (hasElectronAPI) {
+        if (hasElectronAPI && type === 'image') {
           try {
             const thumb = await window.electronAPI.generateThumbnail(base64, mimeType)
             if (thumb) thumbnailBase64 = thumb
@@ -1556,19 +1569,21 @@ export function FreeFormInput({
     richInputRef.current?.focus()
   }, []) // No deps needed - uses ref
 
+  const ingestDroppedFiles = async (files: File[]) => {
+    setLoadingCount(prev => prev + files.length)
+    for (const file of files) {
+      await processFileAttachment(file)
+    }
+  }
+
+  useComposerFileDropSink(files => { void ingestDroppedFiles(files) })
+
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault()
     e.stopPropagation()
     dragCounterRef.current = 0
     setIsDraggingOver(false)
-    if (disabled) return
-
-    const files = Array.from(e.dataTransfer.files)
-    setLoadingCount(files.length)
-
-    for (const file of files) {
-      await processFileAttachment(file)
-    }
+    await ingestDroppedFiles(droppedFilesFromDataTransfer(e.dataTransfer))
   }
 
   // Submit message - backend handles queueing and interruption
@@ -1594,7 +1609,7 @@ export function FreeFormInput({
     if (attachments.length > 0) {
       const tooLarge = findAttachmentSizeProblem(attachments)
       if (tooLarge) {
-        toast.warning(formatAttachmentSizeProblem(tooLarge, t))
+        showAttachmentSizeAlert(tooLarge, t)
         return false
       }
     }
@@ -1636,7 +1651,6 @@ export function FreeFormInput({
     }
     setInput('')
     setAttachments([])
-    setPptRequest(undefined)
     // Clear draft immediately (cancel any pending debounced sync)
     draftSync.cancel()
     onInputChange?.('')
@@ -1656,7 +1670,7 @@ export function FreeFormInput({
     })
 
     return true
-  }, [input, attachments, followUpItems, disabled, disableSend, showVisionWarning, onInputChange, onAttachmentsChange, onSubmit, skills, sources, optimisticSourceSlugs, setOptimisticSourceSlugs, onSourcesChange, onWorkingDirectoryChange, homeDir, isProcessing, t, setPptRequest, draftSync])
+  }, [input, attachments, followUpItems, disabled, disableSend, showVisionWarning, onInputChange, onAttachmentsChange, onSubmit, skills, sources, optimisticSourceSlugs, setOptimisticSourceSlugs, onSourcesChange, onWorkingDirectoryChange, homeDir, isProcessing, t, draftSync])
 
   // Listen for craft:submit-input events (simulate pressing the Send button)
   React.useEffect(() => {
@@ -1952,7 +1966,7 @@ export function FreeFormInput({
   const fastInThinkingHeading = !!promptThinkingSettings && currentPickerPage
 
   return (
-    <form onSubmit={handleSubmit}>
+    <form ref={formRef} onSubmit={handleSubmit}>
       <div
         ref={containerRef}
         className={cn(
@@ -1965,6 +1979,7 @@ export function FreeFormInput({
         )}
         data-max={promptMaxed || undefined}
         data-work-mode={workMode}
+        data-composer-file-drop=""
         onDragEnter={handleDragEnter}
         onDragLeave={handleDragLeave}
         onDragOver={handleDragOver}
@@ -2042,9 +2057,6 @@ export function FreeFormInput({
 
         {/* Attachment Preview */}
         <AttachmentPreview
-          pptComposerKey={pptComposerKey}
-          hasPptTemplate={!!pptOverride?.templateId}
-          hasOfficeCase={!!attachedOfficeCase(officeCase)}
           attachments={attachments}
           onRemove={handleRemoveAttachment}
           disabled={disabled}
@@ -2068,10 +2080,6 @@ export function FreeFormInput({
                   <AnimatePresence initial={false}>
                     {followUpItems.map((item, idx) => {
                       const chipIndex = item.index ?? idx + 1
-                      const tooltipText = item.selectedText.trim() || t('chat.selectedText')
-                      const selectedExcerpt = formatFollowUpChipText(item.selectedText, t('chat.selectedText'), 50)
-                      const noteExcerpt = formatFollowUpChipText(item.noteLabel, t('chat.followUp'), 50)
-
                       return (
                         <motion.button
                           key={item.id}
@@ -2081,7 +2089,8 @@ export function FreeFormInput({
                           animate={{ opacity: 1, y: 0, scale: 1 }}
                           exit={{ opacity: 0, y: -4, scale: 0.98 }}
                           transition={{ duration: 0.16, ease: [0.2, 0, 0.2, 1] }}
-                          className="inline-flex max-w-full items-center gap-1.5 overflow-hidden rounded-[6px] bg-foreground/2 pl-1.5 pr-2 py-1 text-[13px] text-foreground/80 select-none transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                          title={item.selectedText}
+                          className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 overflow-hidden rounded-full bg-foreground/6 px-2.5 py-1 text-[13px] text-foreground select-none transition-colors hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                           onClick={(event) => {
                             const rect = event.currentTarget.getBoundingClientRect()
                             onFollowUpClick?.(item, {
@@ -2090,41 +2099,8 @@ export function FreeFormInput({
                             })
                           }}
                         >
-                          <Tooltip delayDuration={250}>
-                            <TooltipTrigger asChild>
-                              <span
-                                role="button"
-                                tabIndex={0}
-                                className="inline-flex h-4 min-w-4 cursor-pointer items-center justify-center rounded-[4px] bg-background px-0.5 text-[10px] font-medium text-foreground shadow-minimal focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                                onMouseDown={(event) => {
-                                  event.preventDefault()
-                                  event.stopPropagation()
-                                }}
-                                onClick={(event) => {
-                                  event.preventDefault()
-                                  event.stopPropagation()
-                                  onFollowUpIndexClick?.(item)
-                                }}
-                                onKeyDown={(event) => {
-                                  if (event.key === 'Enter' || event.key === ' ') {
-                                    event.preventDefault()
-                                    event.stopPropagation()
-                                    onFollowUpIndexClick?.(item)
-                                  }
-                                }}
-                              >
-                                {chipIndex}
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent side="top" className="max-w-[420px] break-words text-xs">
-                              {tooltipText}
-                            </TooltipContent>
-                          </Tooltip>
-                          <span className="min-w-0 max-w-full overflow-hidden text-ellipsis whitespace-nowrap pr-0.5 text-left">
-                            <span className="italic text-foreground/60">{selectedExcerpt}</span>
-                            <span className="mx-1 text-foreground/40">·</span>
-                            <span>{noteExcerpt}</span>
-                          </span>
+                          <span className="shrink-0 font-medium">{t('chat.followUp')} {chipIndex}</span>
+                          <span className="min-w-0 max-w-[28ch] truncate">{item.noteLabel}</span>
                         </motion.button>
                       )
                     })}
@@ -2276,14 +2252,12 @@ export function FreeFormInput({
                 label={
                   optimisticSourceSlugs.length === 0
                     ? t("chat.sourcesTooltip")
-                    : (() => {
-                        const enabledSources = sources.filter(s => optimisticSourceSlugs.includes(s.config.slug))
-                        if (enabledSources.length === 1) return resolveSourceTitle(enabledSources[0])
-                        return t("chat.sourcesCount", { count: enabledSources.length })
-                      })()
+                    : selectedSourcesLabel
                 }
                 isExpanded={false}
                 hasSelection={optimisticSourceSlugs.length > 0}
+                showSelectionLabel={false}
+                selectionChrome={false}
                 showChevron={false}
                 isOpen={sourceDropdownOpen}
                 disabled={disabled}
@@ -2385,15 +2359,12 @@ export function FreeFormInput({
                 label={
                   optimisticSourceSlugs.length === 0
                     ? t("chat.chooseSources")
-                    : (() => {
-                        const enabledSources = sources.filter(s => optimisticSourceSlugs.includes(s.config.slug))
-                        if (enabledSources.length === 1) return resolveSourceTitle(enabledSources[0])
-                        if (enabledSources.length === 2) return enabledSources.map(s => resolveSourceTitle(s)).join(', ')
-                        return t("chat.sourcesCount", { count: enabledSources.length })
-                      })()
+                    : selectedSourcesLabel
                 }
-                isExpanded={isEmptySession}
+                isExpanded={isEmptySession && optimisticSourceSlugs.length === 0}
                 hasSelection={optimisticSourceSlugs.length > 0}
+                showSelectionLabel={false}
+                selectionChrome={false}
                 showChevron={true}
                 isOpen={sourceDropdownOpen}
                 disabled={disabled}
@@ -2437,7 +2408,7 @@ export function FreeFormInput({
           </div>
           )}
 
-          {!pptMode && <SessionModeBadge mode={workMode} />}
+          <SessionModeBadge mode={workMode} />
 
           {/* Spacer — doubles as a tap / hover target while the input is
               collapsed during processing in compact mode, so the user can

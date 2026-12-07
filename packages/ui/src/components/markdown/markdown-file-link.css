@@ -1,0 +1,69 @@
+/* Inline Markdown file links follow the enclosing chat's work mode:
+   - NORM: soft lavender-purple tuned for light & dark readability
+   - PRO: Selection's light copper (#8B5527) and dark champagne (#D2AD76) gold
+   Declaring the custom property on [data-work-mode] lets split-pane chats
+   override the root window's mode naturally via CSS inheritance. */
+:root {
+  --file-link-color: oklch(0.58 0.13 293);
+}
+
+.dark {
+  --file-link-color: oklch(0.76 0.12 293);
+}
+
+[data-work-mode="NORM"] {
+  --file-link-color: oklch(0.58 0.13 293);
+}
+
+.dark [data-work-mode="NORM"],
+:root.dark[data-work-mode="NORM"] {
+  --file-link-color: oklch(0.76 0.12 293);
+}
+
+[data-work-mode="PRO"] {
+  --file-link-color: var(--pro-accent, oklch(0.50178870 0.09392988 58.44502375));
+}
+
+.dark [data-work-mode="PRO"],
+:root.dark[data-work-mode="PRO"] {
+  --file-link-color: var(--pro-accent, oklch(0.76808414 0.08380584 76.89195147));
+}
+
+.markdown-file-link {
+  color: var(--file-link-color);
+  font-weight: 700;
+  text-decoration: none;
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1.5px;
+  text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
+  border-radius: 4px;
+  transition: color 140ms ease-out, background-color 140ms ease-out, text-decoration-color 140ms ease-out;
+}
+
+.markdown-file-link:hover {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 70%, transparent);
+  background-color: color-mix(in srgb, var(--file-link-color) 9%, transparent);
+}
+
+.markdown-file-link code {
+  color: inherit;
+  font-weight: inherit;
+}
+
+.markdown-file-link-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.05em;
+  height: 1.05em;
+  margin-right: 0.25em;
+  vertical-align: -0.18em;
+  color: currentColor;
+}
+
+.markdown-file-link-icon > svg {
+  width: 100%;
+  height: 100%;
+  color: currentColor;
+}

@@ -253,6 +253,28 @@ export function resolveImageSendPolicy(connection?: ImageSendConnection | null):
 }
 
 /**
+ * Resolve the send policy for `document_render` visual inspection PNGs.
+ *
+ * Always uses `pixel-budget` mode (default `2048² = 4,194,304` px) even on
+ * DeepSeek connections instead of the 1024-token grid (`1708×961` + lossy
+ * re-encoding), so crisp 144–200 DPI rendered slides/pages (`1920×1080` and
+ * `2667×1500`) stay lossless PNG at native resolution while still respecting
+ * the connection's pixel budget and byte cap.
+ */
+export function resolveDocumentRenderImagePolicy(connection?: ImageSendConnection | null): ImageSendPolicy {
+  const isDeepSeek = isDeepSeekImageConnection(connection)
+  return {
+    mode: 'pixel-budget',
+    pixelBudget: positiveInt(connection?.imagePixelBudget ?? DEFAULT_IMAGE_PIXEL_BUDGET, DEFAULT_IMAGE_PIXEL_BUDGET),
+    maxDimension: positiveInt(connection?.imageMaxDimension ?? DEFAULT_IMAGE_MAX_DIMENSION, DEFAULT_IMAGE_MAX_DIMENSION),
+    maxBytes: positiveInt(
+      connection?.imageMaxBytes ?? (isDeepSeek ? DEFAULT_DEEPSEEK_IMAGE_MAX_BYTES : DEFAULT_IMAGE_MAX_BYTES),
+      isDeepSeek ? DEFAULT_DEEPSEEK_IMAGE_MAX_BYTES : DEFAULT_IMAGE_MAX_BYTES,
+    ),
+  }
+}
+
+/**
  * Target pixel size for one source image. Never larger than the source.
  * The long-edge cap is applied to the source after the pixel or token projection.
  */

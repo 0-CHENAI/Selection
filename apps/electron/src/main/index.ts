@@ -85,7 +85,7 @@ const machineId = createHash('sha256').update(hostname() + homedir()).digest('he
 Sentry.setUser({ id: machineId })
 
 import { join, delimiter } from 'path'
-import { existsSync, readFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync } from 'fs'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { SessionManager, setSessionPlatform, setSessionRuntimeHooks } from '@craft-agent/server-core/sessions'
 import { registerAllRpcHandlers } from './handlers/index'
@@ -97,8 +97,13 @@ import { bootstrapServer, releaseServerLock } from '@craft-agent/server-core/boo
 import { createMessagingBootstrap, type MessagingBootstrapHandle } from '@craft-agent/messaging-gateway'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { initModelRefreshService, getModelRefreshService, setFetcherPlatform } from '@craft-agent/server-core/model-fetchers'
-import { setSearchPlatform, setImageProcessor, setOfficePageCaptureHost } from '@craft-agent/server-core/services'
-import { createElectronOfficeCaptureHost } from './office-render-host'
+import {
+  setSearchPlatform,
+  setImageProcessor,
+  createOfficeKitService,
+  getOfficeKitService,
+  setOfficeKitService,
+} from '@craft-agent/server-core/services'
 import { createApplicationMenu } from './menu'
 import { WindowManager } from './window-manager'
 import { loadWindowState, saveWindowState } from './window-state'
@@ -115,6 +120,7 @@ import { handleDeepLink } from './deep-link'
 import { BrowserPaneManager } from './browser-pane-manager'
 import { OAuthFlowStore } from '@craft-agent/shared/auth'
 import { registerThumbnailScheme, registerThumbnailHandler } from './thumbnail-protocol'
+import { registerNativeSwitchHandlers } from './native-switch'
 import log, { isDebugMode, mainLog, getLogFilePath, getMessagingGatewayLogFilePath, messagingGatewayLog, autoUpdateLog } from './logger'
 import { setPerfEnabled, enableDebug } from '@craft-agent/shared/utils'
 import { registerPiModelResolver } from '@craft-agent/shared/config'
@@ -123,9 +129,15 @@ import { initNotificationService, initBadgeIcon, initInstanceBadge, updateBadgeC
 import { checkForUpdatesOnLaunch, setAutoUpdateEventSink, isUpdating, setBeforeUpdateQuitHook, setBeforeUpdateInstallHook, setInstallQuitFailedHook } from './auto-update'
 import type { EventSink } from '@craft-agent/server-core/transport'
 import { validateGitBashPath, checkVCRedistInstalled } from '@craft-agent/server-core/services'
+import { applyHostTools, ensureUserPythonVenv, resolveHostTools } from '@craft-agent/server-core/runtime'
+import { prepareDesktopHostRuntimes } from './host-runtime-cache'
 
 // Initialize electron-log for renderer process support
 log.initialize()
+
+// Direct ipcRenderer channels for embedding native macOS switches (local window only,
+// never routed through the WS RPC transport — see main/native-switch.ts).
+registerNativeSwitchHandlers()
 
 // Diagnostic: report main-process i18n hydration result. We log here (not inline
 // at the hydration site above) because mainLog is only available after this point.
@@ -143,7 +155,8 @@ if (isDebugMode) {
 
 // Bundle CLI tools: resolve platform-specific uv binary and wrapper scripts.
 // These are available to all agent Bash sessions via CRAFT_UV, CRAFT_SCRIPTS env vars
-// and PATH prepend. uv auto-downloads Python 3.12 on first use (~5s, then cached).
+// and PATH prepend. Git and CPython 3.12 ship inside the installer (no first-use
+// download). UV_PYTHON_DOWNLOADS=never keeps `uv run --python 3.12` offline.
 {
   // In packaged app: resources are at process.resourcesPath/app/resources/
   // In dev: resources are at __dirname/../resources/ (sibling of dist/)
@@ -189,38 +202,9 @@ if (isDebugMode) {
   process.env.CRAFT_CLI_DOC_PATH = process.env.CRAFT_COMMANDS_DOC_PATH
   process.env.CRAFT_AGENT_VERSION = app.getVersion()
   // Prepend both generic wrappers dir and platform uv dir:
-  // - binDir exposes non-Office wrapper commands (pdf-tool, img-tool, ...)
+  // - binDir exposes wrapper commands (pdf-tool, img-tool, markitdown, ...)
   // - uvPlatformDir exposes raw `uv` for direct shell usage / debugging
   process.env.PATH = `${binDir}${delimiter}${uvPlatformDir}${delimiter}${process.env.PATH}`
-
-  const officecliBinary = join(uvPlatformDir, process.platform === 'win32' ? 'officecli.exe' : 'officecli')
-  const officecliWrapper = join(binDir, process.platform === 'win32' ? 'officecli.cmd' : 'officecli')
-  if (existsSync(officecliBinary) && existsSync(officecliWrapper)) {
-    process.env.CRAFT_OFFICECLI = officecliWrapper
-  } else {
-    delete process.env.CRAFT_OFFICECLI
-    mainLog.warn('Bundled officecli runtime or trusted wrapper missing; Word/Excel/PowerPoint edits via officecli will fail.', {
-      expectedOfficecliPath: officecliBinary,
-      expectedOfficecliWrapper: officecliWrapper,
-    })
-  }
-
-  const officecliResourceCandidates = [
-    join(resourcesBase, 'dist', 'resources', 'officecli'),
-    join(resourcesBase, 'resources', 'officecli'),
-  ]
-  const officecliResources = officecliResourceCandidates.find(candidate =>
-    existsSync(join(candidate, 'officecli-manifest.json')),
-  )
-  if (officecliResources) {
-    process.env.CRAFT_OFFICECLI_RESOURCES = officecliResources
-  } else {
-    delete process.env.CRAFT_OFFICECLI_RESOURCES
-    mainLog.warn('Bundled officecli resources missing; built-in OfficeCLI skills will not load.', {
-      kind: app.isPackaged ? 'packaging_misconfigured' : 'resources_missing',
-      expectedOfficecliResourcePaths: officecliResourceCandidates,
-    })
-  }
 
   if (!bundledUvExists) {
     mainLog.warn('Bundled uv binary missing, CLI document tools may fail unless uv is available on PATH.', {
@@ -231,6 +215,52 @@ if (isDebugMode) {
 
   if (isDebugMode) {
     mainLog.info('CLI tools configured:', { uvBinary: process.env.CRAFT_UV, binDir, scriptsDir, bundledUvExists })
+  }
+}
+
+async function configureHostTools(): Promise<void> {
+  const resourcesBase = app.isPackaged ? join(process.resourcesPath, 'app') : join(__dirname, '..')
+  const userDataDir = app.getPath('userData')
+  const localAppData = process.platform === 'win32' ? process.env.LOCALAPPDATA : undefined
+  const runtimeStore = join(localAppData ? join(localAppData, app.getName()) : userDataDir, 'runtimes')
+  const runtimeRoots = app.isPackaged
+    ? await prepareDesktopHostRuntimes(resourcesBase, runtimeStore, (kind, error) => {
+        mainLog.warn(`Could not prepare bundled ${kind} runtime`, error)
+      })
+    : {}
+  const options = {
+    resourcesBase, userDataDir, bundledGitRoot: runtimeRoots.git, bundledPythonRoot: runtimeRoots.python,
+  }
+  let hostTools = resolveHostTools({ ...options, includePythonVenvInPath: false })
+  if (hostTools.pythonSource === 'bundled' && hostTools.pythonBinary && hostTools.venvDir) {
+    if (hostTools.pythonUserBase) mkdirSync(hostTools.pythonUserBase, { recursive: true })
+    if (!ensureUserPythonVenv(hostTools.pythonBinary, hostTools.venvDir)) {
+      mainLog.warn('Isolated Python venv was not created; pip installs will use PYTHONUSERBASE only.', {
+        pythonBinary: hostTools.pythonBinary,
+        venvDir: hostTools.venvDir,
+      })
+    } else {
+      hostTools = resolveHostTools(options)
+    }
+  }
+  applyHostTools(hostTools)
+  if (hostTools.gitSource === 'missing') {
+    mainLog.warn('Bundled Git runtime missing; agent git commands need a system git.', {
+      expectedGitRoot: join(resourcesBase, 'vendor', 'git'),
+    })
+  }
+  if (hostTools.pythonSource === 'missing') {
+    mainLog.warn('Bundled Python runtime missing; uv will not download CPython (UV_PYTHON_DOWNLOADS=never).', {
+      expectedPythonRoot: join(resourcesBase, 'vendor', 'python'),
+    })
+  }
+  if (isDebugMode) {
+    mainLog.info('Host tools configured:', {
+      git: hostTools.gitBinary,
+      gitSource: hostTools.gitSource,
+      python: hostTools.pythonBinary,
+      pythonSource: hostTools.pythonSource,
+    })
   }
 }
 
@@ -425,6 +455,9 @@ async function createInitialWindows(): Promise<void> {
 }
 
 app.whenReady().then(async () => {
+  if (!gotTheLock) return
+  await configureHostTools()
+
   // Export packaged state as env var so logger.ts (and headless Bun) don't need 'electron'
   process.env.CRAFT_IS_PACKAGED = app.isPackaged ? 'true' : 'false'
 
@@ -592,17 +625,20 @@ app.whenReady().then(async () => {
     })
 
     if (!isClientOnly) {
-      // Restore persisted Git Bash path on Windows (must happen before any SDK subprocess spawn)
+      // Restore a persisted Git Bash path only when the user prefers system Git,
+      // or when the bundled Git-for-Windows bash was not applied at startup.
       if (process.platform === 'win32') {
         const { getGitBashPath, clearGitBashPath } = await import('@craft-agent/shared/config')
         const gitBashPath = getGitBashPath()
-        if (gitBashPath) {
+        const preferSystemGit = process.env.CRAFT_PREFER_SYSTEM_GIT === '1'
+        const bundledAlready = Boolean(process.env.CLAUDE_CODE_GIT_BASH_PATH)
+        if (gitBashPath && (preferSystemGit || !bundledAlready)) {
           const validation = await validateGitBashPath(gitBashPath)
           if (validation.valid) {
             process.env.CLAUDE_CODE_GIT_BASH_PATH = validation.path
           } else {
             clearGitBashPath()
-            delete process.env.CLAUDE_CODE_GIT_BASH_PATH
+            if (!bundledAlready) delete process.env.CLAUDE_CODE_GIT_BASH_PATH
             mainLog.warn(`Cleared invalid persisted Git Bash path: ${gitBashPath}`)
           }
         }
@@ -696,8 +732,19 @@ app.whenReady().then(async () => {
         createSessionManager: () => {
           const sm = new SessionManager()
           sm.setBrowserPaneManager(browserPaneManager!)
-          // office_render: same OfficeCLI HTML as the Office preview panel, captured offscreen.
-          setOfficePageCaptureHost(createElectronOfficeCaptureHost())
+          const userDataDir = app.getPath('userData')
+          setOfficeKitService(createOfficeKitService({
+            cacheDir: join(userDataDir, 'cache', 'office-kit'),
+            fontMetadataCacheDirectory: join(userDataDir, 'cache', 'libreoffice-font-meta'),
+            ...(app.isPackaged
+              ? {
+                  resourcesPath: process.resourcesPath,
+                  extraSearchRoots: [join(process.resourcesPath, 'app')],
+                }
+              : {
+                  extraSearchRoots: [process.cwd(), join(__dirname, '..')],
+                }),
+          }))
           return sm
         },
         bindRpcServer: (sm, server) => sm.setRpcServer(server),
@@ -734,12 +781,13 @@ app.whenReady().then(async () => {
           : registerAllRpcHandlers,
         setSessionEventSink: (sm, sink) => sm.setEventSink(sink),
         initializeSessionManager: (sm) => sm.initialize(),
-        initModelRefreshService: () => initModelRefreshService(async (slug: string) => {
+        initModelRefreshService: () => initModelRefreshService(async (slug, connection) => {
           const { getCredentialManager } = await import('@craft-agent/shared/credentials')
           const manager = getCredentialManager()
           const [apiKey, oauth] = await Promise.all([
             manager.getLlmApiKey(slug).catch(() => null),
-            manager.getLlmOAuth(slug).catch(() => null),
+            (connection.piAuthProvider === 'openai-codex' && connection.authType === 'oauth'
+              ? manager.getFreshChatGptOAuth(slug) : manager.getLlmOAuth(slug)).catch(() => null),
           ])
           return {
             apiKey: apiKey ?? undefined,
@@ -1295,6 +1343,18 @@ async function performQuitCleanup(): Promise<void> {
   // Clean up OAuth flow store (stop periodic cleanup timer)
   if (oauthFlowStore) {
     oauthFlowStore.dispose()
+  }
+
+  // Dispose LibreOfficeKit office service & worker pools
+  const officeKit = getOfficeKitService()
+  if (officeKit) {
+    try {
+      await officeKit.dispose()
+    } catch (err) {
+      mainLog.error('[office-kit] dispose failed:', err)
+    } finally {
+      setOfficeKitService(null)
+    }
   }
 
   // Stop all model refresh timers

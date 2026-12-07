@@ -13,11 +13,13 @@
  * NEVER import this file from renderer components or from files that the renderer imports.
  */
 
+import { missingChatGptModels } from './chatgpt-oauth-catalog.ts';
 import { getProviders, getModels } from '@earendil-works/pi-ai/compat';
 import type { Model, Api } from '@earendil-works/pi-ai';
 import type { ModelDefinition } from './models.ts';
 import { thinkingFieldsFromUpstream } from '../agent/thinking-capabilities.ts';
 import { fromPiProviderId, toPiProviderId } from './pi-provider-ids.ts';
+import { registerCatalogImageSupportLookup } from './model-image-support.ts';
 
 // ============================================
 // PI MODEL DISCOVERY
@@ -40,6 +42,7 @@ function piModelToDefinition(m: Model<Api>): ModelDefinition {
     thinkingFormat: compat?.thinkingFormat,
   });
 
+  const supportsImages = Array.isArray(m.input) && m.input.includes('image');
   return {
     id: `pi/${m.id}`,
     name: m.name,
@@ -47,6 +50,8 @@ function piModelToDefinition(m: Model<Api>): ModelDefinition {
     description: `${m.provider} model via Selection Backend`,
     provider: 'pi',
     contextWindow: m.contextWindow,
+    supportsImages,
+    imageSupport: 'auto',
     ...thinking,
   };
 }
@@ -95,12 +100,17 @@ function isBareBedrockClaudeModel(modelId: string): boolean {
   return modelId.startsWith('anthropic.claude-');
 }
 
+function getCatalogModels(provider: Parameters<typeof getModels>[0]): Model<Api>[] {
+  const models = getModels(provider);
+  return provider === 'openai-codex' ? [...models, ...missingChatGptModels(models)] : models;
+}
+
 /**
  * Get Pi models for a specific auth provider directly from the Pi SDK.
  */
 export function getPiModelsForAuthProvider(piAuthProvider: string): ModelDefinition[] {
   try {
-    const models = getModels(toPiProviderId(piAuthProvider) as Parameters<typeof getModels>[0]);
+    const models = getCatalogModels(toPiProviderId(piAuthProvider) as Parameters<typeof getModels>[0]);
     if (models.length > 0) {
       return models
         .filter(m => !isExcludedPiModel(m.id))
@@ -123,7 +133,7 @@ export function getAllPiModels(): ModelDefinition[] {
   const allModels: ModelDefinition[] = [];
   for (const provider of getProviders()) {
     try {
-      const models = getModels(provider);
+      const models = getCatalogModels(provider);
       allModels.push(...models
         .filter(m => !isExcludedPiModel(m.id))
         .map(piModelToDefinition)
@@ -226,3 +236,60 @@ export function getPiProviderBaseUrl(provider: string): string | undefined {
     return undefined;
   }
 }
+
+type CatalogImageIndex = { flags: Map<string, boolean>; conflicts: Set<string> }
+
+let catalogImageIndex: CatalogImageIndex | undefined
+
+function addCatalogKey(index: CatalogImageIndex, key: string, hasImage: boolean): void {
+  if (!key) return
+  const previous = index.flags.get(key)
+  if (previous === undefined) {
+    index.flags.set(key, hasImage)
+    return
+  }
+  if (previous !== hasImage) {
+    index.conflicts.add(key)
+    index.flags.delete(key)
+  }
+}
+
+function buildCatalogImageIndex(): CatalogImageIndex {
+  const index: CatalogImageIndex = { flags: new Map(), conflicts: new Set() }
+  for (const provider of getProviders()) {
+    let models: Model<Api>[] = []
+    try {
+      models = getCatalogModels(provider)
+    } catch {
+      continue
+    }
+    for (const model of models) {
+      const hasImage = Array.isArray(model.input) && model.input.includes('image')
+      addCatalogKey(index, model.id, hasImage)
+      addCatalogKey(index, model.id.toLowerCase(), hasImage)
+      addCatalogKey(index, `pi/${model.id}`, hasImage)
+      addCatalogKey(index, `pi/${model.id}`.toLowerCase(), hasImage)
+    }
+  }
+  return index
+}
+
+function catalogImageIndexSnapshot(): CatalogImageIndex {
+  catalogImageIndex ??= buildCatalogImageIndex()
+  return catalogImageIndex
+}
+
+/**
+ * Built-in Pi SDK modality for a model id. `undefined` means the catalog has
+ * no unique opinion (unknown id, or the same id disagrees across providers).
+ * Renderer-safe callers must go through `registerCatalogImageSupportLookup`.
+ */
+export function lookupPiCatalogImageSupport(modelId: string): boolean | undefined {
+  const bare = modelId.trim()
+  if (!bare) return undefined
+  const index = catalogImageIndexSnapshot()
+  if (index.conflicts.has(bare) || index.conflicts.has(bare.toLowerCase())) return undefined
+  return index.flags.get(bare) ?? index.flags.get(bare.toLowerCase())
+}
+
+registerCatalogImageSupportLookup(id => lookupPiCatalogImageSupport(id))

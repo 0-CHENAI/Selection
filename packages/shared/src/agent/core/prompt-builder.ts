@@ -17,7 +17,7 @@ import { formatPreferencesForPrompt } from '../../config/preferences.ts';
 import { formatSessionState } from '../mode-manager.ts';
 import { getDateTimeContext, getWorkingDirectoryContext } from '../../prompts/system.ts';
 import { getSessionPlansPath, getSessionDataPath, getSessionPath } from '../../sessions/storage.ts';
-import { buildSkillCatalog } from '../../skills/catalog.ts';
+import { buildSkillCatalog, SKILL_CATALOG_COMPACT_DESCRIPTION_LENGTH } from '../../skills/catalog.ts';
 import { loadAllSkills } from '../../skills/storage.ts';
 import type {
   PromptBuilderConfig,
@@ -181,13 +181,21 @@ export class PromptBuilder {
   /**
    * Capability handbook for skill discovery. Mini agents skip this — they
    * only edit configuration and should not scan the skill tree.
+   *
+   * Omit unsolicited global `~/.agents/skills/` entries installed for other
+   * coding agents (explicit `[skill:slug]` mentions still resolve them via
+   * `loadSkillBySlug`) and cap verbose descriptions to keep Turn-0 compact.
    */
   formatSkillCatalog(): string | null {
     if (this.config.systemPromptPreset === 'mini') return null;
     if (!this.workspaceRootPath) return null;
-    return buildSkillCatalog(
-      loadAllSkills(this.workspaceRootPath, this.config.session?.workingDirectory),
-    );
+    const sessionSkills = loadAllSkills(
+      this.workspaceRootPath,
+      this.config.session?.workingDirectory,
+    ).filter(skill => skill.source !== 'global');
+    return buildSkillCatalog(sessionSkills, {
+      maxDescriptionLength: SKILL_CATALOG_COMPACT_DESCRIPTION_LENGTH,
+    });
   }
 
   /**

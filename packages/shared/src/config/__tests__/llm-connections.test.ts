@@ -117,12 +117,13 @@ describe('getDefaultModelForConnection', () => {
     expect(defaultModel).toBe('pi/gpt-6.1-sol')
   })
 
-  it('Pi openai-codex default leads with GPT-6.1 Sol from the SDK catalog', () => {
+  it('Pi openai-codex default leads with GPT-6.2 Sol from the OAuth catalog', () => {
     const defaultModel = getDefaultModelForConnection('pi', 'openai-codex')
     const models = getDefaultModelsForConnection('pi', 'openai-codex')
     const modelIds = models.map(m => typeof m === 'string' ? m : m.id)
-    expect(defaultModel).toBe('pi/gpt-6.1-sol')
-    expect(modelIds[0]).toBe('pi/gpt-6.1-sol')
+    expect(defaultModel).toBe('pi/gpt-6.2-sol')
+    expect(modelIds[0]).toBe(defaultModel)
+    expect(modelIds).toContain('pi/gpt-6.2-astra')
     expect(modelIds).toContain('pi/gpt-6-sol')
     expect(modelIds).toContain('pi/gpt-5.6-sol')
     // Pi 1.4.0 removed these from the Codex catalog. They stay available on
@@ -163,6 +164,21 @@ describe('getDefaultModelForConnection', () => {
       const models = getDefaultModelsForConnection('pi', provider)
       expect(models.map(model => typeof model === 'string' ? model : model.id)).toContain(defaultModel)
     }
+  })
+
+  it('Pi google defaults to active Gemini 4 / 3.x models instead of deprecated gemini-2.5-flash', () => {
+    const defaultModel = getDefaultModelForConnection('pi', 'google')
+    const models = getDefaultModelsForConnection('pi', 'google')
+    const modelIds = models.map(model => typeof model === 'string' ? model : model.id)
+    expect(defaultModel).toBe('pi/gemini-4-argon')
+    expect(modelIds[0]).toBe(defaultModel)
+    expect(defaultModel).not.toBe('pi/gemini-2.5-flash')
+    expect(getMiniModel({
+      providerType: 'pi',
+      piAuthProvider: 'google',
+      defaultModel,
+      models,
+    })).toBe('pi/gemini-3.8-flash')
   })
 
   it('returns empty string for pi_compat (dynamic provider)', () => {

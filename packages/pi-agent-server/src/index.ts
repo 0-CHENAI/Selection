@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { waitForBridgeReply } from './bridge-wait.ts';
-import { proxyReplyDeadlineMs } from './proxy-reply-deadline.ts';
+import { isScreenshotProxyCall, proxyReplyDeadlineMs } from './proxy-reply-deadline.ts';
 import { replaceProxyTools, type ProxyToolDef } from './register-tools.ts';
 import { installFastServiceTier } from './gpt-oauth-fast.ts';
+import { installGoogleToolSchemaSanitizer } from './google-tool-schema.ts';
 import { createIsolatedShell } from '../../shared/src/utils/isolated-shell';
 import { registerRecoveryClass, registeredRecoveryClass, ToolNotPerformedError, withExecutionOutcome, installToolExecutionOutcomeTracking } from './tool-recovery';
 import { nativeEditOperations, nativeWriteOperations, restoreToolResults, withToolFileOperation } from './tool-file-operations';
@@ -29,9 +30,12 @@ import { snapshotContextBreakdown } from './context-breakdown.ts';
 import { answerPreviewContext } from '../../shared/src/answer-preview-context.ts';
 import {
   alignModelImageInput,
+  connectionModelIdsMatch,
+  planPromptImagesForModel,
   planUnsupportedImageRetry,
   resolveModelImageSupportFromCatalog,
 } from '../../shared/src/config/model-image-support.ts';
+import '../../shared/src/config/models-pi.ts';
 import { streamTrace } from '../../shared/src/stream-trace.ts';
 import { createSessionHistoryTool } from './context-retention.ts';
 import { setModelRequestGate } from '../../shared/src/model-request-gate';
@@ -41,12 +45,16 @@ import { userSourceMetadata } from './history-records.ts';
 import { AnswerBatchGate, collectAnswerBatchParts } from './answer-batch-gate.ts';
 import { answerExecutionError, isAnswerTool, isTurnCompletionTool, acceptsTurnCompletion, answerTurnToolNames } from './answer-delivery-guard.ts';
 import http from 'node:http';
+import { githubShellEnvironment } from '../../session-tools-core/src/runtime/github-shell.ts';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { createIsolatedPiSettings, resolveIsolatedAgentDir } from './pi-isolation.ts';
 import { applyProviderEndpointEnv } from './provider-endpoint-env.ts';
+import { withChatGptModels } from '../../shared/src/config/chatgpt-oauth-catalog.ts';
+import { withGoogleModels } from '../../shared/src/config/google-catalog.ts';
+import { PI_PREFERRED_DEFAULTS } from '../../shared/src/config/llm-connections.ts';
 import { piRuntimeProviderId } from '../../shared/src/config/pi-provider-ids.ts';
 import { homedir } from 'node:os';
 
@@ -54,6 +62,7 @@ import { homedir } from 'node:os';
 import {
   createAgentSession,
   createExtensionRuntime,
+  DefaultResourceLoader,
   SessionManager as PiSessionManager,
   ModelRegistry as PiModelRegistry,
   ModelRuntime as PiModelRuntime,
@@ -139,10 +148,11 @@ import { installContextBudgetGuard } from './context-budget-stream.ts';
 import { resolvePiSessionPaths } from './session-paths.ts';
 import { createPiSessionManager } from './pi-session-manager.ts';
 import { createSelectionReadToolDefinition } from './tools/read/create-read-tool.ts';
-import { resolveImageSendPolicy, type ImageSendPolicy } from '../../shared/src/utils/image-send-size.ts';
+import { LEGACY_WORD_TIMEOUT_MS } from './tools/read/read-legacy-word.ts';
+import { resolveDocumentRenderImagePolicy, resolveImageSendPolicy } from '../../shared/src/utils/image-send-size.ts';
+import { resolveModelImageProcessingOptions } from './tools/read/image-processing.ts';
 import { fitToolResultImages } from './tool-result-images.ts';
 import { describePromptImages } from '../../shared/src/utils/image-input.ts';
-import { isBundledOfficecliLoadSkillCommand } from '../../shared/src/utils/officecli.ts';
 import { getSourceSlugForTool } from '../../shared/src/sources/guide-content.ts';
 import {
   formatSourceGuidePreparationResult,
@@ -189,6 +199,7 @@ interface InitMessage {
   denyExternalBrowsers?: boolean;
 
   documentSourceDirectory?: string;
+  proDocumentReading?: boolean;
   toolResultRecovery?: import('../../shared/src/agent/backend/pi/file-operation-receipts').ToolResultRecoveryPlan;
   forceFreshSession?: boolean;
   /** Swarm sessions enable an earlier auto-compaction policy. */
@@ -242,6 +253,7 @@ type InboundMessage =
   | InitMessage
   | { type: 'prompt'; presentationProtocol?: 'native' | 'marker-v1' | 'legacy'; answerRunId?: string; answerRecovery?: boolean; answerCoordinationOnly?: boolean; id: string; message: string; userTextOffset?: number; systemPrompt: string; images?: Array<{ type: 'image'; data: string; mimeType: string }> }
   | { type: 'register_tools'; tools: ProxyToolDef[] }
+  | { type: 'set_active_skill_groups'; groups: string[] }
   | { type: 'tool_execute_response'; requestId: string; result: ProxyToolExecutionResult }
   | { type: 'model_request_granted'; requestId: string; error?: string }
   | {
@@ -435,15 +447,31 @@ function applyContextMeterConnection(): void {
   });
 }
 
-function currentImageSendPolicy(): ImageSendPolicy {
-  return resolveImageSendPolicy({
+function currentImageProcessingOptions() {
+  const policy = resolveImageSendPolicy({
     baseUrl: initConfig?.baseUrl,
     piAuthProvider: initConfig?.piAuth?.provider,
     imagePixelBudget: initConfig?.imagePixelBudget,
     imageMaxBytes: initConfig?.imageMaxBytes,
     imageMaxDimension: initConfig?.imageMaxDimension,
   });
+  const model = piSession?.routedModel?.model ?? piSession?.model;
+  return resolveModelImageProcessingOptions(policy, model?.inputLimits?.images?.resize);
 }
+
+function documentRenderImageProcessingOptions() {
+  const policy = resolveDocumentRenderImagePolicy({
+    baseUrl: initConfig?.baseUrl,
+    piAuthProvider: initConfig?.piAuth?.provider,
+    imagePixelBudget: initConfig?.imagePixelBudget,
+    imageMaxBytes: initConfig?.imageMaxBytes,
+    imageMaxDimension: initConfig?.imageMaxDimension,
+  });
+  const model = piSession?.routedModel?.model ?? piSession?.model;
+  return resolveModelImageProcessingOptions(policy, model?.inputLimits?.images?.resize);
+}
+const WINDOWS_BASH_DEFAULT_TIMEOUT_SECONDS = 120;
+
 let thinkingEffortRetried = false;
 let promptToolsStarted = false;
 const modelRequestSlots = createModelRequestSlots(message => send(message));
@@ -490,6 +518,34 @@ let activeSpawnTools: ToolDefinition<any, any>[] = [];
 
 // Proxy tool definitions from main process
 let proxyToolDefs: ProxyToolDef[] = [];
+let registeredToolNames: string[] = [];
+let activeSkillGroups = new Set<string>();
+let currentAnswerCoordinationOnly: boolean | undefined;
+
+function computeActiveToolNames(allNames: readonly string[]): string[] {
+  const gatedGroups = new Map<string, string>();
+  for (const def of proxyToolDefs) {
+    if (def.activationGroup) {
+      gatedGroups.set(def.name, def.activationGroup);
+    }
+  }
+  return allNames.filter(name => {
+    const group = gatedGroups.get(name);
+    return !group || activeSkillGroups.has(group);
+  });
+}
+
+function applyActiveSkillGroupsToSession(): void {
+  if (!piSession) return;
+  const sourceNames = registeredToolNames.length > 0 ? registeredToolNames : piSession.getActiveToolNames();
+  const baseTools = computeActiveToolNames(sourceNames);
+  unscopedToolNames = baseTools;
+  piSession.setActiveToolsByName(answerTurnToolNames(baseTools, {
+    runId: answerRunId,
+    recovery: answerRecovery,
+    coordinationOnly: currentAnswerCoordinationOnly,
+  }));
+}
 
 // Flag: proxy tools changed since last session creation — session needs recreation
 let toolsChanged = false;
@@ -595,7 +651,7 @@ function stopCallbackServer(): void {
 
 function resolvedCwd(): string {
   const wd = initConfig?.cwd || initConfig?.workingDirectory || process.cwd();
-  if (wd.startsWith('~/')) return join(homedir(), wd.slice(2));
+  if (/^~[\\/]/.test(wd)) return join(homedir(), wd.slice(2));
   if (wd === '~') return homedir();
   return wd;
 }
@@ -633,6 +689,19 @@ function resolveOpenRouterApiKey(): string | undefined {
   }
   const key = initConfig?.apiKey?.trim();
   return key || undefined;
+}
+
+/** Additional Google model IDs requested dynamically at runtime outside the initial catalog. */
+const extraGoogleModelIds = new Set<string>();
+
+function googleConnectionModels() {
+  if (initConfig?.piAuth?.provider !== 'google') return [];
+  const configured = initConfig?.customModels ?? [];
+  const extras: string[] = [];
+  if (initConfig?.model) extras.push(initConfig.model);
+  for (const id of extraGoogleModelIds) extras.push(id);
+  if (extras.length === 0) return configured;
+  return [...configured, ...extras];
 }
 
 function registerConfiguredOpenRouterModels(registry: PiModelRegistry): void {
@@ -800,6 +869,14 @@ async function createAuthenticatedRuntime(): Promise<AuthenticatedRuntime> {
       if (generation !== runtimeConfigGeneration) {
         throw new Error('Runtime configuration changed during initialization');
       }
+      const codexProvider = modelRuntime.getProvider('openai-codex');
+      if (codexProvider && initConfig?.piAuth?.provider === 'openai-codex') {
+        modelRuntime.registerNativeProvider(withChatGptModels(codexProvider, () => initConfig?.customModels));
+      }
+      const googleProvider = modelRuntime.getProvider('google');
+      if (googleProvider) {
+        modelRuntime.registerNativeProvider(withGoogleModels(googleProvider, googleConnectionModels));
+      }
       const modelRegistry = new PiModelRegistry(modelRuntime);
 
       const hasCustomEndpoint = !!initConfig?.baseUrl?.trim();
@@ -847,15 +924,15 @@ async function ensureSession(): Promise<AgentSession> {
   // their configured endpoint.
   const resolveAnySearchApiKey = (signal?: AbortSignal) =>
     requestAnySearchApiKey(send, pendingAnySearchApiKeys, 5_000, signal);
+  const searchOptions = () => ({
+    customEndpoint: !!initConfig?.customEndpoint,
+    authType: initConfig?.authType,
+    baseUrl: initConfig?.baseUrl,
+    accountModels: initConfig?.piAuth?.provider === 'openai-codex'
+      ? initConfig.customModels?.map(entry => typeof entry === 'string' ? entry : entry.id) : undefined,
+  });
   const searchProvider = createDynamicSearchProvider(
-    () => initConfig?.piAuth,
-    () => initConfig?.model,
-    resolveAnySearchApiKey,
-    () => ({
-      customEndpoint: !!initConfig?.customEndpoint,
-      authType: initConfig?.authType,
-      baseUrl: initConfig?.baseUrl,
-    }),
+    () => initConfig?.piAuth, () => initConfig?.model, resolveAnySearchApiKey, searchOptions,
   );
   const anySearchFallback = resolveSearchProvider(undefined, undefined, resolveAnySearchApiKey);
   const orderedProviders = createOrderedProviderResolver(
@@ -871,7 +948,7 @@ async function ensureSession(): Promise<AgentSession> {
       return response.apiKey;
     },
     () => resolveSearchProvider(initConfig?.piAuth, initConfig?.model, resolveAnySearchApiKey,
-      { customEndpoint: !!initConfig?.customEndpoint, authType: initConfig?.authType, baseUrl: initConfig?.baseUrl }),
+      searchOptions()),
   );
   const searchTool = createSearchTool(searchProvider, anySearchFallback, orderedProviders);
   const webFetchTool = createWebFetchTool(() =>
@@ -894,15 +971,34 @@ async function ensureSession(): Promise<AgentSession> {
     denyExternalBrowsers: initConfig.denyExternalBrowsers, officeDocument: initConfig.isolatedOfficeDocument,
   }) : undefined;
   confinedShellCleanup = isolatedShell?.dispose;
-  const bashTool = registerRecoveryClass(createBashToolDefinition(cwd, isolatedShell ? { operations: isolatedShell.operations } : undefined), 'unknown');
+  const bashTool = registerRecoveryClass(createBashToolDefinition(cwd, {
+    operations: isolatedShell?.operations,
+    spawnHook: context => {
+      const env = { ...githubShellEnvironment(context.env) };
+      if (process.platform === 'win32') {
+        if (!env.PYTHONUTF8) env.PYTHONUTF8 = '1';
+        if (!env.PYTHONIOENCODING) env.PYTHONIOENCODING = 'utf-8';
+      }
+      return { ...context, env };
+    },
+  }), 'unknown');
   if (isolatedShell && process.platform === 'win32') {
-    bashTool.description = 'Execute a Windows cmd.exe command in the current working directory. Use cmd.exe syntax, not Bash: use && for sequencing, double quotes for paths, and %NAME% for environment variables. Do not use export, source, POSIX quoting, printf, or heredocs. For complex scripts or OfficeCLI batch JSON, write a file first and invoke it with python, node, or officecli batch --input. Returns stdout and stderr; optionally provide a timeout in seconds.';
-    bashTool.promptSnippet = 'Execute Windows cmd.exe commands (python, officecli, node, bun)';
+    bashTool.description = 'Execute a Windows cmd.exe command in the current working directory. Use cmd.exe syntax, not Bash: use && for sequencing, double quotes for paths, and %NAME% for environment variables. Do not use export, source, POSIX quoting, printf, or heredocs. For complex scripts, write a file first and invoke it with python -s, node, or bun. Returns stdout and stderr.';
+    bashTool.promptSnippet = 'Execute Windows cmd.exe commands (python, node, bun)';
     bashTool.promptGuidelines = ['Use cmd.exe syntax in this isolated worker. You can inspect PI_* environment variables for current model and session details.'];
+  }
+  if (process.platform === 'win32') {
+    const timeoutDescription = `Timeout in seconds. Defaults to ${WINDOWS_BASH_DEFAULT_TIMEOUT_SECONDS} on Windows. Set this explicitly for longer commands.`;
+    const timeoutSchema = { ...bashTool.parameters.properties.timeout, description: timeoutDescription };
+    bashTool.parameters = {
+      ...bashTool.parameters,
+      properties: { ...bashTool.parameters.properties, timeout: timeoutSchema },
+    };
+    bashTool.description += ` ${timeoutDescription} For legacy Word .doc text, call Read directly. When invoking PowerShell scripts, keep the script's exit status and stream progress before slow steps. Windows PowerShell 5.1 needs a BOM on UTF-8 scripts containing non-ASCII characters.`;
   }
   const builtinDefs = [
     registerRecoveryClass(createSelectionReadToolDefinition(cwd, undefined, {
-      getPolicy: () => currentImageSendPolicy(),
+      getOptions: currentImageProcessingOptions,
     }), 'read-only'),
     bashTool,
     registerRecoveryClass(createEditToolDefinition(cwd, { operations: nativeEditOperations }), 'file-verifiable'),
@@ -915,7 +1011,7 @@ async function ensureSession(): Promise<AgentSession> {
   ];
   confinedBashTool = isolatedShell ? builtinDefs[1] : undefined;
   confinedBashDirectory = isolatedShell?.directory;
-  builtinDefs.push(...createDocumentTools(() => cwd, () => initConfig?.documentSourceDirectory).map(tool => registerRecoveryClass(tool, 'read-only')));
+  builtinDefs.push(...createDocumentTools(() => cwd, () => initConfig?.documentSourceDirectory, initConfig?.proDocumentReading).map(tool => registerRecoveryClass(tool, 'read-only')));
   const proxyTools = buildProxyTools();
   // Pi sessions can switch models at runtime, while their registered tool schemas
   // are fixed for the lifetime of the session. Keep the schemas provider-neutral
@@ -937,6 +1033,8 @@ async function ensureSession(): Promise<AgentSession> {
 
   // Keep Pi off ~/.pi/agent and off a trusted cwd `.pi` (extensions, skills, settings).
   // Session paths still get an empty `<session>/.pi-agent`; an explicit agentDir is honored.
+  // Selection manages its own skills catalog and system prompt, so suppress Pi's default
+  // scanning of global `~/.agents/skills/`, Pi SDK `<docs>`, prompt templates, and themes.
   const isolatedAgentDir = resolveIsolatedAgentDir({
     sessionPath: initConfig.sessionPath,
     agentDir: initConfig.agentDir,
@@ -944,6 +1042,21 @@ async function ensureSession(): Promise<AgentSession> {
   sessionOptions.agentDir = isolatedAgentDir;
   piSettingsManager = createIsolatedPiSettings();
   sessionOptions.settingsManager = piSettingsManager;
+  const resourceLoader = new DefaultResourceLoader({
+    cwd,
+    agentDir: isolatedAgentDir,
+    settingsManager: piSettingsManager,
+    noSkills: !initConfig.agentDir,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+    systemPrompt: '',
+  });
+  await resourceLoader.reload();
+  sessionOptions.resourceLoader = resourceLoader;
+  // Selection already fits its images with the connection policy. Keep SDK resizing for
+  // explicit Pi extension directories, whose tools can return images outside that path.
+  piSettingsManager.setImageAutoResize(Boolean(initConfig.agentDir));
 
   if (initConfig.sessionPath) {
     const { sessionDir } = resolvePiSessionPaths(initConfig.sessionPath, initConfig.agentDir);
@@ -1012,8 +1125,11 @@ async function ensureSession(): Promise<AgentSession> {
   applyContextMeterConnection();
   installCompactionPolicy(session, initConfig?.swarmAgentTokenBudget, readRuntimeContext);
   installFastServiceTier(session, () => initConfig?.fastMode);
+  installGoogleToolSchemaSanitizer(session);
   applyCompactionPolicy(session.model, true);
   piSession = session;
+  registeredToolNames = toolAllowlist;
+  session.setActiveToolsByName(computeActiveToolNames(registeredToolNames));
 
   toolsChanged = false;
   debugLog(`Created Pi session: ${session.sessionId} (${wrappedAll.length} tools)`);
@@ -1190,6 +1306,19 @@ function wrapSingleTool(
 
       if (signal?.aborted || answerAccepted || executingRunId !== answerRunId) throw new Error('Tool execution was interrupted.');
       if (answerRecovery) throw new Error('Tools are unavailable during answer recovery. Write the final answer as plain text.');
+      const screenshot = isScreenshotProxyCall(sdkToolName, inputObj);
+      let timeoutMs = screenshot ? proxyReplyDeadlineMs(sdkToolName, inputObj) : undefined;
+      if (sdkToolName === 'Bash') {
+        if (process.platform === 'win32' && inputObj.timeout === undefined) {
+          inputObj = { ...inputObj, timeout: WINDOWS_BASH_DEFAULT_TIMEOUT_SECONDS };
+        }
+        if (typeof inputObj.timeout === 'number' && Number.isFinite(inputObj.timeout) && inputObj.timeout > 0) {
+          timeoutMs = inputObj.timeout * 1000;
+        }
+      } else if (sdkToolName === 'Read') {
+        const path = inputObj.path ?? inputObj.file_path;
+        if (typeof path === 'string' && extname(path).toLowerCase() === '.doc') timeoutMs = LEGACY_WORD_TIMEOUT_MS;
+      }
       // Execute original tool with (potentially modified) input
       const fileOperation = registeredRecoveryClass(tool) === 'file-verifiable'
         && (sdkToolName === 'Write' || sdkToolName === 'Edit');
@@ -1197,7 +1326,10 @@ function wrapSingleTool(
       const execute = () => originalExecute(toolCallId, inputObj, signal, onUpdate, ctx);
       executionStarted = true;
       const executionStartedAt = Date.now();
-      onUpdate?.({ content: [], details: { selectionToolProgress: { phase: 'running', at: executionStartedAt } } });
+      onUpdate?.({ content: [], details: { selectionToolProgress: {
+        phase: 'running', at: executionStartedAt,
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      } } });
       const executed = fileOperation
         ? await withToolFileOperation(getSessionPath(initConfig!.workspaceRootPath, initConfig!.sessionId), {
           sessionId: initConfig!.sessionId, sdkSessionId: piSession!.sessionId, answerRunId: executingRunId,
@@ -1207,14 +1339,13 @@ function wrapSingleTool(
       onUpdate?.({ content: [], details: { selectionToolProgress: {
         phase: 'processing_result', at: Date.now(), executionMs: Date.now() - executionStartedAt,
       } } });
-      const result = withExecutionOutcome(executed, executed.isError === true || executed.details?.isError === true ? 'unknown' : 'completed');
+      const failed = executed.isError === true || executed.details?.isError === true;
+      // A failed standalone capture has no uncertain page mutation to reconcile.
+      const result = withExecutionOutcome(executed, failed && !screenshot ? 'unknown' : 'completed');
 
       // Preserve full source guides and explicit history access contracts.
-      const command = typeof inputObj.command === 'string' ? inputObj.command : '';
-      const preserveBundledOfficecliGuide = /bash/i.test(sdkToolName)
-        && isBundledOfficecliLoadSkillCommand(command);
       const preserveContextSource = tool.name === 'session_history' || tool.name === 'task_context';
-      if (!preserveContextSource && !preserveBundledOfficecliGuide && initConfig) {
+      if (!preserveContextSource && initConfig) {
         try {
           return await compactToolResult(result, {
             toolName: sdkToolName, input: inputObj, intent, userRequest: currentUserMessage,
@@ -1306,10 +1437,15 @@ function buildProxyTools(): ToolDefinition<any, any>[] {
         const interrupted: ProxyToolExecutionResult = {
           isError: true, content: 'Tool wait interrupted. Operation outcome unknown; verify before retrying.',
         };
+        const screenshot = isScreenshotProxyCall(executionName, params);
         const result = await waitForBridgeReply(pendingToolExecutions, requestId, {
           signal, interrupted, timeoutMs: proxyReplyDeadlineMs(executionName, params),
-          timedOut: { isError: true, content: 'Tool execution reply deadline exceeded. Operation outcome unknown; do not automatically retry.' },
+          timedOut: { isError: true, content: screenshot
+            ? 'Browser screenshot did not return. Verify that the browser is responsive, then retry the screenshot if needed.'
+            : 'Tool execution reply deadline exceeded. Operation outcome unknown; do not automatically retry.' },
           onTimeout: () => {
+            // A standalone capture does not change the page. Let the model recover.
+            if (screenshot) return;
             send({ type: 'error', code: 'tool_wait_timeout', message: '工具执行回包超时，已停止本轮。操作结果尚未确认，请核对实际结果后再继续。' });
             void handleAbort();
           },
@@ -1325,12 +1461,20 @@ function buildProxyTools(): ToolDefinition<any, any>[] {
         }));
 
         if (acceptsTurnCompletion(executionName, result)) answerAccepted = true;
+        const documentRender = executionName === 'mcp__session__document_render';
+        const { content, blockedImages } = await fitToolResultImages(
+          normalizeProxyToolContent(result.content),
+          documentRender ? documentRenderImageProcessingOptions() : currentImageProcessingOptions(),
+          {
+            signal,
+            // Bundled Bun on Windows can stall starting a Worker after a document render reply.
+            preferInProcess: process.platform === 'win32' && documentRender,
+            enforceModelLimits: documentRender,
+          },
+        );
         return {
-          content: await fitToolResultImages(
-            normalizeProxyToolContent(result.content),
-            currentImageSendPolicy(),
-          ),
-          details: proxyToolDetails(result),
+          content,
+          details: proxyToolDetails({ isError: result.isError || blockedImages > 0 }),
         };
       },
     }, executionName === 'mcp__session__task_help' ? 'read-only' : 'unknown');
@@ -1400,7 +1544,10 @@ async function queryLlm(request: LLMQueryRequest, signal?: AbortSignal): Promise
         // actually works under the user's auth.
         const providerDefault = authProvider === 'anthropic'
           ? undefined
-          : pickProviderAppropriateMiniModel(authProvider, modelRegistry, false);
+          : pickProviderAppropriateMiniModel(authProvider, modelRegistry, false, initConfig.customModels);
+        if (!providerDefault && authProvider === 'openai-codex') {
+          throw new Error('当前 ChatGPT 账户没有可用于此操作的模型，请刷新模型列表。');
+        }
         const fallback = providerDefault ?? getDefaultSummarizationModel();
         debugLog(`[queryLlm] Model ${bareModel} incompatible with ${authProvider} (resolved: ${resolvedProvider}), falling back to ${fallback}`);
         model = fallback;
@@ -1562,6 +1709,9 @@ async function queryLlm(request: LLMQueryRequest, signal?: AbortSignal): Promise
     }
   };
 
+  const providerPreferredFallbacks = piAuthProvider
+    ? (PI_PREFERRED_DEFAULTS[piAuthProvider] ?? []).map((id) => (id.startsWith('pi/') ? id : `pi/${id}`))
+    : [];
   // Custom endpoints stay on custom-endpoint. Catalog fallbacks (gpt-5-mini,
   // Haiku) would send the retry somewhere else and leave the local worker idle.
   const fallbackCandidates = shouldPreferCustomEndpoint()
@@ -1574,6 +1724,7 @@ async function queryLlm(request: LLMQueryRequest, signal?: AbortSignal): Promise
         // The connection-configured miniModel is still tried via `initConfig.miniModel`.
         'pi/gpt-5-mini',
         initConfig.miniModel,
+        ...providerPreferredFallbacks,
         getDefaultSummarizationModel(),
       ].filter((candidate): candidate is string => !!candidate && !isDeniedMiniModelId(candidate, piAuthProvider));
 
@@ -1634,6 +1785,7 @@ async function preExecuteCallLlm(input: Record<string, unknown>): Promise<LLMQue
     imageSupport: {
       models: initConfig?.customModels,
       endpointSupportsImages: initConfig?.customEndpoint?.supportsImages,
+      allowCatalogLookup: !initConfig?.customEndpoint,
     },
   });
   return queryLlm(request);
@@ -2009,13 +2161,15 @@ async function retryPromptForUnsupportedEffort(
   return true;
 }
 
-function activeModelImageResolution(model: { id?: string; name?: string } | undefined) {
+function activeModelImageResolution(model: { id?: string; name?: string; input?: readonly string[] } | undefined) {
   const modelId = model?.id || initConfig?.model || '';
   return resolveModelImageSupportFromCatalog({
     modelId,
     modelName: model?.name,
     models: initConfig?.customModels,
     endpointSupportsImages: initConfig?.customEndpoint?.supportsImages,
+    catalogSupportsImages: Array.isArray(model?.input) ? model.input.includes('image') : undefined,
+    allowCatalogLookup: !initConfig?.customEndpoint,
   });
 }
 
@@ -2032,7 +2186,7 @@ function rememberRejectedImageInput(modelId: string): void {
   const models = [...(initConfig.customModels ?? [])];
   const index = models.findIndex(model => {
     const id = typeof model === 'string' ? model : model.id;
-    return id === modelId || id.endsWith(`/${modelId}`) || modelId.endsWith(`/${id}`);
+    return connectionModelIdsMatch(id, modelId);
   });
   const learned = { id: modelId, imageSupport: 'auto' as const, learnedSupportsImages: false as const };
   if (index === -1) models.push(learned);
@@ -2060,6 +2214,11 @@ async function handlePrompt(msg: Extract<InboundMessage, { type: 'prompt' }>): P
   answerBatchGate.reset();
   const promptImages = msg.images && msg.images.length > 0 ? msg.images : undefined;
   let imageResolution = activeModelImageResolution(undefined);
+  let promptImagePlan = planPromptImagesForModel({
+    images: promptImages,
+    resolution: imageResolution,
+    message: msg.message,
+  });
 
   try {
     await modelConfigurationQueue.ready();
@@ -2078,12 +2237,12 @@ async function handlePrompt(msg: Extract<InboundMessage, { type: 'prompt' }>): P
     }
 
     const session = await ensureSession();
-    if (unscopedToolNames) {
-      session.setActiveToolsByName(unscopedToolNames);
-      unscopedToolNames = undefined;
-    }
-    unscopedToolNames = session.getActiveToolNames();
-    session.setActiveToolsByName(answerTurnToolNames(unscopedToolNames, {
+    currentAnswerCoordinationOnly = msg.answerCoordinationOnly;
+    const baseToolNames = computeActiveToolNames(
+      registeredToolNames.length > 0 ? registeredToolNames : session.getActiveToolNames(),
+    );
+    unscopedToolNames = baseToolNames;
+    session.setActiveToolsByName(answerTurnToolNames(baseToolNames, {
       runId: answerRunId, recovery: answerRecovery, coordinationOnly: msg.answerCoordinationOnly,
     }));
     // Force the Craft-built system prompt onto the Pi session. Direct assignment
@@ -2106,26 +2265,36 @@ async function handlePrompt(msg: Extract<InboundMessage, { type: 'prompt' }>): P
     applyCompactionPolicy(session.model, session.autoCompactionEnabled);
 
     imageResolution = alignActiveModelImageInput(session);
+    promptImagePlan = planPromptImagesForModel({
+      images: promptImages,
+      resolution: imageResolution,
+      message: msg.message,
+    });
+    if (promptImagePlan.skipped) {
+      const modelId = (session.model as { id?: string } | undefined)?.id || initConfig?.model || '';
+      send({ type: 'image_input_skipped', modelId, imageCount: promptImagePlan.skippedCount });
+    }
     if (promptImages) {
       debugLog(`image-input ${JSON.stringify({
         requestId: msg.id,
-        payloadImageCount: promptImages.length,
+        payloadImageCount: promptImagePlan.images?.length ?? 0,
+        skippedImageCount: promptImagePlan.skippedCount,
         learnable: imageResolution.learnable,
         source: imageResolution.source,
-        images: describePromptImages(promptImages),
+        images: describePromptImages(promptImagePlan.images ?? promptImages),
       })}`);
     }
 
     // Fire prompt — use followUp when session is already streaming so the
     // message is queued instead of throwing "Agent is already processing".
     const previewRunId = msg.answerRunId;
-    const sourceMetadata = userSourceMetadata(msg.message, msg.userTextOffset);
+    const sourceMetadata = userSourceMetadata(promptImagePlan.message, msg.userTextOffset);
     if (sourceMetadata) session.sessionManager.appendCustomEntry('selection-user-source-v1', sourceMetadata);
     await answerPreviewContext.run(({ toolCallId, text }) => {
       if (!previewRunId || previewRunId !== answerRunId || answerAccepted) return;
       send({ type: 'event', event: { type: 'answer_preview', answerRunId: previewRunId, toolCallId, text } });
-    }, () => session!.prompt(msg.message, {
-      images: promptImages,
+    }, () => session!.prompt(promptImagePlan.message, {
+      images: promptImagePlan.images,
       streamingBehavior: 'followUp',
     }));
   } catch (error) {
@@ -2133,7 +2302,7 @@ async function handlePrompt(msg: Extract<InboundMessage, { type: 'prompt' }>): P
     const errorMsg = error instanceof Error ? error.message : String(error);
     if (piSession && !thinkingEffortRetried) {
       try {
-        const retried = await retryPromptForUnsupportedEffort(piSession, errorMsg, msg.message, promptImages);
+        const retried = await retryPromptForUnsupportedEffort(piSession, errorMsg, promptImagePlan.message, promptImagePlan.images);
         if (retried) return;
       } catch (retryError) {
         reported = retryError;
@@ -2143,8 +2312,8 @@ async function handlePrompt(msg: Extract<InboundMessage, { type: 'prompt' }>): P
     const imageRetry = piSession
       ? planUnsupportedImageRetry({
         error: reportedBeforeImageRetry,
-        message: msg.message,
-        imageCount: promptImages?.length ?? 0,
+        message: promptImagePlan.message,
+        imageCount: promptImagePlan.images?.length ?? 0,
         toolsStarted: promptToolsStarted,
         alreadyRetried: false,
         learnable: imageResolution.learnable,
@@ -2199,6 +2368,12 @@ function handleRegisterTools(msg: Extract<InboundMessage, { type: 'register_tool
     toolsChanged = true;
     debugLog('Proxy tools changed — session will be recreated on next prompt');
   }
+}
+
+function handleSetActiveSkillGroups(msg: Extract<InboundMessage, { type: 'set_active_skill_groups' }>): void {
+  activeSkillGroups = new Set(Array.isArray(msg.groups) ? msg.groups.filter((g): g is string => typeof g === 'string' && g.length > 0) : []);
+  debugLog(`Active skill groups updated: [${Array.from(activeSkillGroups).join(', ')}]`);
+  applyActiveSkillGroupsToSession();
 }
 
 function handleToolExecuteResponse(msg: Extract<InboundMessage, { type: 'tool_execute_response' }>): void {
@@ -2384,6 +2559,9 @@ async function handleUpdateRuntimeConfig(msg: RuntimeConfigUpdateMessage): Promi
       vlHighResolutionImages: msg.vlHighResolutionImages,
       imageMaxPixels: msg.imageMaxPixels,
     };
+    if (initConfig.piAuth?.provider !== 'google') {
+      extraGoogleModelIds.clear();
+    }
     applyContextMeterConnection();
     syncProviderEndpointEnv(initConfig);
 
@@ -2411,6 +2589,10 @@ async function handleUpdateRuntimeConfig(msg: RuntimeConfigUpdateMessage): Promi
         registerCustomEndpointModels(piModelRegistry, initConfig.customEndpoint.api, initConfig.baseUrl.trim(), [entry]);
         piModel = piModelRegistry.find('custom-endpoint', entry.id) ?? undefined;
         debugLog(`[runtime_config] Dynamically registered custom endpoint model: ${entry.id}`);
+      } else if (!piModel && initConfig.piAuth?.provider === 'google' && !shouldPreferCustomEndpoint()) {
+        extraGoogleModelIds.add(msg.model);
+        piModel = resolveSessionPiModel(piModelRegistry, msg.model);
+        if (piModel) debugLog(`[runtime_config] Dynamically resolved live Google model: ${piModel.id}`);
       }
 
       if (!piModel) {
@@ -2452,6 +2634,10 @@ async function handleSetModel(msg: Extract<InboundMessage, { type: 'set_model' }
     registerCustomEndpointModels(piModelRegistry, initConfig.customEndpoint.api, initConfig.baseUrl!.trim(), [entry]);
     piModel = piModelRegistry.find('custom-endpoint', entry.id) ?? undefined;
     debugLog(`[set_model] Dynamically registered custom endpoint model: ${entry.id}`);
+  } else if (!piModel && initConfig?.piAuth?.provider === 'google' && !shouldPreferCustomEndpoint()) {
+    extraGoogleModelIds.add(msg.model);
+    piModel = resolveSessionPiModel(piModelRegistry, msg.model);
+    if (piModel) debugLog(`[set_model] Dynamically resolved live Google model: ${piModel.id}`);
   }
 
   if (!piModel) {
@@ -2553,6 +2739,10 @@ async function processMessage(msg: InboundMessage): Promise<void> {
 
     case 'register_tools':
       handleRegisterTools(msg);
+      break;
+
+    case 'set_active_skill_groups':
+      handleSetActiveSkillGroups(msg);
       break;
 
     case 'tool_execute_response':

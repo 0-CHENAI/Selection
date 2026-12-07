@@ -13,12 +13,18 @@ test('isolated research permits native web reads and scoped result tools without
     const state = prepareIsolatedWorkspace(source, join(root, 'store'))
     for (const name of ['WebSearch', 'web_search', 'WebFetch', 'web_fetch', 'Find', 'Ls',
       'session_history', 'task_context', 'mcp__session__submit_task_node_verdict', 'session__task_help',
-      'office_render', 'mcp__session__office_render']) {
+      'document_render', 'mcp__session__document_render', 'load_workspace_dependencies', 'mcp__session__load_workspace_dependencies']) {
       expect(() => assertIsolatedTool(state, name, { query: 'model generation speed' })).not.toThrow()
     }
-    for (const name of ['WebSearch_external', 'mcp__external__web_search', 'mcp__external__submit_task_node_verdict', 'mcp__external__office_render', 'Bash']) {
+    for (const name of ['WebSearch_external', 'mcp__external__web_search', 'mcp__external__submit_task_node_verdict', 'mcp__external__document_render', 'Bash']) {
       expect(() => assertIsolatedTool(state, name, {})).toThrow('sandbox')
     }
+    const convert = { inputPath: 'report.docx', outputPath: 'preview.pdf' }
+    expect(() => assertIsolatedTool(state, 'document_convert', convert)).not.toThrow()
+    expect(() => assertIsolatedTool(state, 'session__document_recalculate', { path: 'book.xlsx' })).not.toThrow()
+    expect(() => assertIsolatedTool(state, 'document_convert', { ...convert, outputPath: '../preview.pdf' })).toThrow()
+    expect(() => assertIsolatedTool(state, 'document_recalculate', { path: '../book.xlsx' })).toThrow()
+    expect(() => assertIsolatedTool(state, 'mcp__external__document_convert', convert)).toThrow('sandbox')
     expect(() => assertIsolatedTool(state, 'Write', { path: join(source, 'report.txt') })).toThrow('isolated work directory')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

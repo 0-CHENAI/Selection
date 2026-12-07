@@ -26,14 +26,12 @@ import {
   Radio,
   Info,
   FolderKanban,
-  Presentation,
 } from "lucide-react"
 // SessionStatusIcons no longer used - icons come from dynamic sessionStatuses
 import { SourceAvatar } from "@/components/ui/source-avatar"
 import { TopBar } from "./TopBar"
 import { SquarePenRounded } from "../icons/SquarePenRounded"
 import { McpIcon } from "../icons/McpIcon"
-import { PanelLeftRounded } from "../icons/PanelLeftRounded"
 import { Button } from "@/components/ui/button"
 import { HeaderIconButton } from "@/components/ui/HeaderIconButton"
 import { CreationJobsHost } from "./CreationJobsButton"
@@ -51,7 +49,6 @@ import {
   springTransition as collapsibleSpring,
 } from "@/components/ui/collapsible"
 import { SessionList } from "./SessionList"
-import { PptHistoryList } from './PptHistoryList'
 import { MainContentPanel } from "./MainContentPanel"
 import { BoardListToggle } from "./kanban/BoardListToggle"
 import { PanelStackContainer } from "./PanelStackContainer"
@@ -75,9 +72,6 @@ import { loadedSessionsAtom, sessionAtomFamily, sessionMetaMapAtom, sendToWorksp
 import { workModeViewAtom } from '@/atoms/work-mode'
 import { historyScopeAtom, historyScopeRevisionAtom, historyScopeSilentAtom } from '@/atoms/history-scope'
 import { parseProjectHistoryScope, serializeProjectHistoryScope } from '@/contexts/navigation-history'
-import { nextPptHistoryId } from '@/components/ppt/history'
-import { officeSessionRoute, readOfficeSection, type OfficeHomeSection } from '@/components/office/office-home'
-import { initialPptHistoryListChrome, pptHistoryListVisible, reducePptHistoryList, type PptHistoryListChrome } from '@/lib/ppt-history-list-chrome'
 import { executionChildrenByRoot, isOrdinaryConversationRoot, isWorkModeRoot, sessionWorkModeView, shouldAdoptFocusedWorkMode } from '@/lib/work-mode-navigation'
 import { cancelWorkModeTransition } from '@/lib/work-mode-transition'
 import type { WorkMode } from '@craft-agent/shared/sessions/work-mode'
@@ -89,7 +83,9 @@ import { type SessionStatusId, type SessionStatus, statusConfigsToSessionStatuse
 import { useStatuses } from "@/hooks/useStatuses"
 import { useLabels } from "@/hooks/useLabels"
 import { useViews } from "@/hooks/useViews"
-import { useContainerBreakpoint } from "@/hooks/useContainerBreakpoint"
+import { useWorkspaceBreakpoints } from "./useWorkspaceBreakpoints"
+import { useColumnResize } from "./useColumnResize"
+import { useSplitNavigationController } from "./useSplitNavigationController"
 import { findLabelById, sortLabelsForDisplay } from "@craft-agent/shared/labels"
 import { resolveEntityColor } from "@craft-agent/shared/colors"
 import * as storage from "@/lib/local-storage"
@@ -188,7 +184,7 @@ interface AppShellProps {
   menuNewChatTrigger?: number
   /** Focused mode - hides sidebars, shows only the chat content */
   isFocusedMode?: boolean
-  /** A sibling panel supplies the right edge inset and remains present through its exit animation. */
+  workspaceFrameRef: React.RefObject<HTMLDivElement | null>
   hasTrailingPanel?: boolean
 }
 
@@ -219,6 +215,7 @@ function AppShellContent({
   defaultCollapsed = false,
   menuNewChatTrigger,
   isFocusedMode = false,
+  workspaceFrameRef,
   hasTrailingPanel = false,
 }: AppShellProps) {
   // Destructure commonly used values from context
@@ -279,31 +276,45 @@ function AppShellContent({
       legacyFocus: storage.get(storage.KEYS.focusModeEnabled, false),
     })
   })
-  const [pptHistoryChrome, setPptHistoryChrome] = React.useState<PptHistoryListChrome>(initialPptHistoryListChrome)
   const immersivePressed = immersiveTogglePressed({
     immersive: isImmersiveMode,
     launchHidden: isSidebarAndNavigatorHidden,
   })
 
-  // Auto-compact mode: shell width below mobile threshold hides sidebar/navigator
-  // and switches to single-panel mode. Works in both webui (narrow viewport) and
-  // desktop (narrow window or small screen).
   const shellRef = useRef<HTMLDivElement>(null)
-  const MOBILE_THRESHOLD = 768
-  const isAutoCompact = useContainerBreakpoint(shellRef, MOBILE_THRESHOLD)
+  const { isAutoCompact, hideSplitNavigation } = useWorkspaceBreakpoints(
+    workspaceFrameRef, shellRef, hasTrailingPanel, sidebarWidth, sessionListWidth,
+  )
+  const effectiveSidebarAndNavigatorHidden = isSidebarAndNavigatorHidden || isAutoCompact || hideSplitNavigation
 
-  const effectiveSidebarAndNavigatorHidden = isSidebarAndNavigatorHidden || isAutoCompact
-
-  const [isResizing, setIsResizing] = React.useState<'sidebar' | 'session-list' | null>(null)
   const [sidebarHandleY, setSidebarHandleY] = React.useState<number | null>(null)
   const [sessionListHandleY, setSessionListHandleY] = React.useState<number | null>(null)
   const resizeHandleRef = React.useRef<HTMLDivElement>(null)
   const sessionListHandleRef = React.useRef<HTMLDivElement>(null)
+  const persistSidebarWidth = React.useCallback((width: number) => {
+    storage.set(storage.KEYS.sidebarWidth, width)
+  }, [])
+  const persistSessionListWidth = React.useCallback((width: number) => {
+    storage.set(storage.KEYS.sessionListWidth, width)
+  }, [])
+  const { isResizing, startResize } = useColumnResize({
+    sidebarWidth,
+    setSidebarWidth,
+    sessionListWidth,
+    setSessionListWidth,
+    onPersistSidebarWidth: persistSidebarWidth,
+    onPersistSessionListWidth: persistSessionListWidth,
+    resizeHandleRef,
+    sessionListHandleRef,
+    setSidebarHandleY,
+    setSessionListHandleY,
+  })
   const [session, setSession] = useSession()
   const selectedSessionRef = React.useRef(session.selected)
   selectedSessionRef.current = session.selected
   const { resolvedMode, isDark, setMode } = useTheme()
   const { canGoBack, canGoForward, goBack, goForward, navigateToSource, navigateToSession } = useNavigation()
+  const { focusZone, focusNextZone, focusPreviousZone } = useFocusContext()
 
   // Double-Esc interrupt feature: first Esc shows warning, second Esc interrupts
   const { handleEscapePress } = useEscapeInterrupt()
@@ -324,9 +335,9 @@ function AppShellContent({
       sidebar: isSidebarVisible ? sidebarWidth : 0,
       navigator: sessionListWidth,
     },
-    immersiveLayout || isSidebarAndNavigatorHidden,
+    chromeHidden,
   )
-  const displayedSidebarWidth = isAutoCompact ? 0 : collapsedWidths.sidebar
+  const displayedSidebarWidth = collapsedWidths.sidebar
   const store = useStore()
   const panelStack = useAtomValue(panelStackAtom)
   const panelCount = useAtomValue(panelCountAtom)
@@ -358,6 +369,11 @@ function AppShellContent({
     navigateToSession(sessionId)
   }, [store, setFocusedPanel, navigateToSession])
 
+  const navigateListedSession = useCallback((sessionId: string) => {
+    if (panelCount > 1) navigateToSessionInPanel(sessionId)
+    else navigateToSession(sessionId)
+  }, [panelCount, navigateToSessionInPanel, navigateToSession])
+
   const sessionsContext = React.useMemo(() => {
     if (isSessionsNavigation(navState)) {
       return {
@@ -369,45 +385,14 @@ function AppShellContent({
   }, [navState])
 
   const sessionFilter = sessionsContext?.filter ?? null
-  const isPptView = sessionFilter?.kind === 'ppt'
-  const isOfficeArea = isPptView || sessionFilter?.kind === 'office'
-  const officeHomeSection: OfficeHomeSection = sessionFilter?.kind === 'office' ? sessionFilter.section : 'ppt'
-  const officeOpensPptList = isOfficeArea && hasTrailingPanel && !isAutoCompact
-  useLayoutEffect(() => {
-    setPptHistoryChrome(current => {
-      const next = reducePptHistoryList(current, { type: 'office', open: officeOpensPptList })
-      return next === current ? current : next
-    })
-  }, [officeOpensPptList])
-  const pptHistoryOpen = pptHistoryListVisible(pptHistoryChrome)
-  const pptHistoryToggleShown = isOfficeArea && !isAutoCompact && !immersiveLayout && !isSidebarAndNavigatorHidden
-  const hidePptHistoryList = pptHistoryToggleShown && !pptHistoryOpen
-  const displayedNavigatorWidth = isAutoCompact ? sessionListWidth : (hidePptHistoryList ? 0 : collapsedWidths.navigator)
-  const togglePptHistoryList = useCallback(() => {
-    setPptHistoryChrome(current => reducePptHistoryList(current, { type: 'toggle' }))
-  }, [])
-  const pptHistoryToggle = useMemo(() => pptHistoryToggleShown ? (
-    <HeaderIconButton
-      data-testid="ppt-history-toggle"
-      aria-pressed={pptHistoryOpen}
-      aria-label={pptHistoryOpen ? t('ppt.history.collapse') : t('ppt.history.expand')}
-      tooltip={pptHistoryOpen ? t('ppt.history.collapse') : t('ppt.history.expand')}
-      icon={<PanelLeftRounded className="h-4 w-4" />}
-      onClick={togglePptHistoryList}
-    />
-  ) : null, [pptHistoryOpen, pptHistoryToggleShown, t, togglePptHistoryList])
+  const displayedNavigatorWidth = isAutoCompact ? sessionListWidth : collapsedWidths.navigator
+  // Redirect any legacy persisted/deep-linked `ppt` or `office/*` routes into the unified session list.
   useEffect(() => {
-    if (!isSessionsNavigation(navState) || !navState.details) return
-    const meta = sessionMetaMap.get(navState.details.sessionId)
-    if (!meta) return
-    const route = officeSessionRoute(meta)
-    const here = navState.filter.kind === 'ppt'
-      ? routes.view.ppt(meta.id)
-      : navState.filter.kind === 'office'
-        ? routes.view.office(navState.filter.section, meta.id)
-        : null
-    if ((meta.ppt !== undefined || meta.office?.mode === 'word' || meta.office?.mode === 'excel') && here !== route) navigate(route)
-  }, [navState, sessionMetaMap])
+    if (!isSessionsNavigation(navState)) return
+    if (navState.filter.kind === 'ppt' || navState.filter.kind === 'office') {
+      navigate(routes.view.allSessions(navState.details?.sessionId))
+    }
+  }, [navState])
 
   // Derive source filter from navigation state (only when in sources navigator)
   const sourceFilter: SourceFilter | null = isSourcesNavigation(navState) ? navState.filter ?? null : null
@@ -425,9 +410,9 @@ function AppShellContent({
   const sessionFilterKey = useMemo(() => {
     if (!sessionFilter) return null
     switch (sessionFilter.kind) {
-      case 'allSessions': return 'allSessions'
-      case 'ppt': return 'ppt'
-      case 'office': return `office/${sessionFilter.section}`
+      case 'allSessions':
+      case 'ppt':
+      case 'office': return 'allSessions'
       case 'flagged': return 'flagged'
       case 'archived': return 'archived'
       case 'state': return `state:${sessionFilter.stateId}`
@@ -549,9 +534,29 @@ function AppShellContent({
   const [searchActive, setSearchActive] = React.useState(false)
   const [searchQuery, setSearchQuery] = React.useState('')
 
-  const openSessionSearch = React.useCallback(() => {
-    setSearchActive(true)
-  }, [])
+  const restoreNavigatorZoneFocus = React.useCallback(() => {
+    focusZone('navigator', { intent: 'keyboard', moveFocus: false })
+  }, [focusZone])
+
+  const {
+    navigationOpen,
+    searchFocusRequest,
+    handleNavigationOpenChange,
+    dismissNavigation,
+    openSessionSearch,
+    selectListedSession,
+    handleDrawerOpenAutoFocus,
+    handleDrawerCloseAutoFocus,
+  } = useSplitNavigationController({
+    hideSplitNavigation,
+    isSessionsView: isSessionsNavigation(navState),
+    searchActive,
+    setSearchActive,
+    shellRef,
+    workspaceFrameRef,
+    onNavigateSession: navigateListedSession,
+    onRestoreListFocus: restoreNavigatorZoneFocus,
+  })
 
   // Ref for ChatDisplay navigation (exposed via forwardRef)
   const chatDisplayRef = React.useRef<ChatDisplayHandle>(null)
@@ -849,9 +854,6 @@ function AppShellContent({
     navigate(routes.view.automations({ automationId, type }))
   }, [navState, navigate])
 
-  // Focus zone management
-  const { focusZone, focusNextZone, focusPreviousZone } = useFocusContext()
-
   // Register focus zones
   const { zoneRef: sidebarRef, isFocused: sidebarFocused } = useFocusZone({ zoneId: 'sidebar' })
 
@@ -1022,54 +1024,6 @@ function AppShellContent({
     return () => document.removeEventListener('paste', handleGlobalPaste)
   }, [focusedSessionId, session.selected])
 
-  // Resize effect for sidebar, session list, browser host lane, and metadata right sidebar.
-  React.useEffect(() => {
-    if (!isResizing) return
-
-    const handleMouseMove = (e: MouseEvent) => {
-      if (isResizing === 'sidebar') {
-        const newWidth = Math.min(Math.max(e.clientX, 180), 320)
-        setSidebarWidth(newWidth)
-        if (resizeHandleRef.current) {
-          const rect = resizeHandleRef.current.getBoundingClientRect()
-          setSidebarHandleY(e.clientY - rect.top)
-        }
-      } else if (isResizing === 'session-list') {
-        const offset = isSidebarVisible ? sidebarWidth : 0
-        const newWidth = Math.min(Math.max(e.clientX - offset, 240), 480)
-        setSessionListWidth(newWidth)
-        if (sessionListHandleRef.current) {
-          const rect = sessionListHandleRef.current.getBoundingClientRect()
-          setSessionListHandleY(e.clientY - rect.top)
-        }
-      }
-    }
-
-    const handleMouseUp = () => {
-      if (isResizing === 'sidebar') {
-        storage.set(storage.KEYS.sidebarWidth, sidebarWidth)
-        setSidebarHandleY(null)
-      } else if (isResizing === 'session-list') {
-        storage.set(storage.KEYS.sessionListWidth, sessionListWidth)
-        setSessionListHandleY(null)
-      }
-      setIsResizing(null)
-    }
-
-    document.addEventListener('mousemove', handleMouseMove)
-    document.addEventListener('mouseup', handleMouseUp)
-
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove)
-      document.removeEventListener('mouseup', handleMouseUp)
-    }
-  }, [
-    isResizing,
-    sidebarWidth,
-    sessionListWidth,
-    isSidebarVisible,
-  ])
-
   // Spring transition config - shared between sidebar and header
   // Critical damping (no bounce): damping = 2 * sqrt(stiffness * mass)
   const springTransition = {
@@ -1171,27 +1125,11 @@ function AppShellContent({
   const remoteWorkspaceId = activeWorkspace?.remoteServer?.remoteWorkspaceId
   const workspaceSessionMetas = useMemo(() => {
     const metas = Array.from(sessionMetaMap.values())
-    if (!activeWorkspaceId) return metas.filter(s => s.ppt === undefined && s.office?.mode !== 'word' && s.office?.mode !== 'excel' && isWorkModeRoot(s))
+    if (!activeWorkspaceId) return metas.filter(s => isWorkModeRoot(s))
     return metas.filter(s =>
-      s.ppt === undefined && s.office?.mode !== 'word' && s.office?.mode !== 'excel' && isWorkModeRoot(s) && (s.workspaceId === activeWorkspaceId || (remoteWorkspaceId && s.workspaceId === remoteWorkspaceId))
+      isWorkModeRoot(s) && (s.workspaceId === activeWorkspaceId || (remoteWorkspaceId && s.workspaceId === remoteWorkspaceId))
     )
   }, [sessionMetaMap, activeWorkspaceId, remoteWorkspaceId])
-
-  const pptSessionMetas = useMemo(() => Array.from(sessionMetaMap.values()).filter(s =>
-    s.ppt !== undefined && isWorkModeRoot(s)
-    && (!activeWorkspaceId || s.workspaceId === activeWorkspaceId || s.workspaceId === remoteWorkspaceId)
-  ), [sessionMetaMap, activeWorkspaceId, remoteWorkspaceId])
-  const officeSectionMetas = useCallback((section: 'word' | 'excel') => Array.from(sessionMetaMap.values()).filter(s =>
-    s.office?.mode === section
-    && (!activeWorkspaceId || s.workspaceId === activeWorkspaceId || s.workspaceId === remoteWorkspaceId)
-  ), [sessionMetaMap, activeWorkspaceId, remoteWorkspaceId])
-  const wordSessionMetas = useMemo(() => officeSectionMetas('word'), [officeSectionMetas])
-  const excelSessionMetas = useMemo(() => officeSectionMetas('excel'), [officeSectionMetas])
-  const officeHistoryMetas = useMemo(() => {
-    const byId = new Map<string, SessionMeta>()
-    for (const item of [...pptSessionMetas, ...wordSessionMetas, ...excelSessionMetas]) byId.set(item.id, item)
-    return [...byId.values()].sort((a, b) => (b.lastMessageAt ?? b.createdAt ?? 0) - (a.lastMessageAt ?? a.createdAt ?? 0))
-  }, [pptSessionMetas, wordSessionMetas, excelSessionMetas])
 
   const childrenByRoot = useMemo(() => executionChildrenByRoot(Array.from(sessionMetaMap.values())), [sessionMetaMap])
   const switchWorkModeView = useCallback(async (mode: WorkMode) => {
@@ -1336,13 +1274,9 @@ function AppShellContent({
 
     switch (sessionFilter.kind) {
       case 'ppt':
-        result = pptSessionMetas
-        break
       case 'office':
-        result = sessionFilter.section === 'word' ? wordSessionMetas : excelSessionMetas
-        break
       case 'allSessions':
-        // Ordinary sessions include legacy archived/classified conversations.
+        // Ordinary sessions include legacy archived/classified/office conversations.
         result = workspaceSessionMetas
         break
       case 'flagged':
@@ -1378,7 +1312,7 @@ function AppShellContent({
     result = filterSessionsBySidebarProjectScope(result, projectFilter)
 
     return result
-  }, [workspaceSessionMetas, activeSessionMetas, pptSessionMetas, wordSessionMetas, excelSessionMetas, sessionFilter, projectFilter])
+  }, [workspaceSessionMetas, activeSessionMetas, sessionFilter, projectFilter])
 
   // Ensure session messages are loaded when selected
   React.useEffect(() => {
@@ -1412,9 +1346,8 @@ function AppShellContent({
     onSessionSourcesChange: handleSessionSourcesChange,
     onJumpToTaskSessions: handleJumpToTaskSessions,
     onJumpToProjectSessions: handleJumpToProjectSessions,
-    orchestrationProjectId: isOfficeArea ? null : resolveNewSessionParams(listFilter, labelFilter, projectFilter, selectedProjectId)?.project ?? null,
+    orchestrationProjectId: resolveNewSessionParams(listFilter, labelFilter, projectFilter, selectedProjectId)?.project ?? null,
     rightSidebarButton: null,
-    leadingAction: hidePptHistoryList ? pptHistoryToggle ?? undefined : undefined,
     isCompactMode: isAutoCompact,
     // Search state for ChatDisplay highlighting
     sessionListSearchQuery: searchActive ? searchQuery : undefined,
@@ -1429,7 +1362,7 @@ function AppShellContent({
     automationTestResults,
     getAutomationHistory,
     onReplayAutomation: handleReplayAutomation,
-  }), [contextValue, handleDeleteSession, sources, skills, activeSessionWorkingDirectory, displayLabelConfigs, handleSessionLabelsChange, enabledModes, effectiveSessionStatuses, handleSessionSourcesChange, handleJumpToTaskSessions, handleJumpToProjectSessions, listFilter, labelFilter, projectFilter, selectedProjectId, isOfficeArea, isAutoCompact, searchActive, searchQuery, handleChatMatchInfoChange, handleTestAutomation, handleSimulateMatch, handleToggleAutomation, handleDuplicateAutomation, handleDeleteAutomation, automationTestResults, getAutomationHistory, handleReplayAutomation, hidePptHistoryList, pptHistoryToggle])
+  }), [contextValue, handleDeleteSession, sources, skills, activeSessionWorkingDirectory, displayLabelConfigs, handleSessionLabelsChange, enabledModes, effectiveSessionStatuses, handleSessionSourcesChange, handleJumpToTaskSessions, handleJumpToProjectSessions, listFilter, labelFilter, projectFilter, selectedProjectId, isAutoCompact, searchActive, searchQuery, handleChatMatchInfoChange, handleTestAutomation, handleSimulateMatch, handleToggleAutomation, handleDuplicateAutomation, handleDeleteAutomation, automationTestResults, getAutomationHistory, handleReplayAutomation])
 
   // Persist expanded folders to localStorage (workspace-scoped)
   React.useEffect(() => {
@@ -1499,12 +1432,6 @@ function AppShellContent({
     })
     navigate(routes.view.allSessions())
   }, [setHistoryScope])
-
-  const handleOfficeClick = useCallback(() => {
-    setSearchActive(false)
-    setSearchQuery('')
-    navigate(routes.view.office(readOfficeSection()), draftSessionNavigateOptions())
-  }, [])
 
   // Handler for sources view (all sources)
   const handleSourcesClick = useCallback(() => {
@@ -1724,23 +1651,26 @@ function AppShellContent({
   // Optional sourceType param allows filter-aware context (from subcategory menus or filtered views)
   const openAddSource = useCallback((sourceType?: 'api' | 'mcp' | 'local') => {
     captureContextMenuPosition()
+    dismissNavigation()
     const key = sourceType ? `add-source-${sourceType}` as const : 'add-source' as const
     setTimeout(() => setEditPopoverOpen(key), 50)
-  }, [captureContextMenuPosition])
+  }, [captureContextMenuPosition, dismissNavigation])
 
   // Handler for "Add Skill" context menu action
   // Opens the EditPopover for adding a new skill
   const openAddSkill = useCallback(() => {
     captureContextMenuPosition()
+    dismissNavigation()
     setTimeout(() => setEditPopoverOpen('add-skill'), 50)
-  }, [captureContextMenuPosition])
+  }, [captureContextMenuPosition, dismissNavigation])
 
   // Handler for "Add Automation" context menu action
   // Opens the EditPopover for adding a new automation
   const openAddAutomation = useCallback((category?: AutomationCreationCategory) => {
     captureContextMenuPosition()
+    dismissNavigation()
     setTimeout(() => setEditPopoverOpen(automationCreationKey(category)), 50)
-  }, [captureContextMenuPosition])
+  }, [captureContextMenuPosition, dismissNavigation])
 
   const reopenCreationJob = useCallback((contextKey: string) => {
     const supportedKeys: ControlledEditPopoverKey[] = [
@@ -1775,8 +1705,9 @@ function AppShellContent({
   const [createProjectDialogOpen, setCreateProjectDialogOpen] = useState(false)
   const openAddProject = useCallback(() => {
     if (!activeWorkspace?.id) return
+    dismissNavigation()
     setCreateProjectDialogOpen(true)
-  }, [activeWorkspace?.id])
+  }, [activeWorkspace?.id, dismissNavigation])
   const handleCreateProjectSubmit = useCallback(async (input: { name: string; workingDirectory: string }) => {
     if (!activeWorkspace?.id) return
     setCreateProjectDialogOpen(false)
@@ -1801,15 +1732,15 @@ function AppShellContent({
       return
     }
 
-    // Exit search mode. PPT keeps its own draft; ordinary chats return to All Sessions.
+    // Exit search mode and return to All Sessions.
     setSearchActive(false)
     setSearchQuery('')
 
-    navigate(isOfficeArea ? routes.view.office(officeHomeSection) : routes.view.allSessions(), draftSessionNavigateOptions(newPanel))
+    navigate(routes.view.allSessions(), draftSessionNavigateOptions(newPanel))
 
     // Focus the chat input after navigation completes
     setTimeout(() => focusZone('chat', { intent: 'programmatic' }), 50)
-  }, [activeWorkspace, focusZone, selectedProjectId, selectedProjectSlug, isOfficeArea, officeHomeSection, t])
+  }, [activeWorkspace, focusZone, selectedProjectId, selectedProjectSlug, t])
 
   React.useEffect(() => {
     // Only recover an actual focused chat, never a stale selection behind a
@@ -1819,18 +1750,11 @@ function AppShellContent({
     return recoverMissingSession(
       () => window.electronAPI.getSessionMessages(focusedSessionId),
       () => {
-        if (!isOfficeArea) {
-          navigate(routes.view.allSessions())
-          return
-        }
-        const ordered = officeHistoryMetas
-        const nextId = nextPptHistoryId(ordered, focusedSessionId)
-        const next = ordered.find(item => item.id === nextId)
-        navigate(next ? officeSessionRoute(next) : routes.view.office(officeHomeSection), next ? undefined : draftSessionNavigateOptions())
+        navigate(routes.view.allSessions())
       },
       error => console.error('[Chat] Failed to verify missing session:', error),
     )
-  }, [focusedSessionId, activeWorkspace, sessionMetaMap, selectedProjectSlug, selectedProjectId, isOfficeArea, officeHomeSection, officeHistoryMetas])
+  }, [focusedSessionId, activeWorkspace, sessionMetaMap, selectedProjectSlug, selectedProjectId])
 
   // Delete Source - simplified since agents system is removed
   const handleDeleteSource = useCallback(async (sourceSlug: string) => {
@@ -1879,16 +1803,13 @@ function AppShellContent({
     // the same order as the visible #181 sidebar.
     result.push({ id: 'nav:allSessions', type: 'nav', action: handleAllSessionsClick })
     result.push({ id: 'nav:projects', type: 'nav', action: handleProjectsClick })
-    result.push({ id: 'nav:office', type: 'nav', action: handleOfficeClick })
-    // `nav:ppt` is no longer a visible row. The route `ppt` and a legacy link
-    // id still open the Office page with PPT preselected.
     result.push({ id: 'nav:sources', type: 'nav', action: handleSourcesClick })
     result.push({ id: 'nav:skills', type: 'nav', action: handleSkillsClick })
     result.push({ id: 'nav:automations', type: 'nav', action: handleAutomationsClick })
     result.push({ id: 'nav:settings', type: 'nav', action: () => handleSettingsClick() })
 
     return result
-  }, [handleAllSessionsClick, handleProjectsClick, handleOfficeClick, handleSourcesClick, handleSkillsClick, handleAutomationsClick, handleSettingsClick])
+  }, [handleAllSessionsClick, handleProjectsClick, handleSourcesClick, handleSkillsClick, handleAutomationsClick, handleSettingsClick])
 
   // Toggle folder expanded state
   const handleToggleFolder = React.useCallback((path: string) => {
@@ -2030,7 +1951,7 @@ function AppShellContent({
 
     switch (sessionFilter.kind) {
       case 'ppt':
-      case 'office': return t('sidebar.office')
+      case 'office':
       case 'allSessions':
         return getIncludedProjectName(projectFilter, projects) ?? t("sidebar.allSessions")
       case 'flagged':
@@ -2049,6 +1970,7 @@ function AppShellContent({
 
   return (
     <AppShellProvider value={appShellContextValue}>
+      <Dialog modal={false} open={hideSplitNavigation && navigationOpen} onOpenChange={handleNavigationOpenChange}>
         {/* === TOP BAR === */}
         <CreationJobsHost
           workspaceId={activeWorkspaceId}
@@ -2075,8 +1997,9 @@ function AppShellContent({
           canGoForward={canGoForward}
           onToggleSidebar={handleToggleImmersiveMode}
           onToggleFocusMode={handleToggleImmersiveMode}
+          showNavigationTrigger={hideSplitNavigation}
           immersive={immersivePressed}
-          afterWorkspace={isSessionsNavigation(navState) && !isOfficeArea ? (
+          afterWorkspace={isSessionsNavigation(navState) ? (
             <BoardListToggle className={isAutoCompact ? '[&_svg]:hidden' : undefined} value={workModeView} onChange={mode => { void switchWorkModeView(mode) }} />
           ) : undefined}
           isCompact={isAutoCompact}
@@ -2088,9 +2011,9 @@ function AppShellContent({
         className="flex items-stretch relative"
         data-immersive={isImmersiveMode ? 'on' : 'off'}
         data-immersive-layout={immersiveLayout ? 'on' : 'off'}
-        data-ppt-history-list={isOfficeArea ? (pptHistoryOpen ? 'open' : 'closed') : undefined}
         style={{
           height: '100%',
+          containerType: hasTrailingPanel && !isAutoCompact ? 'size' : undefined,
           paddingRight: isAutoCompact || hasTrailingPanel ? 0 : PANEL_EDGE_INSET,
           paddingBottom: isAutoCompact && !hasTrailingPanel ? 0 : PANEL_EDGE_INSET,
           paddingLeft: 0,
@@ -2101,7 +2024,7 @@ function AppShellContent({
           sidebarSlot={
             <div
               ref={sidebarRef}
-              style={{ width: sidebarWidth }}
+              style={{ width: hideSplitNavigation ? '100%' : sidebarWidth }}
               className="h-full font-sans relative"
               data-focus-zone="sidebar"
               tabIndex={sidebarFocused ? 0 : -1}
@@ -2121,8 +2044,8 @@ function AppShellContent({
                               className="w-full justify-start gap-2 py-[7px] px-2 text-[13px] font-normal rounded-[6px] shadow-minimal bg-background"
                               data-tutorial="new-chat-button"
                             >
-                              {isOfficeArea ? <Plus className="h-3.5 w-3.5 shrink-0" /> : <SquarePenRounded className="h-3.5 w-3.5 shrink-0" />}
-                              {isOfficeArea ? t('office.new') : t("session.newSession")}
+                              <SquarePenRounded className="h-3.5 w-3.5 shrink-0" />
+                              {t("session.newSession")}
                             </Button>
                       </div>
                     </TooltipTrigger>
@@ -2140,6 +2063,7 @@ function AppShellContent({
                     {
                       id: "nav:allSessions",
                       hasUnread: completionAttention.ordinary,
+                      isProcessing: completionAttention.runningOrdinary,
                       title: t("sidebar.allSessions"),
                       label: String(workspaceSessionMetas.filter(session => !session.projectId).length),
                       icon: Inbox,
@@ -2267,14 +2191,6 @@ function AppShellContent({
                       })),
                     },
                     {
-                      id: 'nav:office',
-                      title: t('sidebar.office'),
-                      label: String(pptSessionMetas.length + wordSessionMetas.length + excelSessionMetas.length),
-                      icon: Presentation,
-                      variant: isOfficeArea ? 'default' : 'ghost',
-                      onClick: handleOfficeClick,
-                    },
-                    {
                       id: "nav:automations",
                       title: t("sidebar.automations"),
                       label: String(automations.length),
@@ -2333,7 +2249,7 @@ function AppShellContent({
           navigatorSlot={
             <div
               data-work-mode-transition="list"
-              style={{ width: isAutoCompact ? '100%' : sessionListWidth }}
+              style={{ width: isAutoCompact || hideSplitNavigation ? '100%' : sessionListWidth }}
               className="h-full flex flex-col min-w-0 relative z-panel"
             >
             <PanelHeader
@@ -2354,12 +2270,7 @@ function AppShellContent({
                 </Tooltip>
               ) : undefined}
               actions={
-                isOfficeArea ? (
-                  <>
-                    {!hidePptHistoryList && pptHistoryToggle}
-                    <HeaderIconButton icon={<Plus className="h-4 w-4" />} tooltip={t('office.new')} onClick={() => handleNewChat()} />
-                  </>
-                ) : isSessionsNavigation(navState) ? (
+                isSessionsNavigation(navState) ? (
                   <HeaderIconButton
                     icon={<Search className="h-4 w-4" />}
                     tooltip={t("sidebar.search")}
@@ -2519,23 +2430,7 @@ function AppShellContent({
                 onSelectSubpage={(subpage) => handleSettingsClick(subpage)}
               />
             )}
-            {isOfficeArea && (
-              <PptHistoryList
-                items={officeHistoryMetas}
-                selectedSessionId={focusedSessionId}
-                onSelect={id => {
-                  const meta = officeHistoryMetas.find(item => item.id === id)
-                  navigate(meta ? officeSessionRoute(meta) : routes.view.ppt(id))
-                }}
-                onNew={() => handleNewChat()}
-                projects={projectMenuOptions}
-                onSetProjectId={handleSessionProjectChange}
-                onOpenInNewWindow={sessionId => {
-                  if (activeWorkspaceId) window.electronAPI.openSessionInNewWindow(activeWorkspaceId, sessionId)
-                }}
-              />
-            )}
-            {isSessionsNavigation(navState) && !isOfficeArea && (
+            {isSessionsNavigation(navState) && (
               /* Sessions List */
               <>
                 {/* SessionList: Scrollable list of session cards */}
@@ -2553,6 +2448,7 @@ function AppShellContent({
                   onSessionStatusChange={onSessionStatusChange}
                   onRename={onRenameSession}
                   onFocusChatInput={(targetSessionId) => {
+                    dismissNavigation()
                     focusChatInputForSession(targetSessionId ?? focusedSessionId ?? session.selected)
                   }}
                   onSessionSelect={(selectedMeta) => {
@@ -2568,6 +2464,7 @@ function AppShellContent({
                   }}
                   sessionOptions={sessionOptions}
                   searchActive={searchActive}
+                  searchFocusRequest={searchFocusRequest}
                   searchQuery={searchQuery}
                   onSearchChange={setSearchQuery}
                   onSearchClose={() => {
@@ -2586,7 +2483,7 @@ function AppShellContent({
                   labelFilterMap={labelFilter}
                   projectFilter={projectFilter}
                   focusedSessionId={focusedSessionId}
-                  onNavigateToSession={panelCount > 1 ? navigateToSessionInPanel : undefined}
+                  onNavigateToSession={selectListedSession}
                   hasPendingPrompt={hasPendingPrompt}
                   activeChatMatchInfo={chatMatchInfo}
                 />
@@ -2600,6 +2497,13 @@ function AppShellContent({
             )}
             </div>
           }
+          navigationDrawer={hideSplitNavigation && workspaceFrameRef.current ? {
+            frame: workspaceFrameRef.current,
+            sidebarWidth,
+            navigatorWidth: sessionListWidth,
+            onOpenAutoFocus: handleDrawerOpenAutoFocus,
+            onCloseAutoFocus: handleDrawerCloseAutoFocus,
+          } : undefined}
           navigatorWidth={displayedNavigatorWidth}
           isSidebarAndNavigatorHidden={effectiveSidebarAndNavigatorHidden}
           immersive={immersiveLayout}
@@ -2609,10 +2513,14 @@ function AppShellContent({
         />
 
         {/* Sidebar Resize Handle (absolute, hidden in focused mode) */}
-        {!chromeHidden && (
+        {!chromeHidden && displayedSidebarWidth > 0 && (
         <div
           ref={resizeHandleRef}
-          onMouseDown={(e) => { e.preventDefault(); setIsResizing('sidebar') }}
+          onMouseDown={(e) => {
+            if (e.button !== 0) return
+            e.preventDefault()
+            startResize('sidebar', e.clientX)
+          }}
           onMouseMove={(e) => {
             if (resizeHandleRef.current) {
               const rect = resizeHandleRef.current.getBoundingClientRect()
@@ -2625,9 +2533,7 @@ function AppShellContent({
             width: PANEL_SASH_HIT_WIDTH,
             top: PANEL_STACK_VERTICAL_OVERFLOW,
             bottom: PANEL_STACK_VERTICAL_OVERFLOW,
-            left: isSidebarVisible
-              ? sidebarWidth + (PANEL_GAP / 2) - PANEL_SASH_HALF_HIT_WIDTH
-              : -PANEL_GAP,
+            left: displayedSidebarWidth + PANEL_GAP / 2 - PANEL_SASH_HALF_HIT_WIDTH,
             transition: isResizing === 'sidebar' ? undefined : 'left 0.15s ease-out',
           }}
         >
@@ -2645,7 +2551,11 @@ function AppShellContent({
         {!chromeHidden && displayedNavigatorWidth > 0 && (
         <div
           ref={sessionListHandleRef}
-          onMouseDown={(e) => { e.preventDefault(); setIsResizing('session-list') }}
+          onMouseDown={(e) => {
+            if (e.button !== 0) return
+            e.preventDefault()
+            startResize('session-list', e.clientX)
+          }}
           onMouseMove={(e) => {
             if (sessionListHandleRef.current) {
               const rect = sessionListHandleRef.current.getBoundingClientRect()
@@ -2659,7 +2569,7 @@ function AppShellContent({
             top: PANEL_STACK_VERTICAL_OVERFLOW,
             bottom: PANEL_STACK_VERTICAL_OVERFLOW,
             left:
-              (isSidebarVisible ? sidebarWidth + PANEL_GAP : PANEL_EDGE_INSET) +
+              (displayedSidebarWidth > 0 ? displayedSidebarWidth + PANEL_GAP : PANEL_EDGE_INSET) +
               sessionListWidth +
               (PANEL_GAP / 2) -
               PANEL_SASH_HALF_HIT_WIDTH,
@@ -2933,10 +2843,9 @@ function AppShellContent({
         onSubmit={handleCreateProjectSubmit}
       />
 
-      {/* Messaging dialogs (pairing-code + WA connect) — driven by messagingDialogAtom.
-          Mounted here so they survive context-menu / dropdown close. */}
-      <MessagingDialogHost />
+      <MessagingDialogHost workspaceId={remoteWorkspaceId ?? activeWorkspaceId} />
 
+      </Dialog>
     </AppShellProvider>
   )
 }

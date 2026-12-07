@@ -1,0 +1,58 @@
+@property --workspace-navigation-reveal {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+/* Portal to the workspace frame so the chat and document share one backdrop. */
+.workspace-navigation-overlay {
+  --navigation-duration: 240ms;
+  --navigation-ease: cubic-bezier(.2, .8, .2, 1);
+  animation: navigation-reveal var(--navigation-duration) var(--navigation-ease) both;
+}
+
+.workspace-navigation-overlay[data-state="closed"] {
+  --navigation-duration: 180ms;
+  --navigation-ease: cubic-bezier(.4, 0, .6, 1);
+  animation-name: navigation-dismiss;
+}
+
+.workspace-navigation-backdrop {
+  border-radius: inherit;
+  backdrop-filter: blur(5px);
+  background: color-mix(in srgb, var(--background) 48%, transparent);
+  mask-image: linear-gradient(to right, black, rgb(0 0 0 / 30%));
+  opacity: var(--workspace-navigation-reveal);
+}
+
+.workspace-navigation-drawer {
+  transform: translateX(0);
+  transition: transform var(--navigation-duration) var(--navigation-ease);
+}
+
+@starting-style {
+  .workspace-navigation-overlay[data-state="open"] .workspace-navigation-drawer {
+    transform: translateX(-100%);
+  }
+}
+
+.workspace-navigation-overlay[data-state="closed"] .workspace-navigation-drawer {
+  transform: translateX(-100%);
+}
+
+/* The named exit animation keeps Radix content mounted until the drawer retracts. */
+@keyframes navigation-reveal {
+  from { --workspace-navigation-reveal: 0; }
+  to { --workspace-navigation-reveal: 1; }
+}
+
+@keyframes navigation-dismiss {
+  from { --workspace-navigation-reveal: 1; }
+  to { --workspace-navigation-reveal: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-navigation-overlay[data-state] {
+    --navigation-duration: 0s;
+  }
+}

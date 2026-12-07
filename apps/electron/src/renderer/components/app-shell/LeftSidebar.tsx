@@ -186,7 +186,7 @@ export function LeftSidebar({ links, isCollapsed, getItemProps, focusedItemId, i
     <div className={cn("flex flex-col select-none", !isNested && "py-1")}>
       <NavWrapper
         className={cn(
-          "grid gap-0.5",
+          "grid grid-cols-1 gap-0.5 [&>*]:min-w-0",
           isNested ? "pl-5 pr-0 relative" : "px-2"
         )}
         role="navigation"
@@ -223,14 +223,17 @@ export function LeftSidebar({ links, isCollapsed, getItemProps, focusedItemId, i
           )
           const buttonElement = link.actions ? (
             <div className="group/project-row relative">
-              {React.cloneElement(navigationButton, { className: 'pr-9' })}
+              {React.cloneElement(navigationButton, { className: link.isProcessing ? 'pr-14' : 'pr-9' })}
               {(link.isProcessing || link.hasUnread) && (
-                <span className="pointer-events-none absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center gap-1 opacity-100 transition-[opacity,scale] duration-150 ease-out motion-reduce:transition-none group-hover/project-row:scale-90 group-hover/project-row:opacity-0 group-focus-within/project-row:scale-90 group-focus-within/project-row:opacity-0 group-has-[[data-state=open]]/project-row:opacity-0">
+                <span className={cn(
+                  "pointer-events-none absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center",
+                  !link.isProcessing && "transition-[opacity,scale] duration-150 ease-out motion-reduce:transition-none group-hover/project-row:scale-90 group-hover/project-row:opacity-0 group-focus-within/project-row:scale-90 group-focus-within/project-row:opacity-0 group-has-[[data-state=open]]/project-row:opacity-0",
+                )}>
                   {link.isProcessing ? <SessionRunningMark /> : <CompletionUnreadMark />}
                 </span>
               )}
               <div
-                className="absolute right-1 top-1/2 -translate-y-1/2"
+                className={cn("absolute top-1/2 -translate-y-1/2", link.isProcessing ? "right-7" : "right-1")}
                 onKeyDown={(event) => event.stopPropagation()}
                 onClick={(event) => event.stopPropagation()}
               >
@@ -248,7 +251,7 @@ export function LeftSidebar({ links, isCollapsed, getItemProps, focusedItemId, i
           // ContextMenuTrigger with asChild sets data-state="open" on the button
           // so only the clicked item highlights, not the entire section.
           const content = (
-            <div className="group/section">
+            <div className="group/section min-w-0">
               {link.contextMenu ? (
                 <ContextMenu modal={true}>
                   <ContextMenuTrigger asChild>
@@ -403,9 +406,9 @@ function SortableStatusList({ items, onReorder, getItemProps, focusedItemId, tra
         <SortableList
           items={sortableItems}
           onReorder={handleReorder}
-          className="grid gap-0.5"
+          className="grid grid-cols-1 gap-0.5 [&>*]:min-w-0"
           renderItem={(item) => (
-            <div className="group/section">
+            <div className="group/section min-w-0">
               {item.contextMenu ? (
                 <ContextMenu modal={true}>
                   <ContextMenuTrigger asChild>
@@ -457,9 +460,9 @@ function SortableStatusList({ items, onReorder, getItemProps, focusedItemId, tra
             <div className="my-1 ml-2" aria-hidden="true">
               <div className="h-px bg-foreground/5" />
             </div>
-            <div className="grid gap-0.5">
+            <div className="grid grid-cols-1 gap-0.5 [&>*]:min-w-0">
               {trailingItems.map(item => (
-                <div key={item.id} className="group/section">
+                <div key={item.id} className="group/section min-w-0">
                   <SidebarButton
                     link={item}
                     itemProps={getItemProps?.(item.id)}
@@ -561,11 +564,15 @@ const SidebarButton = React.forwardRef<HTMLButtonElement, SidebarButtonProps & R
           </span>
         )}
         {/* Label Badge: Shows count or status on the right, revealed on section hover */}
-        {!link.actions && link.isProcessing && <SessionRunningMark />}
         {!link.actions && link.hasUnread && <CompletionUnreadMark />}
         {link.label && (
           <span data-touch-reveal="true" className={cn(link.afterTitle ? 'ml-0' : 'ml-auto', 'text-xs text-foreground/30 opacity-0 group-hover/section:opacity-100 group-data-[state=open]:opacity-100 group-data-[edit-active=true]:opacity-100 transition-opacity')}>
             {link.label}
+          </span>
+        )}
+        {!link.actions && link.isProcessing && (
+          <span className={cn("flex shrink-0 items-center justify-center", !link.label && !link.afterTitle && "ml-auto")}>
+            <SessionRunningMark />
           </span>
         )}
       </button>

@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { localArtifactLinks, localArtifactPath } from '@craft-agent/shared/utils'
@@ -74,7 +74,7 @@ test('conversation edits retain old bytes, publish stable version identities and
     const link = '[报告](<中文 报告.html>)'
     await turn.track(link)
     const first = store.findByPath(file)!
-    writeFileSync(file, 'revised') // OfficeCLI/Shell can modify the file without a native Write event.
+    writeFileSync(file, 'revised') // Python/Shell can modify the file without a native Write event.
     const answer = `已调整报告配色并保留布局。\n\n${link}`
     const refs = await turn.capture(answer, 'session/user-2')
     expect(refs).toEqual([{ path: '中文 报告.html', artifactId: first.id, versionId: store.read(first.id).currentVersion, ordinal: 2, change: 'modified' }])
@@ -396,4 +396,210 @@ test('a selected Chinese result is versioned even without a Markdown file link',
     expect((await turn.capture('报告已完成。', 'session/user-1', undefined, [file])))
       .toMatchObject([{ path: file, ordinal: 1, change: 'created' }])
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('batch capture registers many new deliverables without redundant store.capture re-reads', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'conversation-batch-capture-'))
+  try {
+    const store = new ArtifactVersions(join(root, 'versions'), 'host', 'workspace')
+    let registerCalls = 0
+    let captureCalls = 0
+    const origRegister = store.register.bind(store)
+    const origCapture = store.capture.bind(store)
+    store.register = (...args) => { registerCalls++; return origRegister(...args) }
+    store.capture = (...args) => { captureCalls++; return origCapture(...args) }
+
+    const files = Array.from({ length: 40 }, (_, i) => {
+      const p = join(root, `chapter-${i + 1}.md`)
+      writeFileSync(p, `# Chapter ${i + 1}\nBody content`)
+      return p
+    })
+    const turn = new ConversationArtifactVersions(store, [root], async p => realpathSync(p), () => {}, Date.now() - 1000)
+    const refs = await turn.capture('已批量生成 40 个章节文件。', 'session/user-batch', undefined, files, false)
+    expect(refs).toHaveLength(40)
+    expect(refs.every(ref => ref.change === 'created' && ref.ordinal === 1 && !!ref.artifactId)).toBe(true)
+    expect(registerCalls).toBe(40)
+    expect(captureCalls).toBe(0)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('excluded blocked paths also exclude tracked hard-link aliases of the same file', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'conversation-hardlink-exclude-'))
+  try {
+    const sharedDir = join(root, 'shared')
+    const projectDir = join(root, 'project')
+    mkdirSync(sharedDir, { recursive: true })
+    mkdirSync(projectDir, { recursive: true })
+    const sharedDeck = join(sharedDir, 'deck.pptx')
+    const projectDeck = join(projectDir, 'deck.pptx')
+    writeFileSync(sharedDeck, 'v1-deck')
+    linkSync(sharedDeck, projectDeck)
+
+    const store = new ArtifactVersions(join(root, 'versions'), 'host', 'workspace')
+    const turn = new ConversationArtifactVersions(store, [root], async p => realpathSync(p), () => {}, Date.now() - 1000)
+    await turn.trackPath(sharedDeck)
+    // Edit in place via the project hard link, then block the project path.
+    writeFileSync(projectDeck, 'v2-blocked-deck')
+    const refs = await turn.capture('G4 blocked.', 'session/u2', undefined, [], false, [projectDeck])
+    expect(refs).toEqual([])
+    expect(store.findByPath(sharedDeck)!.versions).toHaveLength(1)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('a newly written file already on disk when trackPath runs is not misrecorded as a pre-turn baseline', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'conversation-write-race-'))
+  try {
+    mkdirSync(join(root, 'docs'), { recursive: true })
+    const inventory = new ArtifactCandidateInventory([root])
+    const store = new ArtifactVersions(join(root, 'versions'), 'host', 'workspace')
+    const turn = new ConversationArtifactVersions(
+      store,
+      [root],
+      async p => realpathSync(p),
+      () => {},
+      Date.now(),
+      p => (inventory.tracks(p) ? inventory.existedAtStart(p) : undefined),
+    )
+    turn.markToolsStarted()
+
+    // Simulate subprocess Write creating the new HTML file before tool_start calls trackPath().
+    const diagram = join(root, 'docs', 'misaka-architecture.html')
+    writeFileSync(diagram, '<!doctype html><html><body>Architecture</body></html>')
+    await turn.trackPath('./docs/misaka-architecture.html')
+
+    // Must not have created a premature sourceless baseline record before capture().
+    expect(store.findByPath(diagram)).toBeUndefined()
+
+    const refs = await turn.capture(
+      '[查看架构图](./docs/misaka-architecture.html)\n\n已完成系统架构图绘制。',
+      'session/user-1',
+      undefined,
+      inventory.changed(),
+      false,
+    )
+    expect(refs).toHaveLength(1)
+    expect(refs[0]).toMatchObject({ ordinal: 1, change: 'created' })
+    const record = store.findByPath(diagram)!
+    expect(record.versions).toHaveLength(1)
+    expect(record.versions[0]).toMatchObject({
+      ordinal: 1,
+      sourceRunId: 'session/user-1',
+      summary: '已完成系统架构图绘制。',
+      summaryOrigin: 'assistant',
+    })
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('creating a new file with Write and later calling Edit in the same turn publishes a single v1 created deliverable', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'conversation-write-then-edit-'))
+  try {
+    const store = new ArtifactVersions(join(root, 'versions'), 'host', 'workspace')
+    const turn = new ConversationArtifactVersions(store, [root], async p => p, () => {})
+    const report = join(root, 'new-report.html')
+
+    // PreToolUse before Write: file does not exist yet -> queued in pendingWrites.
+    await turn.trackPath(report)
+    writeFileSync(report, '<h1>Draft</h1>')
+    // PreToolUse before a follow-up Edit (or delayed tool_start): file now exists, must stay pending (no phantom baseline).
+    await turn.trackPath(report)
+    expect(store.findByPath(report)).toBeUndefined()
+
+    // Even if Edit made no changes, the newly created file must still be delivered as v1 created.
+    const refs = await turn.capture('已生成新报告。', 'session/user-1', undefined, [], false)
+    expect(refs).toHaveLength(1)
+    expect(refs[0]).toMatchObject({ path: report, ordinal: 1, change: 'created' })
+    expect(store.findByPath(report)!.versions).toHaveLength(1)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('an untouched old file in an untracked sibling session is treated as pre-existing baseline, never a new deliverable', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'conversation-sibling-session-'))
+  const current = join(root, 'sessions', 'current')
+  const sibling = join(root, 'sessions', 'other')
+  try {
+    mkdirSync(current, { recursive: true })
+    mkdirSync(sibling, { recursive: true })
+    const siblingReport = join(sibling, 'old-report.html')
+    writeFileSync(siblingReport, '<h1>Old</h1>')
+    await Bun.sleep(ARTIFACT_WRITE_CLOCK_SKEW_MS + 20)
+
+    const inventory = new ArtifactCandidateInventory([root, current], root)
+    const store = new ArtifactVersions(join(root, 'versions'), 'host', 'workspace')
+    const turn = new ConversationArtifactVersions(
+      store,
+      [root, current],
+      async p => realpathSync(p),
+      () => {},
+      Date.now(),
+      p => (inventory.tracks(p) ? inventory.existedAtStart(p) : undefined),
+    )
+
+    // Prior assistant message cited a file from another session; tracking it at turn start must not publish it if unchanged.
+    await turn.trackPath(siblingReport)
+    const refs = await turn.capture('未修改任何文件。', 'session/user-2', undefined, inventory.changed(), false)
+    expect(refs).toEqual([])
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('a file created outside scanned roots after markToolsStarted is not registered as a pre-turn baseline', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'conversation-external-midturn-'))
+  const external = mkdtempSync(join(tmpdir(), 'conversation-external-dest-'))
+  try {
+    const store = new ArtifactVersions(join(root, 'versions'), 'host', 'workspace')
+    const turn = new ConversationArtifactVersions(store, [root], async p => realpathSync(p), () => {}, Date.now())
+    turn.markToolsStarted(Date.now())
+    await Bun.sleep(ARTIFACT_WRITE_CLOCK_SKEW_MS + 15)
+
+    // File created by Bash outside scanned roots after tools started, then later targeted by Edit.
+    const out = join(external, 'midturn-diagram.html')
+    writeFileSync(out, '<html>v1</html>')
+    await turn.trackPath(out)
+    expect(store.findByPath(out)).toBeUndefined()
+
+    const refs = await turn.capture('已生成外部架构图。', 'session/user-1', undefined, [], false)
+    expect(refs).toHaveLength(1)
+    expect(refs[0]).toMatchObject({ ordinal: 1, change: 'created' })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(external, { recursive: true, force: true })
+  }
+})
+
+test('a readable existing file in an unlistable directory preserves its pre-edit baseline', async () => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return
+  const root = mkdtempSync(join(tmpdir(), 'conversation-unlistable-baseline-'))
+  const reports = join(root, 'reports')
+  try {
+    mkdirSync(reports)
+    const report = join(reports, 'report.html')
+    writeFileSync(report, '<h1>Original v1</h1>')
+    chmodSync(reports, 0o111)
+    await Bun.sleep(ARTIFACT_WRITE_CLOCK_SKEW_MS + 15)
+
+    const inventory = new ArtifactCandidateInventory([root])
+    const store = new ArtifactVersions(join(root, 'versions'), 'host', 'workspace')
+    const turn = new ConversationArtifactVersions(
+      store,
+      [root],
+      async p => realpathSync(p),
+      () => {},
+      Date.now(),
+      p => (inventory.tracks(p) ? inventory.existedAtStart(p) : undefined),
+    )
+
+    // Turn-start tracking of a prior link must record v1 baseline even though reports/ cannot be listed.
+    await turn.trackPath(report)
+    turn.markToolsStarted()
+    writeFileSync(report, '<h1>Edited v2</h1>')
+    const refs = await turn.capture(`已修改报告。[报告](${report})`, 'session/user-2', undefined, [], true)
+    expect(refs).toHaveLength(1)
+    expect(refs[0]).toMatchObject({ ordinal: 2, change: 'modified' })
+    const record = store.findByPath(report)!
+    expect(record.versions).toHaveLength(2)
+    expect(store.versionBytes(record.id, record.versions[0]!.id).toString()).toBe('<h1>Original v1</h1>')
+    expect(store.versionBytes(record.id, record.versions[1]!.id).toString()).toBe('<h1>Edited v2</h1>')
+  } finally {
+    chmodSync(reports, 0o700)
+    rmSync(root, { recursive: true, force: true })
+  }
 })

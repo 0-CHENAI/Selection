@@ -27,8 +27,12 @@ export {
   type ShikiThemeProviderProps,
 } from './context'
 
-// Chat components
+  // Chat components
 export {
+  isOfficeDocumentTool,
+  formatOfficeToolSummary,
+  sanitizeOfficeToolOutput,
+  stripLegacyPptG4Blocks,
   SessionViewer,
   TurnCard,
   ResponseActionRow,
@@ -46,9 +50,12 @@ export {
   UserMessageBubble,
   formatUserMessageTime,
   ClarificationCard,
+  ClarificationDetailsOverlay,
+  ClarificationFoldDetails,
   ClarificationSummary,
   SystemMessage,
   withTaskMessagePresentation,
+  ATTACHMENT_CARD_CLASSES,
   FileTypeIcon,
   getFileTypeLabel,
   asRecord,
@@ -183,6 +190,9 @@ export {
   OverlayLayerProvider,
   useOverlayLayer,
   tooltipZIndexClass,
+  menuZIndexClass,
+  DEFAULT_MENU_Z_CLASS,
+  NESTED_MENU_Z_CLASS,
   ERROR_TOOLTIP_CONTENT_CLASS,
 } from './components/overlay-layer'
 
@@ -246,6 +256,10 @@ export {
   DocumentFormattedMarkdownOverlay,
   ImagePreviewOverlay,
   PDFPreviewOverlay,
+  DocumentPreviewHeader,
+  FontNotice,
+  normalizeMissingFonts,
+  extractPreviewFileName,
   detectLanguage,
   detectLanguageFromPath,
   type CodePreviewOverlayProps,
@@ -259,13 +273,28 @@ export {
   type DocumentFormattedMarkdownOverlayProps,
   type ImagePreviewOverlayProps,
   type PDFPreviewOverlayProps,
+  type DocumentPreviewHeaderProps,
+  type FontNoticeProps,
   ActivityCardsOverlay,
   type ActivityCardsOverlayProps,
 } from './components/overlay'
 
+// Offline PDF document viewer (DeepSeek Harness-aligned double-buffered renderer)
+export {
+  PdfDocumentViewer,
+  PDF_MIN_ZOOM,
+  PDF_MAX_ZOOM,
+  PDF_ZOOM_STEP,
+  computePdfRasterRatio,
+  resolvePdfjsAssetUrls,
+  type PdfDocumentViewerProps,
+  type PdfjsAssetUrls,
+} from './components/pdf'
+
 // File classification (for link interceptor)
 export {
   classifyFile,
+  getOfficeFormatLabel,
   type FilePreviewType,
   type FileClassification,
 } from './lib/file-classification'

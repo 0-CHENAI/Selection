@@ -2020,6 +2020,7 @@ export function shouldAllowToolInMode(
   if (SESSION_TOOL_NAMES.has(toolName)) {
     const safeAllowedSessionTools = getSessionSafeAllowedToolNames({
       includeDeveloperFeedback: FEATURE_FLAGS.developerFeedback,
+      includeInactiveActivationGroups: true,
     });
 
     if (safeAllowedSessionTools.has(toolName)) {
@@ -2044,6 +2045,7 @@ export function shouldAllowToolInMode(
       const safeAllowedSessionTools = getSessionSafeAllowedToolNames({
         prefix: 'mcp__session__',
         includeDeveloperFeedback: FEATURE_FLAGS.developerFeedback,
+        includeInactiveActivationGroups: true,
       });
 
       if (safeAllowedSessionTools.has(toolName)) {
@@ -2093,6 +2095,11 @@ export function shouldAllowToolInMode(
       allowed: false,
       reason: `API ${method} ${path ?? ''} is blocked in ${config.displayName}. Switch to Ask or Allow All mode (${config.shortcutHint}) to make changes.`
     };
+  }
+
+  // Client-side MCP resource wrappers (not mcp__-prefixed source tools).
+  if (toolName === 'list_mcp_resources' || toolName === 'read_mcp_resource') {
+    return { allowed: true };
   }
 
   // A tool none of the above knows may change things: Explore runs only what it knows to be read-only
@@ -2210,13 +2217,11 @@ export function formatSessionState(
     result += `\ndataFolderPath: ${options.dataFolderPath}`;
   }
 
-  // This turn's model. Slide visual QA follows the line instead of assuming vision or OCR.
+  // This turn's model image capability.
   if (options?.imageInput === true) {
     result += '\nimageInput: enabled';
-    result += '\nslideVisualQa: Read each slide image, or pass it in call_llm attachments. Do not OCR.';
   } else if (options?.imageInput === false) {
     result += '\nimageInput: unavailable';
-    result += '\nslideVisualQa: report image_capability_mismatch and leave G4 blocked. Do not OCR.';
   }
 
   result += '\n</session_state>';

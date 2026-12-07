@@ -5,7 +5,99 @@ export type ResolvedMarkdownLinkTarget =
   | { kind: 'file'; path: string }
   | { kind: 'url'; url: string }
 
+export interface LocalPathTargetClassification {
+  name: string
+  isDirectory: boolean
+}
+
 const KNOWN_FILE_NAME_RE = new RegExp(`\\.(?:${FILE_EXTENSIONS_PATTERN})$`, 'i')
+
+const KNOWN_EXTENSIONLESS_FILE_NAMES = new Set([
+  'readme', 'license', 'licence', 'copying', 'notice', 'changelog', 'history',
+  'authors', 'contributors', 'patents', 'security', 'codeowners', 'maintainers',
+  'install', 'news', 'todo', 'changes', 'version', 'versions',
+  'makefile', 'gnumakefile', 'bsdmakefile', 'dockerfile', 'containerfile',
+  'jenkinsfile', 'vagrantfile', 'procfile', 'brewfile', 'gemfile', 'rakefile',
+  'guardfile', 'capfile', 'fastfile', 'appfile', 'matchfile', 'deliverfile',
+  'podfile', 'cartfile', 'justfile', 'taskfile', 'earthfile', 'tiltfile',
+  'snakefile', 'caddyfile', 'puppetfile', 'berksfile', 'thorfile', 'buildfile',
+  'cmakelists', 'workspace', 'build', 'gradlew', 'mvnw',
+  'hosts', 'passwd', 'shadow', 'group', 'fstab', 'crontab', 'sudoers',
+])
+
+const KNOWN_DOTFILE_NAMES = new Set([
+  '.env', '.gitignore', '.gitattributes', '.gitmodules', '.gitkeep',
+  '.editorconfig', '.npmrc', '.nvmrc', '.yarnrc', '.pnpmrc',
+  '.dockerignore', '.eslintignore', '.prettierignore', '.npmignore', '.stylelintignore',
+  '.babelrc', '.eslintrc', '.prettierrc', '.browserslistrc', '.mailmap',
+  '.bashrc', '.zshrc', '.bash_profile', '.zprofile', '.profile', '.vimrc',
+  '.htaccess', '.htpasswd', '.netrc', '.curlrc', '.wgetrc', '.ds_store',
+  '.python-version', '.node-version', '.ruby-version', '.tool-versions',
+])
+
+// Plausible file extension: ASCII alphanumeric (plus + for .c++) containing at least
+// one ASCII letter, so versioned/numbered folders (v1.2.0, 2026.12, 1.项目资料, 01.my-dir)
+// are still recognized as directories.
+const PLAUSIBLE_FILE_EXT_RE = /^(?:[A-Za-z][A-Za-z0-9+]{0,11}|[0-9]+[A-Za-z][A-Za-z0-9]{0,11})$/
+
+function isLikelyFileBasename(name: string): boolean {
+  if (!name || name === '.' || name === '..' || name === '~') return false
+  const dot = name.lastIndexOf('.')
+  if (dot > 0) {
+    return PLAUSIBLE_FILE_EXT_RE.test(name.slice(dot + 1))
+  }
+  const lower = name.toLowerCase()
+  if (dot === 0) {
+    return KNOWN_DOTFILE_NAMES.has(lower)
+  }
+  return KNOWN_EXTENSIONLESS_FILE_NAMES.has(lower)
+}
+
+/**
+ * Classify a resolved local filesystem path as a file or directory for inline link rendering.
+ *
+ * Explicit trailing slashes and root/dot segments always classify as directories.
+ * Paths without a trailing slash classify as files when their basename carries a plausible
+ * file extension or matches a well-known dotfile / extensionless filename; otherwise they
+ * classify as directories (e.g. `outputs`, `skills/lieflat-charts`, `.selection`).
+ */
+export function classifyLocalPathTarget(filePath: string): LocalPathTargetClassification | undefined {
+  const normalized = filePath.trim().replace(/\\/g, '/')
+  if (!normalized) return undefined
+
+  const withoutQuery = normalized.replace(/[?#].*$/, '')
+  if (!withoutQuery) return undefined
+
+  const hasTrailingSlash = withoutQuery.endsWith('/')
+  const trimmed = withoutQuery.replace(/\/+$/, '')
+
+  if (!trimmed) {
+    return { name: '/', isDirectory: true }
+  }
+  if (/^[A-Za-z]:$/.test(trimmed)) {
+    return { name: `${trimmed}/`, isDirectory: true }
+  }
+
+  const rawBasename = trimmed.split('/').pop() ?? ''
+  if (!rawBasename) {
+    return { name: withoutQuery, isDirectory: true }
+  }
+
+  if (hasTrailingSlash || rawBasename === '.' || rawBasename === '..' || rawBasename === '~') {
+    return { name: rawBasename, isDirectory: true }
+  }
+
+  // Handle editor-style `file.ts:42` or `file.ts:42:10` suffixes when the stripped name is a file.
+  const withoutLineRef = rawBasename.replace(/(?::\d+){1,2}$/, '')
+  if (withoutLineRef !== rawBasename && isLikelyFileBasename(withoutLineRef)) {
+    return { name: withoutLineRef, isDirectory: false }
+  }
+
+  return {
+    name: rawBasename,
+    isDirectory: !isLikelyFileBasename(rawBasename),
+  }
+}
 
 function normalizeFileUrlPath(path: string): string {
   return /^\/[A-Za-z]:[\\/]/.test(path) ? path.slice(1) : path

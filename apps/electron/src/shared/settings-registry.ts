@@ -62,7 +62,6 @@ export const HIDDEN_SETTINGS_SUBPAGES: readonly SettingsSubpage[] = [
   'input',
   'labels',
   'permissions',
-  'messaging',
 ]
 
 export function isVisibleSettingsSubpage(value: SettingsSubpage): boolean {

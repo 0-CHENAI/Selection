@@ -3,6 +3,7 @@
  */
 
 // Turn utilities (pure functions, no React)
+export * from './office-tool-summary'
 export * from './turn-utils'
 export * from './follow-up-helpers'
 export {
@@ -53,12 +54,20 @@ export { InlineExecution, mapToolEventToActivity, type InlineExecutionProps, typ
 export { TurnCardActionsMenu, type TurnCardActionsMenuProps } from './TurnCardActionsMenu'
 export { SessionViewer, type SessionViewerProps, type SessionViewerMode } from './SessionViewer'
 export { UserMessageBubble, formatUserMessageTime, type UserMessageBubbleProps } from './UserMessageBubble'
-export { ClarificationCard, ClarificationSummary, type ClarificationCardProps, type ClarificationSummaryProps, type ClarificationResponse } from './ClarificationCard'
+export {
+  ClarificationCard,
+  ClarificationDetailsOverlay,
+  ClarificationFoldDetails,
+  ClarificationSummary,
+  type ClarificationCardProps,
+  type ClarificationSummaryProps,
+  type ClarificationResponse,
+} from './ClarificationCard'
 export { SystemMessage, type SystemMessageProps, type SystemMessageType } from './SystemMessage'
 export { withTaskMessagePresentation } from './task-message-presentation'
 
 // Attachment helpers
-export { FileTypeIcon, getFileTypeLabel, type FileTypeIconProps } from './attachment-helpers'
+export { ATTACHMENT_CARD_CLASSES, FileTypeIcon, getFileTypeLabel, type FileTypeIconProps } from './attachment-helpers'
 
 // Accept plan dropdown (for plan cards)
 export { AcceptPlanDropdown } from './AcceptPlanDropdown'
@@ -67,7 +76,7 @@ export { ResponseSourcesLayout } from './ResponseSourcesLayout'
 export { ArtifactSupplementsProvider, mergeArtifactSupplements, useArtifactSupplements } from './artifact-supplements'
 export { ArtifactSupplementShelf, ResponseArtifacts } from './ResponseArtifacts'
 export type { ArtifactSupplement, MergedArtifactRow } from './artifact-supplements'
-export { artifactPathKey, extractDeliveredResponseArtifacts } from './response-artifacts'
-export type { ArtifactChange, ResponseArtifact } from './response-artifacts'
+export { artifactCategory, artifactPathKey, extractDeliveredResponseArtifacts, organizeArtifactShelf } from './response-artifacts'
+export type { ArtifactCategory, ArtifactChange, ArtifactFolderGroup, ArtifactShelfItem, ArtifactSingleItem, OrganizedArtifactShelf, ResponseArtifact } from './response-artifacts'
 export { collectTurnResearchSources, sourceUrlKey } from './source-metadata'
 export type { ResponseSource } from './response-sources'

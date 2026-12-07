@@ -52,11 +52,6 @@ describe('skill glob matching', () => {
     expect(matchSkillsByGlobs([pdf], { message: 'summarize this pdf conceptually' })).toEqual([]);
   });
 
-  it('does not suggest excluded format skills', () => {
-    const format = skill({ slug: 'officecli-docx', globs: ['**/*.docx'] });
-    expect(matchSkillsByGlobs([format], { message: 'edit report.docx' })).toEqual([]);
-  });
-
   it('formats a soft suggestion without a force-read directive', () => {
     const text = formatSkillSuggestions([
       { slug: 'pdf-review', title: 'PDF Review', skillMdPath: '/skills/pdf-review/SKILL.md', reason: 'glob' },
@@ -67,17 +62,16 @@ describe('skill glob matching', () => {
     expect(text).not.toContain('Do not take any other action');
   });
 
-  it('includes officecli for pre-enable when an Office file hard-loads the router', () => {
-    const officecli = skill({ slug: 'officecli', globs: ['**/*.docx'], requiredSources: ['unused'] });
+  it('collects mentioned and glob-matched skills for source pre-enable without hard-loading officecli', () => {
     const pdf = skill({ slug: 'pdf-review', globs: ['**/*.pdf'], requiredSources: ['qwen-mm'] });
     const slugs = collectSkillSlugsForSourcePreEnable({
       message: 'compare notes.pdf with 巡察报告.docx',
       mentionedSlugs: ['commit'],
-      skills: [officecli, pdf, skill({ slug: 'commit', requiredSources: ['github'] })],
+      skills: [pdf, skill({ slug: 'commit', requiredSources: ['github'] })],
     });
     expect(slugs).toContain('commit');
     expect(slugs).toContain('pdf-review');
-    expect(slugs).toContain('officecli');
+    expect(slugs).not.toContain('officecli');
   });
 
   it('matches a Chinese Office filename against **/*.docx', () => {
@@ -85,13 +79,6 @@ describe('skill glob matching', () => {
     expect(extractPathLikeTokens('请改 巡察报告.docx')).toContain('巡察报告.docx');
     expect(matchSkillsByGlobs([review], { message: '请改 巡察报告.docx' }).map(m => m.slug))
       .toEqual(['doc-review']);
-  });
-
-  it('pre-enables officecli from a file hard-load even when the skill has no globs', () => {
-    expect(collectSkillSlugsForSourcePreEnable({
-      message: '请改 巡察报告.docx',
-      skills: [skill({ slug: 'officecli', requiredSources: ['unused'] })],
-    })).toEqual(['officecli']);
   });
 
   it('still returns a glob-matched skill slug for source pre-enable', () => {

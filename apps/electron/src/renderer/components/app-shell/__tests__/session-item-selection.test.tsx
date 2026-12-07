@@ -71,10 +71,10 @@ function renderProjectSession(
   )
 }
 
-function render(selected: boolean, multiSelected: boolean, keyboardActive: boolean) {
+function render(selected: boolean, multiSelected: boolean, keyboardActive: boolean, projectId?: string) {
   return wrap(
     <SessionItem
-      item={{ id: 'previous', name: '原会话', lastMessageAt: 1 } as SessionMeta}
+      item={{ id: 'previous', name: '原会话', lastMessageAt: 1, projectId } as SessionMeta}
       index={0}
       isFirstInGroup
       isSelected={selected}
@@ -82,6 +82,7 @@ function render(selected: boolean, multiSelected: boolean, keyboardActive: boole
       itemProps={{ 'aria-selected': keyboardActive, onKeyDown: () => {} }}
       onSelect={() => {}}
     />,
+    { projects: [FORK_REDUCE] },
   )
 }
 
@@ -96,6 +97,23 @@ describe('session row selection', () => {
     const html = render(true, false, false)
     expect(html).toContain('aria-selected="true"')
     expect(html).toContain('data-selected="true"')
+  })
+
+  it('uses one inset rounded marker for project colors, active sessions and multi-selection', () => {
+    for (const projectId of [FORK_REDUCE.id, undefined]) {
+      for (const [selected, multiSelected] of [[true, false], [false, true], [false, false]]) {
+        const html = render(selected, multiSelected, false, projectId)
+        const markers = html.match(/<div data-slot="row-indicator"[^>]*>/g) ?? []
+        if (!projectId && !selected && !multiSelected) {
+          expect(markers).toHaveLength(0)
+          continue
+        }
+        expect(markers).toHaveLength(1)
+        expect(markers[0]).toContain('inset-y-1.5 w-[3px] rounded-r-sm')
+        if (projectId) expect(markers[0]).toContain('background-color:#64748b')
+        else expect(markers[0]).toContain('bg-accent')
+      }
+    }
   })
 
   it('keeps multi-selected conversations accessible', () => {
@@ -151,9 +169,10 @@ describe('session row project name tag', () => {
       createdAt: 1,
     } satisfies MessagingBinding])
 
-    const html = renderProjectSession({ id: 's1', projectId: 'proj-fork' }, store)
+    const html = renderProjectSession({ id: 's1', workspaceId: 'ws', projectId: 'proj-fork' }, store)
 
-    expect(html).toContain('Lark / Feishu')
+    expect(html).toContain('>Lark</span>')
+    expect(html).not.toContain('Feishu')
     expect(html).toContain('项目初步查看')
     expect(html).not.toContain('Fork Reduce')
     expect(html).toContain('font-sans truncate min-w-0')

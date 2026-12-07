@@ -464,3 +464,25 @@ it('shows a marker-v1 final after regenerating a user message from an explicit-v
     }
   }
 })
+
+it('shows a streaming/legacy final after regenerating a user message carrying superseded explicit-v1 metadata', () => {
+  const body = '你说得对，我查了实时数据确认了这一点 —— **Orca 的 star 数差不多是 Herdr 的 2.7 倍**。'
+  const messages: Message[] = [
+    { id: 'user', role: 'user', content: 'orca的star数似乎比herdr高很多', timestamp: 1, answerProtocol: 'explicit-v1', answerRunId: 'stale-run', answerRoutingVersion: 1 },
+    { id: 'think-0', role: 'assistant', content: 'Let me check GitHub star counts.', timestamp: 2, isIntermediate: true, phase: 'intermediate', streamKind: 'thinking', presentationProtocol: 'legacy', turnId: 'pi-turn-1__think0' },
+    { id: 'tool-1', role: 'tool', content: 'Running Bash...', toolName: 'Bash', toolUseId: 'call-1', toolStatus: 'completed', toolResult: '{"stargazers_count":147459}', timestamp: 3, turnId: 'pi-turn-1' },
+    { id: 'final', role: 'assistant', content: body, timestamp: 4, isIntermediate: false, phase: 'unclassified', presentationProtocol: 'legacy', turnId: 'pi-turn-1__m4' },
+  ]
+  for (const transcript of [messages, messages.map(messageToStored).map(storedToMessage)]) {
+    for (const isSessionProcessing of [true, false]) {
+      const turn = groupMessagesByTurn(transcript, { isSessionProcessing }).find(t => t.type === 'assistant')!
+      expect(turn.response?.text).toBe(body)
+      expect(turn.response?.messageId).toBe('final')
+      expect(turn.answerRunId).toBeUndefined()
+      expect(turn.answerRoutingVersion).toBeUndefined()
+      expect(turn.activities.some(activity => activity.content === body)).toBe(false)
+      expect(turn.activities.some(activity => activity.id === 'think-0')).toBe(true)
+      expect(turn.activities.some(activity => activity.id === 'tool-1')).toBe(true)
+    }
+  }
+})

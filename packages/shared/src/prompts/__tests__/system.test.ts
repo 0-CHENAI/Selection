@@ -23,7 +23,6 @@ import {
   getWorkingDirectoryContext,
 } from '../system'
 import type { ProjectPromptContext } from '../../projects/types.ts'
-import { getBundledOfficecliRouterSkillMd } from '../../utils/officecli.ts'
 import {
   GIT_COAUTHOR_TRAILER,
   LEGACY_CRAFT_GIT_COAUTHOR_EMAILS,
@@ -106,6 +105,14 @@ describe('system prompt guidance', () => {
     expect(on).toContain('same-turn fan-out')
     expect(on).toContain('qualified v3 Task')
     expect(on).not.toContain('qualified v2 Task')
+  })
+
+  it('guides PRO co-reading without planning short readings', () => {
+    const prompt = getSystemPrompt(undefined, undefined, '/tmp/workspace', '/tmp/workspace')
+
+    expect(prompt).toContain('use `document_index` and `document_read`')
+    expect(prompt).toContain('Ground interpretations in cited pages or units and recheck challenged passages')
+    expect(prompt).toContain('Stay in this chat unless independent lines or a durable report are needed')
   })
 
   it('keeps scratch artifacts out of the user-selected working directory (#163)', () => {
@@ -199,8 +206,8 @@ describe('system prompt guidance', () => {
     expect(prompt).toContain('do **not** automatically `archive_session`')
     expect(prompt).toContain('`run_task`')
     expect(prompt).toContain('`control_task_run`')
-    expect(prompt).toContain('Do not ask for plan approval when the user already authorized the goal')
-    expect(prompt).toContain('Editor submit_task_definition still creates only an unsaved proposal')
+    expect(prompt).toContain("Don't reconfirm authorized goals; ask only to expand permissions or change goals or locked constraints")
+    expect(prompt).toContain('editor submit_task_definition leaves an unsaved draft')
     expect(prompt).not.toContain('mandatory when generating a new task')
     expect(prompt).toContain('`submit_task_output`')
     expect(prompt).toContain('`submit_task_verdict`')
@@ -229,16 +236,17 @@ describe('system prompt guidance', () => {
 
     expect(prompt).toContain('user-facing replies still use `{title} ({slug})`')
     expect(prompt).not.toContain('user-facing replies still use the display title')
+    expect(prompt).not.toContain('NEVER use `list_mcp_resources`')
   })
 
 
-  it('uses fast Word/Excel delivery even when old guides remain in session history', () => {
+  it('guides Office and PDF tasks to the bundled office skill without OfficeCLI instructions', () => {
     const prompt = getSystemPrompt(undefined, undefined, '/tmp/workspace', '/tmp/workspace')
-    expect(prompt).toContain('Each format guide owns its complete workflow')
-    expect(prompt).toContain('separate paths')
-    expect(prompt).toContain('do not append one path')
-    expect(prompt).not.toContain('Office work has no special')
-    expect(prompt).not.toContain('close only after the loaded official Delivery Gate passes')
+    expect(prompt).toContain('load the built-in `office` skill from `<available_skills>`')
+    expect(prompt).toContain('PowerPoint (`.pptx`/`.ppt`), Word (`.docx`/`.doc`), Excel (`.xlsx`/`.xls`), or `.pdf`')
+    expect(prompt).not.toContain('officecli')
+    expect(prompt).not.toContain('No PDF export')
+    expect(prompt).not.toContain('office_render')
   })
 
   it('states that markdown-preview is reply syntax, not a tool (#255)', () => {
@@ -511,6 +519,7 @@ describe('lean context contracts', () => {
     const { estimateTextTokensConservatively, estimateContextInputBreakdown } = await import('../../agent/backend/pi/context-budget.ts');
     const prompt = getSystemPrompt('', undefined, '/evaluation/workspace', undefined, 'default', 'Selection Backend', false, undefined, false, false);
     expect(estimateTextTokensConservatively(prompt)).toBeLessThan(8000);
+    expect(prompt).toContain('Selection ships those runtimes');
     for (const guide of ['browser-tools.md', 'data-tables.md', 'html-preview.md', 'pdf-preview.md', 'image-preview.md', 'markdown-preview.md', 'mermaid.md', 'llm-tool.md']) {
       expect(prompt).toContain(`/docs/${guide}`);
     }
@@ -526,11 +535,33 @@ describe('lean context contracts', () => {
     expect(prompt).toContain('`humanizer` is English general prose');
     expect(prompt).toContain('`academic-humanizer` is English papers');
     expect(prompt).toContain('verbatim quotes or translation');
-    expect(prompt).toContain('academic-paper guide');
+    expect(prompt).toContain('Word formatting uses the `office` skill');
+    expect(prompt).toContain('load the built-in `office` skill from `<available_skills>`');
+    expect(prompt).not.toContain('officecli');
+    expect(prompt).not.toContain('No PDF export');
+    expect(prompt).not.toContain('office_render');
     // Real system prose mentions these tags several times. Only the appended catalog counts.
     const catalog = '<available_skills>\n- natural-writing: /skills/natural-writing/SKILL.md\n</available_skills>';
     const stats = estimateContextInputBreakdown({ systemPrompt: prompt + '\n' + catalog, messages: [] });
     expect(stats.skills).toBe(estimateTextTokensConservatively(catalog));
-    expect(stats.systemPrompt).toBeGreaterThan(6000);
+    expect(stats.systemPrompt).toBeGreaterThan(5000);
+  });
+
+  it('trims unused source, orchestration, config-table, and session-management manuals when capabilities are inactive', async () => {
+    const { estimateTextTokensConservatively } = await import('../../agent/backend/pi/context-budget.ts');
+    const full = getSystemPrompt('', undefined, '/evaluation/workspace', undefined, 'default', 'Selection Backend', false, undefined, false, false);
+    const lean = getSystemPrompt('', undefined, '/evaluation/workspace', undefined, 'default', 'Selection Backend', false, undefined, false, false, {
+      hasSources: false,
+      hasOrchestration: false,
+      hasActiveTaskRun: false,
+      hasConfigDocs: false,
+      hasSessionManagementGuide: false,
+    });
+    expect(lean).not.toContain('## External Sources');
+    expect(lean).not.toContain('## Configuration Documentation');
+    expect(lean).not.toContain('## Source Templates');
+    expect(lean).not.toContain('Importing and running board tasks');
+    expect(lean).toContain('load the built-in `office` skill from `<available_skills>`');
+    expect(estimateTextTokensConservatively(lean)).toBeLessThan(estimateTextTokensConservatively(full) * 0.65);
   });
 });

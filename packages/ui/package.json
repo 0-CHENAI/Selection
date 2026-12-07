@@ -1,6 +1,6 @@
 {
   "name": "@craft-agent/ui",
-  "version": "3.2.0",
+  "version": "3.4.0",
   "license": "Apache-2.0",
   "description": "Shared React UI components for Selection - session viewer, chat display, markdown rendering",
   "type": "module",
@@ -8,10 +8,12 @@
   "types": "src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./file-open-route": "./src/lib/file-open-route.ts",
     "./chat": "./src/components/chat/index.ts",
     "./chat/SessionViewer": "./src/components/chat/SessionViewer.tsx",
     "./chat/TurnCard": "./src/components/chat/TurnCard.tsx",
     "./chat/turn-utils": "./src/components/chat/turn-utils.ts",
+    "./chat/sources-panel": "./src/components/chat/sources-panel.ts",
     "./chat/source-metadata": "./src/components/chat/source-metadata.ts",
     "./chat/task-message-presentation": "./src/components/chat/task-message-presentation.ts",
     "./markdown": "./src/components/markdown/index.ts",

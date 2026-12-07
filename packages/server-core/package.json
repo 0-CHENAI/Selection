@@ -1,6 +1,6 @@
 {
   "name": "@craft-agent/server-core",
-  "version": "3.2.0",
+  "version": "3.4.0",
   "license": "Apache-2.0",
   "description": "Reusable headless server infrastructure for Selection",
   "type": "module",
@@ -26,12 +26,13 @@
   },
   "dependencies": {
     "@craft-agent/core": "workspace:*",
-    "@craft-agent/office-business-runtime": "workspace:*",
     "@craft-agent/shared": "workspace:*",
+    "@deepseek-ai/libreoffice-kit": "0.2.4",
     "@earendil-works/pi-ai": "1.5.0",
     "fast-xml-parser": "5.2.5",
     "fflate": "^0.8.2",
     "jose": "^6.0.0",
+    "pdf-lib": "1.17.1",
     "pdfjs-dist": "^5.4.0",
     "sharp": "0.34.5",
     "ws": "^8.19.0"

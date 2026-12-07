@@ -1,2 +1,6 @@
 #!/bin/sh
-exec "$CRAFT_UV" run --python 3.12 "$CRAFT_SCRIPTS/img_tool.py" "$@"
+if [ -n "${CRAFT_OFFICE_PYTHON:-}" ] && [ -x "$CRAFT_OFFICE_PYTHON" ]; then
+  exec "$CRAFT_OFFICE_PYTHON" -s "$CRAFT_SCRIPTS/img_tool.py" "$@"
+fi
+PYTHON="${UV_PYTHON:-3.12}"
+exec "$CRAFT_UV" run --python "$PYTHON" "$CRAFT_SCRIPTS/img_tool.py" "$@"

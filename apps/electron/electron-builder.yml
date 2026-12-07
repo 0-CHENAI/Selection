@@ -46,10 +46,8 @@ files:
   - resources/bin/img-tool.cmd
   - resources/bin/ical-tool
   - resources/bin/ical-tool.cmd
-  - resources/bin/officecli
-  - resources/bin/officecli.cmd
-  - resources/bin/officecli-morph-helper
-  - resources/bin/officecli-morph-helper.cmd
+  # Prebuilt native macOS switch addon (universal2, N-API ABI-stable)
+  - resources/native/**/*
   # Include bundled uv binary (platform-specific, only the relevant one ships per build)
   - resources/bin/darwin-arm64/**/*
   - resources/bin/darwin-x64/**/*
@@ -57,14 +55,16 @@ files:
   - resources/bin/linux-x64/**/*
   # Include bundled Bun runtime (platform-specific, set by build script)
   - vendor/bun/**/*
+  # afterPack embeds independent Git/Python archives on Windows and macOS.
+  # Keep the source trees out of the application payload.
+  - "!vendor/git/**/*"
+  - "!vendor/python/**/*"
   # Exclude everything from node_modules (will use extraResources for SDK)
   - "!node_modules/**/*"
   # Build outputs live inside the Electron project. Never recursively package a
   # prior desktop release into the next app bundle.
   - "!release/**"
   - "!release-swarm-preview/**"
-  # Archived PPT samples stay in git and are omitted from the installer.
-  - "!**/ppt-design/styles/_archive/**"
 
 # Why extraResources instead of `files`: since electron-builder v20.15.2,
 # `node_modules` directories are auto-excluded from `files`. extraResources
@@ -81,8 +81,11 @@ publish:
   provider: generic
   url: https://agents.craft.do/electron/latest
 
-# Disable ASAR to avoid decompression overhead and click delays
+# Disable ASAR to avoid decompression overhead and click delays.
+# Run vendor executables from disk, outside app.asar.
 asar: false
+asarUnpack:
+  - vendor/**
 
 mac:
   category: public.app-category.productivity
@@ -123,9 +126,10 @@ mac:
     - "!**/__pycache__/**"
     - "!**/resources/bin/win32-*/**"
     - "!**/resources/bin/linux-*/**"
+    - "!vendor/git/**/*"
+    - "!vendor/python/**/*"
     - "!release/**"
     - "!release-swarm-preview/**"
-    - "!**/ppt-design/styles/_archive/**"
   # Use predictable naming for macOS packages (applies to zip; dmg uses its own config below)
   artifactName: "Selection-${arch}.${ext}"
   # Code signing & notarization (disabled by default for local builds)
@@ -174,10 +178,11 @@ win:
     # Moving them to extraResources avoids this by copying before the collector runs.
     # See: https://github.com/electron-userland/electron-builder/issues/8250
     - "!vendor/bun/**/*"
+    - "!vendor/git/**/*"
+    - "!vendor/python/**/*"
     - "!**/resources/bin/win32-x64/**"
     - "!release/**"
     - "!release-swarm-preview/**"
-    - "!**/ppt-design/styles/_archive/**"
   # Copy executables as extraResources to avoid EBUSY file locking (see comment above)
   extraResources:
     - from: node_modules/@vscode/ripgrep
@@ -209,6 +214,10 @@ linux:
   extraResources:
     - from: node_modules/@vscode/ripgrep
       to: app/node_modules/@vscode/ripgrep
+    - from: vendor/git
+      to: app/vendor/git
+    - from: vendor/python
+      to: app/vendor/python
   # Exclude binaries for other platforms
   files:
     - dist/**/*
@@ -216,6 +225,7 @@ linux:
     - "!**/__pycache__/**"
     - "!**/resources/bin/darwin-*/**"
     - "!**/resources/bin/win32-*/**"
+    - "!vendor/git/**/*"
+    - "!vendor/python/**/*"
     - "!release/**"
     - "!release-swarm-preview/**"
-    - "!**/ppt-design/styles/_archive/**"

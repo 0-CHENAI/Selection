@@ -13,6 +13,8 @@ export interface ConfirmationRequest {
   acknowledgeLabel?: string
   /** Show a warning icon beside the message (risk confirmations). */
   warning?: boolean
+  /** Single-button alert mode: hides the Cancel button and focuses the confirm/OK button. */
+  hideCancel?: boolean
 }
 
 export function createConfirmationController() {
@@ -69,6 +71,23 @@ export function confirmAction(message: string, options: Partial<Omit<Confirmatio
     message, title: i18n.t('dialog.confirmTitle'), confirmLabel: i18n.t('common.continue'),
     cancelLabel: i18n.t('common.cancel'), destructive: true,
     ...options,
+    returnFocus: getReturnFocus(),
+  })
+}
+
+export function alertNotice(
+  message: string,
+  options: Partial<Omit<ConfirmationRequest, 'message' | 'returnFocus' | 'hideCancel'>> = {},
+) {
+  return confirmationController.request({
+    message,
+    title: i18n.t('dialog.confirmTitle'),
+    confirmLabel: i18n.t('common.ok'),
+    cancelLabel: '',
+    destructive: false,
+    warning: true,
+    ...options,
+    hideCancel: true,
     returnFocus: getReturnFocus(),
   })
 }

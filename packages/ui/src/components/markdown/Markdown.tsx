@@ -17,8 +17,9 @@ import { NativeMarkdownTable } from './NativeMarkdownTable'
 import { MarkdownDatatableBlock } from './MarkdownDatatableBlock'
 import { MarkdownSpreadsheetBlock } from './MarkdownSpreadsheetBlock'
 import { MarkdownHtmlBlock } from './MarkdownHtmlBlock'
-import { FileTypeIcon, getFileIconKind } from '../chat/attachment-helpers'
+import { FileTypeIcon } from '../chat/attachment-helpers'
 import { WebsiteIcon } from './WebsiteIcon'
+import './markdown-file-link.css'
 import { MarkdownImage } from './MarkdownImage'
 import { MarkdownImageBlock } from './MarkdownImageBlock'
 import { MarkdownLatexBlock } from './MarkdownLatexBlock'
@@ -26,7 +27,7 @@ import { MarkdownPdfBlock } from './MarkdownPdfBlock'
 import { MarkdownDocBlock } from './MarkdownDocBlock'
 import { preprocessLinks } from './linkify'
 import { promoteBarePreviewBlocks } from './promote-preview-blocks'
-import { resolveMarkdownLinkTarget } from './link-target'
+import { classifyLocalPathTarget, resolveMarkdownLinkTarget } from './link-target'
 import remarkCollapsibleSections from './remarkCollapsibleSections'
 import { CollapsibleSection } from './CollapsibleSection'
 import { useCollapsibleMarkdown } from './CollapsibleMarkdownContext'
@@ -235,22 +236,15 @@ function createComponents(
       const sanitized = trimmedHref ? defaultUrlTransform(trimmedHref) : ''
       const safeHref = sanitized ? sanitized : undefined
       const resolved = resolveMarkdownLinkTarget(trimmedHref)
-      let fileName = resolved.kind === 'file' ? resolved.path.replace(/\\/g, '/').split('/').pop() : undefined
-      if (!fileName && /^https?:\/\//i.test(trimmedHref)) {
+      let localTarget = resolved.kind === 'file' ? classifyLocalPathTarget(resolved.path) : undefined
+      if (!localTarget && /^https?:\/\//i.test(trimmedHref)) {
         try {
           const name = decodeURIComponent(new URL(trimmedHref).pathname.split('/').pop() ?? '')
-          if (/\.(?:docx?|docm|xlsx?|xlsm|pptx?|pptm|pdf|txt|md|markdown|png|jpe?g|gif|webp|svg|csv|rtf|odt|ods|odp)$/i.test(name)) fileName = name
+          if (/\.(?:docx?|docm|xlsx?|xlsm|pptx?|pptm|pdf|txt|md|markdown|png|jpe?g|gif|webp|svg|csv|rtf|odt|ods|odp)$/i.test(name)) {
+            localTarget = { name, isDirectory: false }
+          }
         } catch { /* Malformed URLs retain ordinary link rendering. */ }
       }
-
-      const fileKind = fileName ? getFileIconKind({ fileName }) : undefined
-      const fileTint = fileKind === 'word' ? 'bg-blue-500/[0.07] hover:bg-blue-500/[0.12]'
-        : fileKind === 'excel' ? 'bg-green-500/[0.07] hover:bg-green-500/[0.12]'
-        : fileKind === 'powerpoint' ? 'bg-orange-500/[0.07] hover:bg-orange-500/[0.12]'
-        : fileKind === 'pdf' ? 'bg-destructive/[0.07] hover:bg-destructive/[0.12]'
-        : fileKind === 'image' ? 'bg-accent/[0.07] hover:bg-accent/[0.12]'
-        : fileKind === 'code' ? 'bg-success/[0.07] hover:bg-success/[0.12]'
-        : 'bg-foreground/[0.06] hover:bg-foreground/[0.10]'
 
       const handleClick = (e: React.MouseEvent) => {
         e.preventDefault()
@@ -277,14 +271,23 @@ function createComponents(
         <a
           href={safeHref}
           onClick={handleClick}
-          title={fileName}
-          className={fileName
-            ? cn('inline-flex max-w-full cursor-pointer items-center gap-2 rounded-lg py-1 pl-1 pr-2.5 align-middle text-[0.9em] font-bold !text-foreground !no-underline transition-colors hover:!no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', fileTint)
-            : 'text-accent hover:underline cursor-pointer'}
+          title={localTarget?.name}
+          className={localTarget
+            ? 'markdown-file-link cursor-pointer font-bold [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
+            : 'text-accent hover:underline cursor-pointer break-words'}
         >
-          {fileName ? <span aria-hidden="true" className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-background/80"><FileTypeIcon fileName={fileName} className="size-4" /></span>
-            : safeHref && /^https?:\/\//i.test(safeHref) && <WebsiteIcon key={safeHref} href={safeHref} />}
-          {fileName ? <span className="min-w-0 break-all font-bold leading-snug">{children}</span> : children}
+          {localTarget ? (
+            <span aria-hidden="true" className="markdown-file-link-icon">
+              <FileTypeIcon
+                fileName={localTarget.name}
+                isDirectory={localTarget.isDirectory}
+                className="size-full text-current dark:text-current"
+              />
+            </span>
+          ) : (
+            safeHref && /^https?:\/\//i.test(safeHref) && <WebsiteIcon key={safeHref} href={safeHref} />
+          )}
+          {children}
         </a>
       )
     },
@@ -299,10 +302,10 @@ function createComponents(
       ...baseComponents,
       // No special code handling - just monospace
       code: ({ children }) => (
-        <code className="font-mono">{children}</code>
+        <code className="font-mono break-words">{children}</code>
       ),
       pre: ({ children }) => (
-        <pre className="font-mono whitespace-pre-wrap my-2">{children}</pre>
+        <pre className="font-mono whitespace-pre-wrap break-words my-2">{children}</pre>
       ),
       // Minimal paragraph spacing
       p: ({ children }) => <p className="my-1">{children}</p>,
@@ -312,7 +315,9 @@ function createComponents(
       li: ({ children }) => <li className="my-0.5">{children}</li>,
       // Plain tables
       table: ({ children }) => (
-        <table className="my-2 font-mono text-sm">{children}</table>
+        <div className="max-w-full overflow-x-auto my-2">
+          <table className="font-mono text-sm">{children}</table>
+        </div>
       ),
       th: ({ children }) => <th className="text-left pr-4">{children}</th>,
       td: ({ children }) => <td className="pr-4">{children}</td>,
@@ -686,7 +691,7 @@ export function Markdown({
   ], [arrivalChunks])
 
   return (
-    <div ref={revealRoot} className={cn('markdown-content', className)}>
+    <div ref={revealRoot} className={cn('markdown-content min-w-0 max-w-full break-words', className)}>
       <MemoizedReactMarkdown
         remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}

@@ -9,6 +9,7 @@ import {
   encodingMediaType,
   longEdgeDimensions,
   requestImageDimensions,
+  resolveDocumentRenderImagePolicy,
   resolveImageSendPolicy,
   resolveImageSendSize,
 } from '../image-send-size'
@@ -192,5 +193,18 @@ describe('DeepSeek request image dimensions', () => {
     expect(policy.mode).toBe('pixel-budget')
     expect(policy.maxBytes).toBe(3 * 1024 * 1024)
     expect(resolveImageSendSize(5120, 2880, policy)).toEqual({ width: 2730, height: 1536 })
+  })
+
+  it('keeps HD document_render slides at native resolution on DeepSeek connections within the 2048²/2MiB budget', () => {
+    const policy = resolveDocumentRenderImagePolicy({
+      piAuthProvider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com',
+    })
+    expect(policy.mode).toBe('pixel-budget')
+    expect(policy.pixelBudget).toBe(DEFAULT_IMAGE_PIXEL_BUDGET)
+    expect(policy.maxBytes).toBe(DEFAULT_DEEPSEEK_IMAGE_MAX_BYTES)
+    expect(resolveImageSendSize(1920, 1080, policy)).toEqual({ width: 1920, height: 1080 })
+    expect(resolveImageSendSize(2667, 1500, policy)).toEqual({ width: 2667, height: 1500 })
+    expect(resolveImageSendSize(3000, 3000, policy)).toEqual({ width: 2048, height: 2048 })
   })
 })

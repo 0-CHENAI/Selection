@@ -7,6 +7,7 @@ import { spawn } from "bun";
 import { build } from "esbuild";
 import { existsSync, readFileSync, statSync, mkdirSync } from "fs";
 import { join } from "path";
+import { ELECTRON_MAIN_EXTERNALS } from "./build/electron-main-externals";
 
 const ROOT_DIR = join(import.meta.dir, "..");
 const DIST_DIR = join(ROOT_DIR, "apps/electron/dist");
@@ -59,10 +60,19 @@ function getBuildDefines(): Record<string, string> {
     "CRAFT_SWARM_PREVIEW_BUILD",
   ];
 
-  return Object.fromEntries(definedVars.map((varName) => {
+  const defines = Object.fromEntries(definedVars.map((varName) => {
     const value = process.env[varName] || "";
     return [`process.env.${varName}`, JSON.stringify(value)];
   }));
+  const broker = process.env.SELECTION_GITHUB_RELEASE_ORIGIN?.trim();
+  if (broker) {
+    const url = new URL(broker);
+    if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+      throw new Error('SELECTION_GITHUB_RELEASE_ORIGIN must be an HTTPS origin');
+    }
+    defines.__SELECTION_GITHUB_BROKER_ORIGIN__ = JSON.stringify(url.origin);
+  }
+  return defines;
 }
 
 // Wait for file to stabilize (no size changes)
@@ -282,7 +292,7 @@ async function main(): Promise<void> {
     platform: "node",
     format: "cjs",
     outfile: OUTPUT_FILE,
-    external: ["electron"],
+    external: [...ELECTRON_MAIN_EXTERNALS],
     define: buildDefines,
     absWorkingDir: ROOT_DIR,
   });
@@ -314,6 +324,16 @@ async function main(): Promise<void> {
   }
   if (!/libheif|heic-convert/i.test(mainSource)) {
     console.error("❌ HEIC converter was not bundled into main.cjs");
+    process.exit(1);
+  }
+
+  // @deepseek-ai/libreoffice-kit MUST remain external: it spawns sibling worker
+  // scripts via import.meta.url and loads koffi via createRequire. Inlining it
+  // into main.cjs breaks worker URL resolution at runtime.
+  if (mainSource.includes("libreoffice-font-metadata")) {
+    console.error(
+      "❌ @deepseek-ai/libreoffice-kit was unexpectedly inlined into main.cjs (found 'libreoffice-font-metadata'). Ensure ELECTRON_MAIN_EXTERNALS is passed to esbuild."
+    );
     process.exit(1);
   }
 

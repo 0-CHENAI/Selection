@@ -15,6 +15,7 @@ import * as React from 'react'
 import { useState, useEffect, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { motion, AnimatePresence } from 'motion/react'
+import { FEATURE_FLAGS } from '../../../shared/feature-flags'
 import { PanelHeader } from '@/components/app-shell/PanelHeader'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useAppShellContext } from '@/context/AppShellContext'
@@ -114,6 +115,8 @@ export default function WorkspaceSettingsPage() {
             window.electronAPI.updateWorkspaceSetting(activeWorkspaceId, 'enabledSourceSlugs', healedSlugs)
           }
         }
+
+        if (!FEATURE_FLAGS.workspaceIdentityControls) return
 
         // Try to load workspace icon (check common extensions)
         const ICON_EXTENSIONS = ['png', 'jpg', 'jpeg', 'svg', 'webp', 'gif']
@@ -361,83 +364,85 @@ export default function WorkspaceSettingsPage() {
           <div className="px-5 py-7 max-w-3xl mx-auto">
           <div className="space-y-8">
             {/* Workspace Info */}
-            <SettingsSection title={t("settings.workspace.workspaceInfo")}>
-              <SettingsCard>
-                <SettingsRow
-                  label={t("common.name")}
-                  description={wsName || t("settings.workspace.untitled")}
-                  action={
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setWsNameEditing(wsName)
-                        setRenameDialogOpen(true)
-                      }}
-                      className="inline-flex items-center h-8 px-3 text-sm rounded-lg bg-background shadow-minimal hover:bg-foreground/[0.02] transition-colors"
-                    >
-                      {t("common.edit")}
-                    </button>
-                  }
-                />
-                <SettingsRow
-                  label={t("settings.workspace.icon")}
-                  action={
-                    <label className="cursor-pointer">
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/svg+xml,image/webp,image/gif"
-                        onChange={handleIconUpload}
-                        className="sr-only"
-                        disabled={isUploadingIcon}
-                      />
-                      <span className="inline-flex items-center h-8 px-3 text-sm rounded-lg bg-background shadow-minimal hover:bg-foreground/[0.02] transition-colors">
-                        {isUploadingIcon ? t("common.uploading") : t("common.change")}
-                      </span>
-                    </label>
-                  }
-                >
-                  <div
-                    className={cn(
-                      'w-6 h-6 rounded-full overflow-hidden bg-foreground/5 flex items-center justify-center',
-                      'ring-1 ring-border/50'
-                    )}
-                  >
-                    {isUploadingIcon ? (
-                      <Spinner className="text-muted-foreground text-[8px]" />
-                    ) : wsIconUrl ? (
-                      <img src={wsIconUrl} alt="" className="w-full h-full object-cover" />
-                    ) : (
-                      <span className="text-xs font-medium text-muted-foreground">
-                        {wsName?.charAt(0)?.toUpperCase() || 'W'}
-                      </span>
-                    )}
-                  </div>
-                </SettingsRow>
-              </SettingsCard>
-
-              <RenameDialog
-                open={renameDialogOpen}
-                onOpenChange={setRenameDialogOpen}
-                title={t("settings.workspace.renameWorkspace")}
-                value={wsNameEditing}
-                onValueChange={setWsNameEditing}
-                onSubmit={async () => {
-                  const newName = wsNameEditing.trim()
-                  if (newName && newName !== wsName) {
-                    // Optimistically update local settings label
-                    setWsName(newName)
-                    // Must await the save before refreshing the workspace list,
-                    // otherwise the top-bar switcher still reads the previous name.
-                    const ok = await updateWorkspaceSetting('name', newName)
-                    if (ok) {
-                      await onRefreshWorkspaces?.()
+            {FEATURE_FLAGS.workspaceIdentityControls && (
+              <SettingsSection title={t("settings.workspace.workspaceInfo")}>
+                <SettingsCard>
+                  <SettingsRow
+                    label={t("common.name")}
+                    description={wsName || t("settings.workspace.untitled")}
+                    action={
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWsNameEditing(wsName)
+                          setRenameDialogOpen(true)
+                        }}
+                        className="inline-flex items-center h-8 px-3 text-sm rounded-lg bg-background shadow-minimal hover:bg-foreground/[0.02] transition-colors"
+                      >
+                        {t("common.edit")}
+                      </button>
                     }
-                  }
-                  setRenameDialogOpen(false)
-                }}
-                placeholder={t("settings.workspace.enterWorkspaceName")}
-              />
-            </SettingsSection>
+                  />
+                  <SettingsRow
+                    label={t("settings.workspace.icon")}
+                    action={
+                      <label className="cursor-pointer">
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/svg+xml,image/webp,image/gif"
+                          onChange={handleIconUpload}
+                          className="sr-only"
+                          disabled={isUploadingIcon}
+                        />
+                        <span className="inline-flex items-center h-8 px-3 text-sm rounded-lg bg-background shadow-minimal hover:bg-foreground/[0.02] transition-colors">
+                          {isUploadingIcon ? t("common.uploading") : t("common.change")}
+                        </span>
+                      </label>
+                    }
+                  >
+                    <div
+                      className={cn(
+                        'w-6 h-6 rounded-full overflow-hidden bg-foreground/5 flex items-center justify-center',
+                        'ring-1 ring-border/50'
+                      )}
+                    >
+                      {isUploadingIcon ? (
+                        <Spinner className="text-muted-foreground text-[8px]" />
+                      ) : wsIconUrl ? (
+                        <img src={wsIconUrl} alt="" className="w-full h-full object-cover" />
+                      ) : (
+                        <span className="text-xs font-medium text-muted-foreground">
+                          {wsName?.charAt(0)?.toUpperCase() || 'W'}
+                        </span>
+                      )}
+                    </div>
+                  </SettingsRow>
+                </SettingsCard>
+
+                <RenameDialog
+                  open={renameDialogOpen}
+                  onOpenChange={setRenameDialogOpen}
+                  title={t("settings.workspace.renameWorkspace")}
+                  value={wsNameEditing}
+                  onValueChange={setWsNameEditing}
+                  onSubmit={async () => {
+                    const newName = wsNameEditing.trim()
+                    if (newName && newName !== wsName) {
+                      // Optimistically update local settings label
+                      setWsName(newName)
+                      // Must await the save before refreshing the workspace list,
+                      // otherwise the top-bar switcher still reads the previous name.
+                      const ok = await updateWorkspaceSetting('name', newName)
+                      if (ok) {
+                        await onRefreshWorkspaces?.()
+                      }
+                    }
+                    setRenameDialogOpen(false)
+                  }}
+                  placeholder={t("settings.workspace.enterWorkspaceName")}
+                />
+              </SettingsSection>
+            )}
 
             <SettingsSection
               title={t('settings.workspace.resourceTransfer')}

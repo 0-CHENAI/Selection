@@ -1,6 +1,6 @@
 import { existsSync, statSync } from 'node:fs'
 import type { AgentProvider, LlmAuthType } from '@craft-agent/shared/agent/backend'
-import { isCompatProvider, resolveModelImageSupportFromCatalog, type ImageSupportResolution, type LlmConnection } from '@craft-agent/shared/config'
+import { isCompatProvider, resolveModelImageSupportFromCatalog, usesBuiltInPiCatalogLookup, type ImageSupportResolution, type LlmConnection } from '@craft-agent/shared/config'
 import type { FileAttachment } from '@craft-agent/shared/protocol'
 import {
   describeImageAttachment,
@@ -48,6 +48,8 @@ function normalizeCustomModels(connection: LlmConnection): Array<Record<string, 
         id: model.id,
         contextWindow: model.contextWindow,
         maxTokens: model.maxTokens,
+        thinkingMode: model.thinkingMode,
+        supportedThinkingLevels: model.supportedThinkingLevels,
         supportsImages: typeof model.supportsImages === 'boolean' ? model.supportsImages : undefined,
         imageSupport: model.imageSupport === 'auto' || model.imageSupport === 'on' || model.imageSupport === 'off'
           ? model.imageSupport
@@ -109,9 +111,10 @@ export function buildBackendRuntimeSignature(input: BackendRuntimeSignatureInput
                       : undefined,
                   })
                 : undefined,
-              models: normalizeCustomModels(connection),
             }
           : {}),
+        ...((isCompatProvider(connection.providerType) || (connection.authType === 'oauth' && connection.piAuthProvider === 'openai-codex'))
+          && { models: connection.models && normalizeCustomModels(connection) }),
       })
     : null
 
@@ -144,6 +147,7 @@ export function filterAttachmentsForModelInput(
     modelId,
     models: connection.models,
     endpointSupportsImages: connection.customEndpoint?.supportsImages,
+    allowCatalogLookup: usesBuiltInPiCatalogLookup(connection),
   })
   if (resolution.supportsImages) return { attachments, omittedImages: [], resolution }
 

@@ -270,6 +270,8 @@ export const CHANNEL_MAP = {
   getDefaultPermissionsConfig: invoke(RPC_CHANNELS.permissions.GET_DEFAULTS),
   onDefaultPermissionsChanged: listener(RPC_CHANNELS.permissions.DEFAULTS_CHANGED),
   getMcpTools: invoke(RPC_CHANNELS.sources.GET_MCP_TOOLS),
+  draftMcpGuide: invoke(RPC_CHANNELS.sources.DRAFT_MCP_GUIDE),
+  saveMcpGuide: invoke(RPC_CHANNELS.sources.SAVE_MCP_GUIDE),
   retryMcpConnection: invoke(RPC_CHANNELS.sources.RETRY_CONNECTION),
   setSourceDisplayTitle: invoke(RPC_CHANNELS.sources.SET_DISPLAY_TITLE),
 
@@ -284,13 +286,6 @@ export const CHANNEL_MAP = {
 
   // Skills
   getSkills: invoke(RPC_CHANNELS.skills.GET),
-  getPptCatalog: invoke(RPC_CHANNELS.skills.GET_PPT_CATALOG),
-  getPptTemplatePages: invoke(RPC_CHANNELS.skills.GET_PPT_TEMPLATE_PAGES),
-  getPptTemplatePreview: invoke(RPC_CHANNELS.skills.GET_PPT_TEMPLATE_PREVIEW),
-  importPptTemplate: invoke(RPC_CHANNELS.skills.IMPORT_PPT_TEMPLATE),
-  renamePptTemplate: invoke(RPC_CHANNELS.skills.RENAME_PPT_TEMPLATE),
-  deletePptTemplate: invoke(RPC_CHANNELS.skills.DELETE_PPT_TEMPLATE),
-  exportPptTemplate: invoke(RPC_CHANNELS.skills.EXPORT_PPT_TEMPLATE),
   getSkillFiles: invoke(RPC_CHANNELS.skills.GET_FILES),
   deleteSkill: invoke(RPC_CHANNELS.skills.DELETE),
   openSkillInEditor: invoke(RPC_CHANNELS.skills.OPEN_EDITOR),
@@ -364,6 +359,7 @@ export const CHANNEL_MAP = {
   setBrowserToolEnabled: invoke(RPC_CHANNELS.tools.SET_BROWSER_TOOL_ENABLED),
 
   // Advanced capability settings
+  githubAppConnection: invoke(RPC_CHANNELS.settings.GITHUB_APP),
   getAdvancedSettings: invoke(RPC_CHANNELS.settings.GET_ADVANCED),
   setDagOrchestrationEnabled: invoke(RPC_CHANNELS.settings.SET_DAG_ORCHESTRATION_ENABLED),
   setSwarmAgentsEnabled: invoke(RPC_CHANNELS.settings.SET_SWARM_AGENTS_ENABLED),
@@ -472,6 +468,7 @@ export const CHANNEL_MAP = {
   // Messaging gateway
   getMessagingConfig: invoke(RPC_CHANNELS.messaging.GET_CONFIG),
   updateMessagingConfig: invoke(RPC_CHANNELS.messaging.UPDATE_CONFIG),
+  weixinLogin: invoke(RPC_CHANNELS.messaging.WEIXIN_LOGIN),
   testLarkCredentials: invoke(RPC_CHANNELS.messaging.TEST_LARK),
   saveLarkCredentials: invoke(RPC_CHANNELS.messaging.SAVE_LARK),
   disconnectMessagingPlatform: invoke(RPC_CHANNELS.messaging.DISCONNECT),

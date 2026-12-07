@@ -21,7 +21,6 @@
     "paths": {
       "@craft-agent/shared": ["../shared/src/index.ts"],
       "@craft-agent/shared/*": ["../shared/src/*"],
-      "@craft-agent/office-business-runtime": ["../office-business-runtime/src/index.ts"],
       "@craft-agent/session-tools-core": ["../session-tools-core/src/index.ts"]
     }
   },

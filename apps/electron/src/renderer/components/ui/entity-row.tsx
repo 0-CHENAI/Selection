@@ -78,10 +78,10 @@ export interface EntityRowProps {
   isSelected?: boolean
   /** Multi-select highlight (left accent bar + tinted bg) */
   isInMultiSelect?: boolean
-  /** Suppress the left-edge selection bar (background tint still shows). Used
-   *  when an outer wrapper draws its own accent stripe (e.g. project color) at
-   *  the same leading edge and the two would collide. */
-  suppressSelectionBar?: boolean
+  /** Persistent leading marker color. Selected rows otherwise use the theme accent. */
+  indicatorColor?: string
+  /** Use the indicator color for a subtle row background as well. */
+  tintIndicatorBackground?: boolean
   /** Click handler — use onMouseDown for modifier key detection (Session), or onClick for simple cases */
   onMouseDown?: (e: React.MouseEvent) => void
   /** Simple click handler (used when modifier key detection isn't needed) */
@@ -136,7 +136,8 @@ export function EntityRow({
   overlay,
   isSelected = false,
   isInMultiSelect = false,
-  suppressSelectionBar = false,
+  indicatorColor,
+  tintIndicatorBackground = false,
   onMouseDown,
   onClick,
   showSeparator = false,
@@ -269,19 +270,12 @@ export function EntityRow({
 
   // Build the inner content (shared between with-context-menu and without)
   const innerContent = (
-    <div className="relative group select-none pl-2 mr-2">
-      {/* Selection indicator bar — suppressed when an outer wrapper draws its
-          own leading stripe (e.g. project color) so they don't stack on top of
-          each other. Background tint on the inner button still indicates selection. */}
-      {(isSelected || isInMultiSelect) && !suppressSelectionBar && (
-        <div className="absolute left-0 inset-y-0 w-[2px] bg-accent" />
-      )}
-
+    <div className="relative group select-none pl-2 mr-2 min-w-0">
       {/* Main content button */}
       <button
         {...(buttonProps as React.ButtonHTMLAttributes<HTMLButtonElement>)}
         className={cn(
-          "entity-row-btn flex w-full items-start gap-2 pl-2 pr-4 py-3 text-left text-sm outline-none rounded-[8px]",
+          "entity-row-btn flex w-full min-w-0 items-start gap-2 pl-2 pr-4 py-3 text-left text-sm outline-none rounded-[8px]",
           "transition-[background-color] duration-75",
           (isSelected || isInMultiSelect)
             ? "bg-foreground/3"
@@ -367,7 +361,7 @@ export function EntityRow({
                   {icon}
                 </div>
               )}
-              <div className={cn("font-medium font-sans line-clamp-2 min-w-0 -mb-[2px]", titleClassName)}>
+              <div className={cn("font-medium font-sans line-clamp-2 min-w-0 break-words -mb-[2px]", titleClassName)}>
                 {title}
               </div>
               {titleSuffix && <div className="shrink-0 self-center flex items-center">{titleSuffix}</div>}
@@ -382,7 +376,7 @@ export function EntityRow({
                   {icon}
                 </div>
               )}
-              <div className="min-w-0 flex-1 line-clamp-2 leading-[1.35]">
+              <div className="min-w-0 flex-1 line-clamp-2 break-words leading-[1.35]">
                 {subtitle}
               </div>
             </div>
@@ -479,10 +473,21 @@ export function EntityRow({
 
   return (
     <div
-      className={className}
+      className={cn('relative', className)}
+      style={indicatorColor && tintIndicatorBackground
+        ? { backgroundColor: `color-mix(in srgb, ${indicatorColor} 6%, transparent)` }
+        : undefined}
       data-selected={isSelected || undefined}
       {...dataAttributes}
     >
+      {(indicatorColor || isSelected || isInMultiSelect) && (
+        <div
+          data-slot="row-indicator"
+          className="absolute left-0 inset-y-1.5 w-[3px] rounded-r-sm bg-accent z-10 pointer-events-none"
+          style={indicatorColor ? { backgroundColor: indicatorColor } : undefined}
+          aria-hidden
+        />
+      )}
       {/* Separator */}
       {showSeparator && (
         <div className={separatorClassName}>

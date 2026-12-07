@@ -78,25 +78,3 @@ test('a timed-out tool followed by its result and complete blocks recovery and d
     expect(events.some(e => e.type === 'error')).toBe(true)
   } finally { await manager.flushSession(managed.id); manager.cleanup(); rmSync(root, { recursive: true, force: true }) }
 })
-
-test('an old PPT export cannot publish into a new processing generation', async () => {
-  const { spyOn } = await import('bun:test')
-  const ppt = await import('../services/ppt-live')
-  const f = fixture()
-  let release!: () => void
-  const gate = new Promise<void>(resolve => { release = resolve })
-  const exporting = spyOn(ppt, 'exportIncrementalPptx').mockImplementation(() => gate.then(() => undefined))
-  const checks = spyOn(ppt, 'ensurePptChecks').mockResolvedValue(undefined as never)
-  const read = spyOn(ppt, 'readPptProgress').mockReturnValue({ total: 2, completed: 1, generating: true })
-  try {
-    const old = f.internal.syncPptProgress(f.managed, true)
-    await Promise.resolve()
-    expect(exporting).toHaveBeenCalledTimes(1)
-    f.managed.processingGeneration++
-    release(); await old
-    expect(f.events.filter(e => e.type === 'session_metadata_changed')).toHaveLength(0)
-    const current = f.internal.syncPptProgress(f.managed, true)
-    await current
-    expect(f.events.filter(e => e.type === 'session_metadata_changed')).toHaveLength(1)
-  } finally { release(); exporting.mockRestore(); checks.mockRestore(); read.mockRestore() }
-})

@@ -2,6 +2,7 @@ import type { TaskDeliveryReceipt } from './task-delivery-receipt'
 import type { WorkspaceDeliveryContract } from './workspace-delivery-contract'
 import { isNativeReadOnlyTool, PI_TOOL_NAME_MAP } from '../../../shared/src/agent/backend/pi/constants'
 import { execFileSync } from 'node:child_process'
+import { gitEnv, gitExecutable } from '../runtime/git-command.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -27,7 +28,7 @@ export interface IsolatedWorkspace {
 export function inside(root: string, path: string): boolean {
   const r = relative(root, path); return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r))
 }
-const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) => execFileSync('git', args, { cwd, env: { ...process.env, ...env, LC_ALL: 'C' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) => execFileSync(gitExecutable(), args, { cwd, env: gitEnv(env), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 
 /** An alternate index snapshots dirty files without touching the user's index or refs. */
 export function snapshotGit(root: string, metadataDir: string): { head: string; snapshot: string } {
@@ -65,12 +66,12 @@ export function prepareIsolatedWorkspace(sourceRoot: string, storage: string, de
     state.directory = join(checkout, relative(gitRoot, root))
     // Reuse installed, ignored dependencies as read references; both file guards
     // and native Shell confinement prohibit writes through these links.
-    const manifests = execFileSync('git', ['ls-files', '-z', '--', 'package.json', '**/package.json'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean)
+    const manifests = execFileSync(gitExecutable(), ['ls-files', '-z', '--', 'package.json', '**/package.json'], { cwd: root, encoding: 'utf8', env: gitEnv() }).split('\0').filter(Boolean)
     for (const manifest of manifests) {
       const source = join(root, dirname(manifest), 'node_modules')
       const target = join(state.directory, dirname(manifest), 'node_modules')
       if (!existsSync(source) || existsSync(target)) continue
-      try { execFileSync('git', ['check-ignore', '-q', '--', source], { cwd: root, stdio: 'ignore' }) }
+      try { execFileSync(gitExecutable(), ['check-ignore', '-q', '--', source], { cwd: root, stdio: 'ignore', env: gitEnv() }) }
       catch { continue }
       mkdirSync(dirname(target), { recursive: true })
       symlinkSync(realpathSync(source), target, process.platform === 'win32' ? 'junction' : 'dir')
@@ -97,17 +98,28 @@ export function prepareIsolatedWorkspace(sourceRoot: string, storage: string, de
 export function assertIsolatedTool(state: IsolatedWorkspace, toolName: string, input: Record<string, unknown>, confinedShellDirectory?: string): void {
   if (isNativeReadOnlyTool(toolName) || ['WebSearch', 'WebFetch'].includes(PI_TOOL_NAME_MAP[toolName] ?? toolName)) return
   // These host-owned session tools validate their own run/attempt identity and
-  // cannot write project files (office_render only writes PNGs to session storage).
+  // cannot write project files (document_render only writes PNGs to session storage).
   // External tools with similar names stay blocked.
-  if (/^(?:mcp__session__|session__)?(?:submit_answer|submit_task_output|submit_task_node_verdict|task_help|get_session_info|get_task_results|session_history|task_context|update_task_list|office_render)$/.test(toolName)) return
+  if (/^(?:mcp__session__|session__)?(?:submit_answer|submit_task_output|submit_task_node_verdict|task_help|get_session_info|get_task_results|session_history|task_context|update_task_list|document_render|load_workspace_dependencies)$/.test(toolName)) return
   if (state.delivery || state.pendingDelivery) throw new Error('This candidate is frozen for delivery; create a new worker for further changes')
   if (['Bash', 'bash'].includes(toolName) && confinedShellDirectory === realpathSync(state.directory)) return
+  const officeTool = /^(?:mcp__session__|session__)?(document_convert|document_recalculate)$/.exec(toolName)?.[1]
+  if (officeTool) {
+    assertIsolatedPath(state.directory, officeTool === 'document_convert' ? input.inputPath : input.path)
+    if (officeTool === 'document_convert' || input.outputPath !== undefined) {
+      assertIsolatedPath(state.directory, input.outputPath)
+    }
+    return
+  }
   if (!['Write', 'write', 'Edit', 'edit', 'MultiEdit'].includes(toolName)) throw new Error('This isolated task requires a sandbox for shell or external write tools; the tool has not run.')
-  const path = input.file_path ?? input.path
+  assertIsolatedPath(state.directory, input.file_path ?? input.path)
+}
+
+function assertIsolatedPath(directory: string, path: unknown): void {
   if (typeof path !== 'string') throw new Error('Missing output path')
-  const target = resolve(state.directory, path)
-  if (relative(state.directory, target).split(sep).some(part => part.toLowerCase() === '.git')) throw new Error('Repository metadata cannot be edited by an isolated task')
-  if (!inside(state.directory, target)) throw new Error('Output must stay inside the isolated work directory')
+  const target = resolve(directory, path)
+  if (relative(directory, target).split(sep).some(part => part.toLowerCase() === '.git')) throw new Error('Repository metadata cannot be edited by an isolated task')
+  if (!inside(directory, target)) throw new Error('Output must stay inside the isolated work directory')
   // Verify the closest existing ancestor, including symlinked parents.
   let ancestor = target
   while (!existsSync(ancestor)) {
@@ -115,7 +127,7 @@ export function assertIsolatedTool(state: IsolatedWorkspace, toolName: string, i
     if (parent === ancestor) throw new Error('Invalid output path')
     ancestor = parent
   }
-  if (!inside(realpathSync(state.directory), realpathSync(ancestor))) throw new Error('Output path escapes through a symbolic link')
+  if (!inside(realpathSync(directory), realpathSync(ancestor))) throw new Error('Output path escapes through a symbolic link')
 }
 
 /** Remove only a runtime-created workspace after its result no longer needs inspection. */

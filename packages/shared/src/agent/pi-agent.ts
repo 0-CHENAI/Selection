@@ -16,6 +16,7 @@ import { applyThinkingProbe, noteThinkingEffortError, resolveSessionThinkingLeve
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { modelQuotaIdentity } from './backend/pi/model-quota';
 import type { ModelRequestLease } from '../model-request-gate';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
@@ -45,6 +46,7 @@ import {
   connectionModelIdsMatch,
   resolveCustomModelContextWindow,
   resolveModelImageSupportFromCatalog,
+  usesBuiltInPiCatalogLookup,
 } from '../config/model-image-support.ts';
 import {
   lookupKnownModelContextWindow,
@@ -79,9 +81,6 @@ import {
 // Credential manager for token storage
 import { getCredentialManager } from '../credentials/manager.ts';
 
-// ChatGPT OAuth token refresh (used when Pi routes ChatGPT auth)
-import { refreshChatGptTokens } from '../auth/chatgpt-oauth.ts';
-
 // Session-scoped tool callbacks (for SubmitPlan, source auth, etc.)
 import {
   registerSessionScopedToolCallbacks,
@@ -91,11 +90,12 @@ import {
   getSessionScopedToolCallbacks,
 } from './session-scoped-tools.ts';
 import { attachSessionSelfManagementBindings } from './session-self-management-bindings.ts';
-import { complexCapabilityError } from '../sessions/work-mode.ts';
+import { complexCapabilityError, executionWorkMode } from '../sessions/work-mode.ts';
 
 // Session tool proxy definitions (for registering with subprocess)
 import {
   getSessionToolProxyDefs,
+  sessionHasActiveTaskContext,
   SESSION_TOOL_NAMES,
 } from './backend/pi/session-tool-defs.ts';
 import { combineProxyToolDefs, nextProxyToolsPayload } from './backend/pi/proxy-tools-sync.ts';
@@ -116,14 +116,8 @@ import { getPermissionModeDiagnostics } from './mode-manager.ts';
 import type { McpClientPool } from '../mcp/mcp-pool.ts';
 
 // Path utilities
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { homedir } from 'os';
-import {
-  getOfficecliWrapperDir,
-  isOfficecliShellCommand,
-  resolveOfficecliBinary,
-  resolveOfficecliResourcesRoot,
-} from '../utils/officecli.ts';
 import { skillMutationFromToolEvent } from '../skills/storage.ts';
 
 // Session storage (plans folder path)
@@ -131,6 +125,15 @@ import { getSessionDataPath, getSessionPath, getSessionPlansPath } from '../sess
 
 // Error typing
 import { parseError, type AgentError } from './errors.ts';
+import {
+  buildSubprocessEnv,
+  formatSubprocessTransportError,
+  isExistingDirectory,
+  isExplicitFilePath,
+  isSpawnEnoent,
+  PiSubprocessStartupError,
+} from './spawn-helpers.ts';
+import { expandPath } from '../utils/paths.ts';
 
 // Centralized PreToolUse pipeline
 import { runPreToolUseChecks, type PreToolUseCheckResult } from './core/pre-tool-use.ts';
@@ -149,6 +152,8 @@ import { saveBinaryResponse } from '../utils/binary-detection.ts';
 const PROACTIVE_OAUTH_REFRESH_PROVIDERS: ReadonlySet<string> = new Set(['github-copilot', 'kimi-coding', 'xai']);
 /** Refresh when a token has less than this much validity left. */
 const OAUTH_REFRESH_SKEW_MS = 5 * 60_000;
+
+class ChatGptCredentialError extends Error {}
 
 // ============================================================
 // PiAgent Implementation
@@ -255,6 +260,7 @@ export class PiAgent extends BaseAgent {
   // Callback server port (managed by subprocess)
   private callbackPort: number = 0;
   private modelQuota = '';
+  private chatGptAccessToken?: string;
   private readonly modelRequests = new Map<string, { controller: AbortController; lease?: ModelRequestLease }>();
 
   // State
@@ -312,6 +318,17 @@ export class PiAgent extends BaseAgent {
   private stderrBuffer: string[] = [];
   private stderrBufferBytes = 0;
   private static readonly STDERR_BUFFER_MAX_BYTES = 8 * 1024;
+  /** Diagnostics from the most recent subprocess spawn attempt, surfaced in technical error details. */
+  private lastSpawnDiagnostics: {
+    nodePath: string;
+    piServerPath: string;
+    cwd: string;
+    errorCode?: string;
+    errorSyscall?: string;
+    errorMessage?: string;
+  } | null = null;
+  /** Active on-demand skill groups (e.g. 'office') synced to the Pi subprocess. */
+  private activeSkillGroups = new Set<string>();
 
   private recordStderr(chunk: string): void {
     if (!chunk) return;
@@ -413,9 +430,6 @@ export class PiAgent extends BaseAgent {
 
   // Current user message (for context in summarization)
   private currentUserMessage: string = '';
-
-  private managedOfficecliShellAvailable = false;
-  private managedOfficecliBinaryPath?: string;
 
   // Pool reference for convenience (from this.config.mcpPool)
   private get mcpPool(): McpClientPool | undefined { return this.config.mcpPool; }
@@ -530,7 +544,18 @@ export class PiAgent extends BaseAgent {
     if (this.workingDirectoryChanged && !this._isProcessing) await this.refreshWorkingDirectory();
     if (this.subprocessTeardown) await this.subprocessTeardown;
     if (this.subprocessStartup) return this.subprocessStartup;
-    if (this.subprocess && this.subprocessReady) return this.subprocessReady;
+    if (this.subprocess && this.subprocessReady) {
+      await this.subprocessReady;
+      if (this.config.authType === 'oauth' && getBackendRuntime(this.config).piAuthProvider === 'openai-codex') {
+        const auth = await this.getChatGptAuth();
+        if (auth.credential.key !== this.chatGptAccessToken) {
+          this.send({ type: 'token_update', piAuth: auth });
+          this.chatGptAccessToken = auth.credential.key;
+          this.modelQuota = modelQuotaIdentity(auth.provider, getBackendRuntime(this.config).baseUrl, auth.credential);
+        }
+      }
+      return;
+    }
 
     const epoch = ++this.subprocessEpoch;
     let timer: ReturnType<typeof setTimeout>;
@@ -571,9 +596,28 @@ export class PiAgent extends BaseAgent {
         'Bun/Node runtime not configured. Refusing to launch the Pi server with Electron.',
       );
     }
-    const cwd = this.resolvedCwd();
 
-    this.debug(`Spawning Pi subprocess: ${nodePath} ${piServerPath}`);
+    const cwd = this.resolveSpawnCwd();
+    this.stderrBuffer = [];
+    this.stderrBufferBytes = 0;
+    this.lastSpawnDiagnostics = { nodePath, piServerPath, cwd };
+
+    if (!existsSync(piServerPath)) {
+      throw new PiSubprocessStartupError(
+        'server_script_missing',
+        `Pi subprocess server script not found: ${piServerPath}`,
+        { cwd, targetPath: piServerPath },
+      );
+    }
+    if (isExplicitFilePath(nodePath) && !existsSync(nodePath)) {
+      throw new PiSubprocessStartupError(
+        'runtime_binary_missing',
+        `Pi subprocess runtime binary not found: ${nodePath}`,
+        { cwd, targetPath: nodePath },
+      );
+    }
+
+    this.debug(`Spawning Pi subprocess: ${nodePath} ${piServerPath} (cwd=${cwd})`);
     this.resetSubprocessErrorDedup();
 
     // Set up ready promise before spawning
@@ -595,7 +639,11 @@ export class PiAgent extends BaseAgent {
     const args = [piServerPath];
     const interceptorPath = runtime.paths?.interceptor;
     if (interceptorPath) {
-      args.unshift('--require', interceptorPath);
+      if (existsSync(interceptorPath)) {
+        args.unshift('--require', interceptorPath);
+      } else {
+        this.debug(`Skipping missing network interceptor at ${interceptorPath}`);
+      }
     }
 
     // Resolve credentials before spawning so we can derive AWS env vars
@@ -610,6 +658,8 @@ export class PiAgent extends BaseAgent {
     // Custom endpoint mode must NOT fall back to global API keys — keyless local endpoints
     // are valid, and non-local endpoints should fail explicitly instead of using unrelated creds.
     const piAuth = await this.getPiAuth();
+    this.chatGptAccessToken = piAuth?.provider === 'openai-codex' && piAuth.credential.type === 'api_key'
+      ? piAuth.credential.key : undefined;
     const isCustomEndpointMode = !!runtime.customEndpoint;
     const legacyApiKey = (!piAuth && !isCustomEndpointMode) ? await this.getApiKey() : undefined;
     this.modelQuota = modelQuotaIdentity(piAuth?.provider ?? runtime.piAuthProvider ?? this.config.providerType ?? 'pi', runtime.baseUrl,
@@ -622,27 +672,7 @@ export class PiAgent extends BaseAgent {
 
     // Derive AWS env vars from the piAuth credential (single fetch, no race).
     const awsEnv = this.buildAwsEnv(piAuth, runtime);
-    const officecliResolution = {
-      cwd: runtime.officecliHost?.appRootPath ?? process.cwd(),
-      appRootPath: runtime.officecliHost?.appRootPath,
-      resourcesPath: runtime.officecliHost?.resourcesPath,
-      // Session/connection environment overrides must not replace Selection's
-      // reviewed OfficeCLI toolchain. These roots come from the app shell.
-      trustEnvironment: false,
-    };
-    const officecliWrapperDir = getOfficecliWrapperDir(officecliResolution);
-    const officecliBinary = resolveOfficecliBinary(officecliResolution);
-    if (this.config.isolatedOfficeDocumentPath && !officecliBinary) throw new Error('Office candidate execution requires the bundled OfficeCLI runtime');
-    const officecliResources = resolveOfficecliResourcesRoot(officecliResolution);
-    this.managedOfficecliShellAvailable = Boolean(officecliWrapperDir && officecliBinary && officecliResources);
-    this.managedOfficecliBinaryPath = this.managedOfficecliShellAvailable ? officecliBinary : undefined;
-    const officecliShellWrapper = this.managedOfficecliShellAvailable && officecliWrapperDir
-      ? join(officecliWrapperDir, process.platform === 'win32' ? 'officecli.cmd' : 'officecli')
-      : undefined;
     const inheritedPath = this.config.envOverrides?.PATH ?? process.env.PATH ?? '';
-    const managedToolPath = officecliWrapperDir
-      ? `${officecliWrapperDir}${inheritedPath ? `${delimiter}${inheritedPath}` : ''}`
-      : inheritedPath;
 
     // Cancellation during asynchronous credential loading must not spawn an orphan.
     if (epoch !== this.subprocessEpoch) throw new Error('Pi subprocess startup was cancelled');
@@ -650,26 +680,23 @@ export class PiAgent extends BaseAgent {
     const child = spawn(nodePath, args, {
       cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        ...getProxyEnvVars(),
-        ...this.config.envOverrides,
-        ...awsEnv,
-        // Resolve Selection's wrapper before any user-installed OfficeCLI.
-        ...(managedToolPath ? { PATH: managedToolPath } : {}),
-        // Expose the trusted wrapper, which adds the sole Word compatibility repair.
-        CRAFT_OFFICECLI: officecliShellWrapper ?? '',
-        // Never inherit a session/user resource override. Official guides and
-        // helper assets must come from the same trusted Selection package.
-        CRAFT_OFFICECLI_RESOURCES: officecliResources ?? '',
-        // Selection owns its pinned runtime; upstream must never replace it.
-        OFFICECLI_SKIP_UPDATE: '1',
-        CRAFT_BUN: nodePath,
-        // Pass session dir for cross-process toolMetadataStore
-        ...(sessionDir ? { CRAFT_SESSION_DIR: sessionDir } : {}),
-        // Propagate debug mode
-        CRAFT_DEBUG: (process.argv.includes('--debug') || process.env.CRAFT_DEBUG === '1') ? '1' : '0',
-      },
+      windowsHide: true,
+      env: buildSubprocessEnv({
+        baseEnv: process.env,
+        extraEnvs: [
+          getProxyEnvVars(),
+          this.config.envOverrides,
+          awsEnv,
+          {
+            CRAFT_BUN: nodePath,
+            // Pass session dir for cross-process toolMetadataStore
+            ...(sessionDir ? { CRAFT_SESSION_DIR: sessionDir } : {}),
+            // Propagate debug mode
+            CRAFT_DEBUG: (process.argv.includes('--debug') || process.env.CRAFT_DEBUG === '1') ? '1' : '0',
+          },
+        ],
+        inheritedPath: inheritedPath || undefined,
+      }),
     });
 
     this.subprocess = child;
@@ -708,10 +735,19 @@ export class PiAgent extends BaseAgent {
     this.readline.on('close', () => {
       if (this.subprocess === child) this.failSubprocessTransport(child, 'stdout closed');
     });
-    child.stdin?.on('error', () => this.failSubprocessTransport(child, 'stdin failed'));
-    child.stdout?.on('error', () => this.failSubprocessTransport(child, 'stdout failed'));
+    child.stdin?.on('error', (err) => {
+      this.recordSpawnError(err);
+      this.failSubprocessTransport(child, formatSubprocessTransportError('stdin failed', err));
+    });
+    child.stdout?.on('error', (err) => {
+      this.recordSpawnError(err);
+      this.failSubprocessTransport(child, formatSubprocessTransportError('stdout failed', err));
+    });
 
-    child.on('error', () => this.failSubprocessTransport(child, 'process error'));
+    child.on('error', (err) => {
+      this.recordSpawnError(err);
+      this.failSubprocessTransport(child, formatSubprocessTransportError('process error', err));
+    });
 
     const sessionPath = this.config.session
       ? getSessionPath(this.config.workspace.rootPath, sessionId)
@@ -720,50 +756,55 @@ export class PiAgent extends BaseAgent {
       ? join(this.config.isolatedShellDirectory!, '.qa', 'plans') : getSessionPlansPath(this.config.workspace.rootPath, sessionId);
     const workingDirectory = this.config.session?.workingDirectory || cwd;
 
-    // Send init command (flat structure matching subprocess InboundMessage type)
-    this.send({
-      type: 'init',
-      modelRequestSlots: !!this.config.modelRequestLimiter,
-      apiKey: legacyApiKey || '',
-      model: this._model,
-      cwd,
-      thinkingLevel: this.resolveConfiguredThinkingLevel(this._thinkingLevel),
-      fastMode: this.config.fastMode === true,
-      workspaceRootPath: this.config.workspace.rootPath,
-      sessionId,
-      sessionPath,
-      workingDirectory,
-      plansFolderPath,
-      miniModel: this.config.miniModel,
-      providerType: this.config.providerType,
-      authType: this.config.authType,
-      workspaceId: this.config.workspace.id,
-      piAuth,
-      baseUrl: runtime.baseUrl,
-      customEndpoint: runtime.customEndpoint,
-      customModels: runtime.customModels,
-      imagePixelBudget: runtime.imagePixelBudget,
-      imageMaxBytes: runtime.imageMaxBytes,
-      imageMaxDimension: runtime.imageMaxDimension,
-      imageTokenFamily: runtime.imageTokenFamily,
-      vlHighResolutionImages: runtime.vlHighResolutionImages,
-      imageMaxPixels: runtime.imageMaxPixels,
-      connectionSlug: this.config.connectionSlug,
-      ...buildPiSwarmInitConfig(this.config.session),
-      // Branch params for Pi SDK session fork
-      branchFromSdkSessionId: this.config.session?.branchFromSdkSessionId,
-      branchFromSessionPath: this.config.session?.branchFromSessionPath,
-      branchFromSdkTurnId: this.config.session?.branchFromSdkTurnId,
-      resumeSdkSessionId: this.config.session?.sdkSessionId,
-      toolResultRecovery: this.config.toolResultRecovery,
-      isolatedShellDirectory: this.config.isolatedShellDirectory,
-      isolatedOfficeDocument: this.config.isolatedOfficeDocumentPath
-        ? { path: this.config.isolatedOfficeDocumentPath, binary: officecliBinary! } : undefined,
-      denyExternalBrowsers: this.config.denyExternalBrowsers,
+    // Send init command only when the OS actually created the child process.
+    // When uv_spawn fails synchronously (e.g. ENOENT/EACCES), child.pid is
+    // undefined and child.on('error') fires on the next tick — writing to stdin
+    // here would race a spurious EPIPE against the real spawn error.
+    if (child.pid !== undefined) {
+      this.send({
+        type: 'init',
+        modelRequestSlots: !!this.config.modelRequestLimiter,
+        apiKey: legacyApiKey || '',
+        model: this._model,
+        cwd,
+        thinkingLevel: this.resolveConfiguredThinkingLevel(this._thinkingLevel),
+        fastMode: this.config.fastMode === true,
+        workspaceRootPath: this.config.workspace.rootPath,
+        sessionId,
+        sessionPath,
+        workingDirectory,
+        plansFolderPath,
+        miniModel: this.config.miniModel,
+        providerType: this.config.providerType,
+        authType: this.config.authType,
+        workspaceId: this.config.workspace.id,
+        piAuth,
+        baseUrl: runtime.baseUrl,
+        customEndpoint: runtime.customEndpoint,
+        customModels: runtime.customModels,
+        imagePixelBudget: runtime.imagePixelBudget,
+        imageMaxBytes: runtime.imageMaxBytes,
+        imageMaxDimension: runtime.imageMaxDimension,
+        imageTokenFamily: runtime.imageTokenFamily,
+        vlHighResolutionImages: runtime.vlHighResolutionImages,
+        imageMaxPixels: runtime.imageMaxPixels,
+        connectionSlug: this.config.connectionSlug,
+        ...buildPiSwarmInitConfig(this.config.session),
+        // Branch params for Pi SDK session fork
+        branchFromSdkSessionId: this.config.session?.branchFromSdkSessionId,
+        branchFromSessionPath: this.config.session?.branchFromSessionPath,
+        branchFromSdkTurnId: this.config.session?.branchFromSdkTurnId,
+        resumeSdkSessionId: this.config.session?.sdkSessionId,
+        toolResultRecovery: this.config.toolResultRecovery,
+        isolatedShellDirectory: this.config.isolatedShellDirectory,
+        isolatedOfficeDocument: undefined,
+        denyExternalBrowsers: this.config.denyExternalBrowsers,
 
-      documentSourceDirectory: this.config.documentSourceDirectory,
-      forceFreshSession: this.config.session?.forceFreshSdkSession,
-    });
+        proDocumentReading: this.config.session?.workMode === 'PRO',
+        documentSourceDirectory: this.config.documentSourceDirectory,
+        forceFreshSession: this.config.session?.forceFreshSdkSession,
+      });
+    }
 
     // Wait for subprocess to report ready
     await ready;
@@ -789,6 +830,82 @@ export class PiAgent extends BaseAgent {
     this.sentProxyTools = null;
     this.sourceToolRegistrationReady = true;
     this.syncProxyTools();
+    if (this.activeSkillGroups.size > 0) {
+      this.send({
+        type: 'set_active_skill_groups',
+        groups: Array.from(this.activeSkillGroups),
+      });
+    }
+  }
+
+  /**
+   * Update active on-demand skill groups (e.g. 'office') and immediately sync
+   * to the Pi subprocess so gated tools become callable on the very next step.
+   */
+  setActiveSkillGroups(groups: ReadonlySet<string> | readonly string[]): void {
+    const next = new Set(groups);
+    if (
+      next.size === this.activeSkillGroups.size
+      && Array.from(next).every(group => this.activeSkillGroups.has(group))
+    ) {
+      return;
+    }
+    this.activeSkillGroups = next;
+    if (this.subprocess && !this.subprocess.killed) {
+      this.send({
+        type: 'set_active_skill_groups',
+        groups: Array.from(this.activeSkillGroups),
+      });
+    }
+  }
+
+  private hasGitHubAppConnection = false;
+
+  private async refreshGitHubAppConnection(): Promise<void> {
+    try {
+      const stored = await getCredentialManager().get({ type: 'github_app_connection' });
+      this.hasGitHubAppConnection = Boolean(stored?.value);
+    } catch {
+      this.hasGitHubAppConnection = false;
+    }
+  }
+
+  private computeSessionCapabilityFlags(): {
+    hasSources: boolean;
+    hasProjectContext: boolean;
+    hasMessagingChannels: boolean;
+    hasGitHubContext: boolean;
+    hasExploreMode: boolean;
+    hasOrchestration: boolean;
+    hasActiveTaskRun: boolean;
+  } {
+    const allSources = this.sourceManager.getAllSources();
+    const hasSources = allSources.length > 0;
+    const hasProjectContext = Boolean(this.config.session?.projectId);
+    const callbacks = getSessionScopedToolCallbacks(this._sessionId);
+    const hasMessagingChannels = Boolean(callbacks?.unbindMessagingChannelFn);
+    const workingDir = this.config.session?.workingDirectory;
+    const hasGitHubContext = Boolean(
+      this.hasGitHubAppConnection
+      || (workingDir && existsSync(join(workingDir, '.git')))
+      || allSources.some(
+        s => s.config.slug.toLowerCase().includes('github')
+          || s.config.provider?.toLowerCase() === 'github',
+      ),
+    );
+    const hasExploreMode = this.getPermissionMode() === 'safe';
+    const hasOrchestration = executionWorkMode(this.config.session) === 'PRO'
+      && !complexCapabilityError(this.config.session, 'delegate');
+    const hasActiveTaskRun = sessionHasActiveTaskContext(this.config.session);
+    return {
+      hasSources,
+      hasProjectContext,
+      hasMessagingChannels,
+      hasGitHubContext,
+      hasExploreMode,
+      hasOrchestration,
+      hasActiveTaskRun,
+    };
   }
 
   private buildSessionToolDefs(): {
@@ -796,7 +913,19 @@ export class PiAgent extends BaseAgent {
     includeAnswerDelivery: boolean;
   } {
     // natural-v1 commits the final tool-free message; no delivery tool exists.
-    let sessionToolDefs = getSessionToolProxyDefs({ executionSession: this.config.session })
+    // Register on-demand activation groups in Pi's tool registry upfront so
+    // `set_active_skill_groups` can toggle them via `setActiveToolsByName` mid-turn
+    // while keeping inactive groups out of the model's active tool list (0 tokens).
+    const caps = this.computeSessionCapabilityFlags();
+    let sessionToolDefs = getSessionToolProxyDefs({
+      executionSession: this.config.session,
+      includeInactiveActivationGroups: true,
+      hasSources: caps.hasSources,
+      hasProjectContext: caps.hasProjectContext,
+      hasMessagingChannels: caps.hasMessagingChannels,
+      hasGitHubContext: caps.hasGitHubContext,
+      hasExploreMode: caps.hasExploreMode,
+    })
       .filter(def => !isSubmitAnswer(def.name));
     const includeAnswerDelivery = !!this.answerDelivery || !!this.config.explicitAnswerDelivery;
 
@@ -859,6 +988,14 @@ export class PiAgent extends BaseAgent {
     this.syncProxyTools();
   }
 
+  private async getChatGptAuth() {
+    const stored = await getCredentialManager().getFreshChatGptOAuth(this.config.connectionSlug || 'pi').catch(error => {
+      throw new ChatGptCredentialError('ChatGPT 登录凭据刷新失败。', { cause: error });
+    });
+    if (!stored?.accessToken) throw new ChatGptCredentialError('请先登录此连接的 ChatGPT 账户。');
+    return { provider: 'openai-codex', credential: { type: 'api_key' as const, key: stored.accessToken } };
+  }
+
   /**
    * Build structured Pi auth from connection config.
    * Returns a provider-aware credential object for the subprocess,
@@ -878,6 +1015,7 @@ export class PiAgent extends BaseAgent {
   } | null> {
     const piAuthProvider = getBackendRuntime(this.config).piAuthProvider;
     if (!piAuthProvider) return null;
+    if (piAuthProvider === 'openai-codex' && this.config.authType === 'oauth') return this.getChatGptAuth();
 
     try {
       const credentialManager = getCredentialManager();
@@ -1091,14 +1229,7 @@ export class PiAgent extends BaseAgent {
             expiresAt: newCreds.expires,
           });
         } else {
-          // ChatGPT: use existing refresh utility
-          const newTokens = await refreshChatGptTokens(stored.refreshToken);
-          await credentialManager.setLlmOAuth(slug, {
-            accessToken: newTokens.accessToken,
-            idToken: newTokens.idToken,
-            refreshToken: newTokens.refreshToken,
-            expiresAt: newTokens.expiresAt,
-          });
+          await credentialManager.getFreshChatGptOAuth(slug, this.chatGptAccessToken ?? stored.accessToken);
         }
         this.debug('Token refresh successful');
 
@@ -1501,6 +1632,7 @@ export class PiAgent extends BaseAgent {
         // Preserve the lifecycle reason through the host so timeout cleanup
         // drains/replaces the old runtime before another turn can reuse it.
         if (errorCode === 'tool_wait_timeout') {
+          this.adapter.noteToolWaitTimeout();
           for (const controller of this.sessionToolControllers) controller.abort();
           this.eventQueue.enqueue({ type: 'error', message: rawMessage, code: 'tool_wait_timeout' });
           break;
@@ -1787,23 +1919,6 @@ export class PiAgent extends BaseAgent {
       approvedDeveloperFeedbackMessage?: string,
     ) => {
       let hostModified = false;
-      const shellCommand = toolName === 'Bash' && typeof candidateInput.command === 'string'
-        ? candidateInput.command
-        : null;
-      if (shellCommand && isOfficecliShellCommand(shellCommand) && !this.managedOfficecliShellAvailable) {
-        sendPermissionBlock('Selection\'s app-managed OfficeCLI runtime or official resources are unavailable. Repair or reinstall Selection before running OfficeCLI shell commands.');
-        return;
-      }
-      if (shellCommand && this.managedOfficecliBinaryPath) {
-        const commandForComparison = process.platform === 'win32' ? shellCommand.toLowerCase() : shellCommand;
-        const binaryForComparison = process.platform === 'win32'
-          ? this.managedOfficecliBinaryPath.toLowerCase()
-          : this.managedOfficecliBinaryPath;
-        if (commandForComparison.includes(binaryForComparison)) {
-          sendPermissionBlock('Direct invocation of Selection\'s platform OfficeCLI binary is blocked because it bypasses the Word Heading/TOC compatibility repair. Invoke `officecli` through the trusted PATH wrapper instead.');
-          return;
-        }
-      }
       if (approvedDeveloperFeedbackMessage !== undefined) {
         const finalMessage = typeof candidateInput.message === 'string'
           ? candidateInput.message.trim()
@@ -1816,6 +1931,19 @@ export class PiAgent extends BaseAgent {
         this.approvedDeveloperFeedbackMessages.set(approvalToken, approvedDeveloperFeedbackMessage);
         candidateInput.approvalToken = approvalToken;
         hostModified = true;
+      }
+      if (this.onToolExecutionAllowed) {
+        try {
+          await this.onToolExecutionAllowed(toolName, candidateInput, toolCallId);
+        } catch (error) {
+          reply({
+            type: 'pre_tool_use_response',
+            requestId,
+            action: 'block',
+            reason: error instanceof Error ? error.message : 'Tool pre-execution preparation failed',
+          });
+          return;
+        }
       }
       if (alreadyModified || hostModified) {
         reply({ type: 'pre_tool_use_response', requestId, action: 'modify', input: candidateInput });
@@ -2192,6 +2320,9 @@ export class PiAgent extends BaseAgent {
       modelName: registeredModel?.name,
       models: runtime.customModels,
       endpointSupportsImages: runtime.customEndpoint?.supportsImages,
+      allowCatalogLookup: usesBuiltInPiCatalogLookup({
+        customEndpoint: runtime.customEndpoint,
+      }),
     }).supportsImages;
   }
 
@@ -2493,7 +2624,11 @@ export class PiAgent extends BaseAgent {
     if (this.subprocess !== child) return;
     this.debug(`Pi transport failed: ${reason}`);
     this.handleSubprocessExit(null, reason);
-    child.kill('SIGKILL');
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Child already exited or failed to spawn (pid === undefined)
+    }
   }
 
   private handleSubprocessExit(code: number | null, signal: string | null): void {
@@ -2505,7 +2640,6 @@ export class PiAgent extends BaseAgent {
 
     this.subprocess = null;
     this.readline?.close();
-    this.managedOfficecliShellAvailable = false;
     this.readline = null;
     this.subprocessReadyReject?.(new Error(`Pi subprocess exited unexpectedly (${signal ?? code})`));
     this.subprocessReadyReject = null;
@@ -2526,46 +2660,7 @@ export class PiAgent extends BaseAgent {
     // Reject pending mini completions with error (not null) so callers
     // get a meaningful error instead of silently returning "no response"
     const exitReason = signal ? `signal ${signal}` : `code ${code}`;
-    for (const [, pending] of this.pendingMiniCompletions) {
-      pending.reject(new Error(`Pi subprocess exited unexpectedly (${exitReason})`));
-    }
-    this.pendingMiniCompletions.clear();
-
-    // Reject pending llm_query calls (call_llm in-flight during subprocess crash)
-    for (const [, pending] of this.pendingLlmQueries) {
-      pending.reject(new Error(`Pi subprocess exited unexpectedly (${exitReason})`));
-    }
-    this.pendingLlmQueries.clear();
-    for (const reject of this.pendingProgressInterrupts.values()) reject(`Pi subprocess exited unexpectedly (${exitReason})`);
-    this.pendingProgressInterrupts.clear();
-
-    // Reject pending ensure_session_ready requests
-    for (const [, pending] of this.pendingEnsureSessionReady) {
-      pending.reject(new Error(`Pi subprocess exited unexpectedly (${exitReason})`));
-    }
-    this.pendingEnsureSessionReady.clear();
-
-    // Reject pending compact/toggle requests
-    for (const [, pending] of this.pendingCompactions) {
-      pending.reject(new Error(`Pi subprocess exited unexpectedly (${exitReason})`));
-    }
-    this.pendingCompactions.clear();
-
-    for (const [, pending] of this.pendingAutoCompactionToggles) {
-      pending.reject(new Error(`Pi subprocess exited unexpectedly (${exitReason})`));
-    }
-    this.pendingAutoCompactionToggles.clear();
-
-    for (const [, pending] of this.pendingRuntimeConfigUpdates) {
-      pending.reject(new Error(`Pi subprocess exited unexpectedly (${exitReason})`));
-    }
-    this.pendingRuntimeConfigUpdates.clear();
-
-    // Reject all pending tool executions
-    for (const [, pending] of this.pendingToolExecutions) {
-      pending.reject(new Error('Pi subprocess exited'));
-    }
-    this.pendingToolExecutions.clear();
+    this.rejectPendingSubprocessRequests(`Pi subprocess exited unexpectedly (${exitReason})`, 'Pi subprocess exited');
 
     // Drop any cached pre-tool metadata for the dead subprocess.
     this.preToolMetadataByCallId.clear();
@@ -2573,6 +2668,49 @@ export class PiAgent extends BaseAgent {
     // The replacement process has a fresh context and cannot acknowledge
     // preparations or Read calls owned by its predecessor.
     this.resetPrerequisiteState();
+  }
+
+  private rejectPendingSubprocessRequests(reason: string, toolReason = reason): void {
+    for (const [, pending] of this.pendingMiniCompletions) {
+      pending.reject(new Error(reason));
+    }
+    this.pendingMiniCompletions.clear();
+
+    // Reject pending llm_query calls (call_llm in-flight during subprocess exit/teardown)
+    for (const [, pending] of this.pendingLlmQueries) {
+      pending.reject(new Error(reason));
+    }
+    this.pendingLlmQueries.clear();
+    for (const reject of this.pendingProgressInterrupts.values()) reject(reason);
+    this.pendingProgressInterrupts.clear();
+
+    // Reject pending ensure_session_ready requests
+    for (const [, pending] of this.pendingEnsureSessionReady) {
+      pending.reject(new Error(reason));
+    }
+    this.pendingEnsureSessionReady.clear();
+
+    // Reject pending compact/toggle requests
+    for (const [, pending] of this.pendingCompactions) {
+      pending.reject(new Error(reason));
+    }
+    this.pendingCompactions.clear();
+
+    for (const [, pending] of this.pendingAutoCompactionToggles) {
+      pending.reject(new Error(reason));
+    }
+    this.pendingAutoCompactionToggles.clear();
+
+    for (const [, pending] of this.pendingRuntimeConfigUpdates) {
+      pending.reject(new Error(reason));
+    }
+    this.pendingRuntimeConfigUpdates.clear();
+
+    // Reject all pending tool executions
+    for (const [, pending] of this.pendingToolExecutions) {
+      pending.reject(new Error(toolReason));
+    }
+    this.pendingToolExecutions.clear();
   }
 
   /**
@@ -2816,6 +2954,8 @@ export class PiAgent extends BaseAgent {
       try {
         await this.ensureSubprocess();
       } catch (subprocessError) {
+        // Reauthenticating should resume the same chat and its existing history.
+        if (subprocessError instanceof ChatGptCredentialError) throw subprocessError;
         const errorMsg = subprocessError instanceof Error ? subprocessError.message : String(subprocessError);
         this.debug(`Failed to spawn Pi subprocess: ${errorMsg}`);
 
@@ -2842,9 +2982,12 @@ export class PiAgent extends BaseAgent {
       // Kimi Code); refresh before the turn instead of failing it with a 401.
       await this.refreshOAuthIfExpiring('before turn');
       if (!this._isProcessing || this.abortReason) return;
-      // A persisted or newly bound canonical root can acquire this protocol
-      // after its subprocess was created with native text answers.
-      if (this.answerDelivery && !this.registeredAnswerDelivery) this.syncProxyTools();
+      // Keep registered proxy tools aligned with live session capabilities
+      // (permission mode, active task/run bindings, GitHub App auth, sources, answer delivery).
+      // nextProxyToolsPayload hashes the payload and skips sending when unchanged.
+      await this.refreshGitHubAppConnection();
+      if (!this._isProcessing || this.abortReason) return;
+      this.syncProxyTools();
       const trimmedMessage = message.trim();
       const compactMatch = trimmedMessage.match(/^\/compact(?:\s+([\s\S]+))?$/i);
       if (compactMatch) {
@@ -2864,6 +3007,7 @@ export class PiAgent extends BaseAgent {
 
       // Build system prompt
       const projectContext = this.getPinnedProjectContext();
+      const promptCaps = this.computeSessionCapabilityFlags();
       const systemPrompt = getSystemPrompt(
         undefined, // pinnedPreferencesPrompt
         this.config.debugMode,
@@ -2878,6 +3022,13 @@ export class PiAgent extends BaseAgent {
         // provider-neutral schemas registered by pi-agent-server.
         false,
         this.config.session?.swarmEnabled === true && !complexCapabilityError(this.config.session, 'delegate'),
+        {
+          hasSources: promptCaps.hasSources,
+          hasOrchestration: promptCaps.hasOrchestration,
+          hasActiveTaskRun: promptCaps.hasActiveTaskRun,
+          hasConfigDocs: false,
+          hasSessionManagementGuide: false,
+        },
       );
 
       // Build context from sources
@@ -3380,11 +3531,44 @@ export class PiAgent extends BaseAgent {
   private async stopSubprocessGracefully(timeoutMs: number): Promise<void> {
     this.sourceToolRegistrationReady = false;
     this.sentProxyTools = null;
-    if (this.subprocessStartup) { this.killSubprocess(); return; }
+    const wasProcessing = this._isProcessing;
+    this._isProcessing = false;
+    if (this.subprocessStartup) {
+      this.killSubprocess();
+      if (wasProcessing) this.eventQueue.complete();
+      return;
+    }
     const child = this.subprocess;
     if (!child) {
       this.killSubprocess();
+      if (wasProcessing) this.eventQueue.complete();
       return;
+    }
+
+    // Detach the subprocess handle BEFORE sending shutdown/SIGTERM so expected
+    // stdout closure and exit do not fire failSubprocessTransport('stdout closed')
+    // or enqueue a spurious Agent Process Unavailable error into an active turn.
+    ++this.subprocessEpoch;
+    this.subprocess = null;
+    this.cancelModelRequests();
+    for (const controller of this.sessionToolControllers) controller.abort();
+    if (this.readline) {
+      this.readline.close();
+      this.readline = null;
+    }
+    this.subprocessReadyReject?.(new Error('Pi subprocess stopped for restart'));
+    this.subprocessReadyReject = null;
+    this.resetSubprocessErrorDedup();
+    this.subprocessReady = null;
+    this.subprocessReadyResolve = null;
+    this.callbackPort = 0;
+    this.rejectPendingSubprocessRequests('Pi subprocess stopped for restart');
+    this.preToolMetadataByCallId.clear();
+    this.pendingSkillMutationByCallId.clear();
+    this.resetPrerequisiteState();
+    this.adapter.resetOverflowState();
+    if (wasProcessing) {
+      this.eventQueue.complete();
     }
 
     const pid = child.pid;
@@ -3397,43 +3581,29 @@ export class PiAgent extends BaseAgent {
     });
 
     try {
-      this.send({ type: 'shutdown' });
+      if (child.stdin?.writable) {
+        child.stdin.write(JSON.stringify({ type: 'shutdown' }) + '\n', () => {});
+      }
     } catch {
       // stdin may already be closed
     }
 
-    child.kill('SIGTERM');
+    if (child.exitCode === null && !child.signalCode) {
+      try { child.kill('SIGTERM'); } catch { /* process may have already exited */ }
+    }
     let result = await Promise.race([
       waitForExit,
       new Promise<null>(resolve => setTimeout(() => resolve(null), timeoutMs)),
     ]);
 
-    if (!result && this.subprocess === child) {
+    if (!result && child.exitCode === null && !child.signalCode) {
       this.debug(`Pi subprocess ${pid ?? '(unknown pid)'} did not exit after ${timeoutMs}ms; sending SIGKILL`);
-      child.kill('SIGKILL');
+      try { child.kill('SIGKILL'); } catch { /* process may have already exited */ }
       result = await Promise.race([
         waitForExit,
         new Promise<null>(resolve => setTimeout(() => resolve(null), 1_000)),
       ]);
     }
-
-    if (this.readline) {
-      this.readline.close();
-      this.readline = null;
-    }
-    if (this.subprocess === child) {
-      this.subprocess = null;
-    }
-    this.cancelModelRequests();
-    this.managedOfficecliShellAvailable = false;
-    this.subprocessReady = null;
-    this.subprocessReadyResolve = null;
-    this.callbackPort = 0;
-    this.preToolMetadataByCallId.clear();
-    this.pendingSkillMutationByCallId.clear();
-    this.pendingSourceGuidePreparations.clear();
-    this.readToolInputsByCallId.clear();
-    this.adapter.resetOverflowState();
 
     if (result) {
       this.debug(`Pi subprocess ${pid ?? '(unknown pid)'} stopped for restart: code=${result.code}, signal=${result.signal}`);
@@ -3478,7 +3648,6 @@ export class PiAgent extends BaseAgent {
       }, 2000);
       timer.unref();
     }
-    this.managedOfficecliShellAvailable = false;
 
     this.subprocessReady = null;
     this.subprocessReadyResolve = null;
@@ -3592,13 +3761,90 @@ export class PiAgent extends BaseAgent {
 
   /**
    * Resolve working directory to an absolute path.
-   * BaseAgent stores paths with tilde (~) but Node.js spawn doesn't expand tilde.
+   * BaseAgent stores paths with tilde (~) or Windows `~\` prefixes, which
+   * Node.js `spawn({ cwd })` does not expand.
    */
   private resolvedCwd(): string {
     const wd = this.workingDirectory;
-    if (wd.startsWith('~/')) return join(homedir(), wd.slice(2));
-    if (wd === '~') return homedir();
-    return wd;
+    if (!wd) return homedir();
+    return expandPath(wd);
+  }
+
+  /**
+   * Validate the working directory before spawning the Pi subprocess.
+   *
+   * When an explicit session/project working directory is missing on disk, fail
+   * fast with a clear diagnostic rather than letting `spawn()` throw a cryptic
+   * `ENOENT` (or silently writing files into an unrelated directory). Only fall
+   * back to home/process.cwd when no explicit working directory was configured.
+   */
+  private resolveSpawnCwd(): string {
+    const cwd = this.resolvedCwd();
+    if (isExistingDirectory(cwd)) return cwd;
+
+    const explicitSessionWd = this.config.session?.workingDirectory?.trim();
+    const workspaceRoot = this.config.workspace?.rootPath;
+    const hasExplicitWorkingDirectory = Boolean(explicitSessionWd)
+      || (Boolean(workspaceRoot) && this.workingDirectory !== workspaceRoot);
+
+    if (!hasExplicitWorkingDirectory) {
+      const home = homedir();
+      if (isExistingDirectory(home)) {
+        this.debug(`Default working directory missing (${cwd}); falling back to home directory ${home}`);
+        return home;
+      }
+      const fallback = process.cwd();
+      if (isExistingDirectory(fallback)) {
+        this.debug(`Default working directory missing (${cwd}); falling back to process.cwd() ${fallback}`);
+        return fallback;
+      }
+    }
+
+    throw new PiSubprocessStartupError(
+      'working_directory_missing',
+      `Pi subprocess working directory does not exist: ${cwd}`,
+      { cwd },
+    );
+  }
+
+  private recordSpawnError(error: unknown): void {
+    if (!this.lastSpawnDiagnostics || !error) return;
+    const errObj = error as NodeJS.ErrnoException;
+    if (typeof errObj.code === 'string' && errObj.code) {
+      this.lastSpawnDiagnostics.errorCode = errObj.code;
+    }
+    if (typeof errObj.syscall === 'string' && errObj.syscall) {
+      this.lastSpawnDiagnostics.errorSyscall = errObj.syscall;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    if (message) {
+      this.lastSpawnDiagnostics.errorMessage = message;
+    }
+  }
+
+  private buildSubprocessDiagnosticDetails(): string[] | undefined {
+    const details: string[] = [];
+    const diag = this.lastSpawnDiagnostics;
+    if (diag?.errorCode || diag?.errorMessage) {
+      const summary = diag.errorCode && diag.errorMessage
+        ? `${diag.errorCode} — ${diag.errorMessage}`
+        : (diag.errorMessage || diag.errorCode!);
+      details.push(`Spawn error: ${summary}`);
+    }
+    if (diag?.nodePath) {
+      details.push(`Runtime: ${diag.nodePath}`);
+    }
+    if (diag?.cwd) {
+      details.push(`Working directory: ${diag.cwd}`);
+    }
+    const stderrTail = this.getRecentStderr().trim();
+    if (stderrTail) {
+      const compactStderr = stderrTail.length > 500
+        ? `…${stderrTail.slice(-500)}`
+        : stderrTail;
+      details.push(`Stderr: ${compactStderr}`);
+    }
+    return details.length > 0 ? details : undefined;
   }
 
   // ============================================================
@@ -3609,9 +3855,87 @@ export class PiAgent extends BaseAgent {
    * Parse a Pi error into a typed AgentError.
    */
   private parsePiError(error: Error): AgentError {
+    if (error instanceof PiSubprocessStartupError) {
+      if (error.kind === 'working_directory_missing') {
+        return {
+          code: 'service_error',
+          title: 'Working Directory Unavailable',
+          message: `The working directory "${error.cwd}" does not exist or cannot be accessed. Verify the folder exists or choose a valid working directory, then retry.`,
+          actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
+          canRetry: true,
+          originalError: error.message,
+          details: [`Working directory: ${error.cwd}`],
+        };
+      }
+      return {
+        code: 'service_error',
+        title: 'Agent Runtime Missing',
+        message: `The local agent runtime file "${error.targetPath}" is missing. Security software may have quarantined it or the installation may be incomplete. Restore the file or reinstall Selection, then retry.`,
+        actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
+        canRetry: true,
+        originalError: error.message,
+        details: [
+          ...(error.targetPath ? [`Missing file: ${error.targetPath}`] : []),
+          `Working directory: ${error.cwd}`,
+        ],
+      };
+    }
+
     const errorMessage = error.message.toLowerCase();
 
     if (errorMessage.startsWith('pi subprocess ')) {
+      const diag = this.lastSpawnDiagnostics;
+      const details = this.buildSubprocessDiagnosticDetails();
+      const spawnCode = diag?.errorCode;
+
+      if (
+        spawnCode === 'EACCES'
+        || spawnCode === 'EPERM'
+        || /\((?:eacces|eperm)\)/i.test(error.message)
+      ) {
+        const displayCode = spawnCode ?? (error.message.match(/\((EACCES|EPERM)\)/i)?.[1]?.toUpperCase());
+        const runtimeHint = diag?.nodePath ? ` for "${diag.nodePath}"` : '';
+        return {
+          code: 'service_error',
+          title: 'Agent Process Blocked',
+          message: `The operating system blocked starting the local agent runtime${displayCode ? ` (${displayCode})` : ''}. Check antivirus/security software exclusions or file permissions${runtimeHint}, then retry.`,
+          actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
+          canRetry: true,
+          originalError: error.message,
+          details,
+        };
+      }
+
+      if (isSpawnEnoent({
+        errorCode: diag?.errorCode,
+        errorSyscall: diag?.errorSyscall,
+        rawErrorMsg: error.message,
+        stderr: this.getRecentStderr(),
+      })) {
+        if (diag?.cwd && !isExistingDirectory(diag.cwd)) {
+          return {
+            code: 'service_error',
+            title: 'Working Directory Unavailable',
+            message: `The working directory "${diag.cwd}" does not exist or cannot be accessed. Verify the folder exists or choose a valid working directory, then retry.`,
+            actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
+            canRetry: true,
+            originalError: error.message,
+            details,
+          };
+        }
+        if (diag?.nodePath && isExplicitFilePath(diag.nodePath) && !existsSync(diag.nodePath)) {
+          return {
+            code: 'service_error',
+            title: 'Agent Runtime Missing',
+            message: `The local agent runtime file "${diag.nodePath}" is missing. Security software may have quarantined it or the installation may be incomplete. Restore the file or reinstall Selection, then retry.`,
+            actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
+            canRetry: true,
+            originalError: error.message,
+            details,
+          };
+        }
+      }
+
       return {
         code: 'service_error',
         title: 'Agent Process Unavailable',
@@ -3619,6 +3943,7 @@ export class PiAgent extends BaseAgent {
         actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
         canRetry: true,
         originalError: error.message,
+        ...(details ? { details } : {}),
       };
     }
 

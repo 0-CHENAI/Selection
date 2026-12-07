@@ -16,7 +16,10 @@ describe('models-pi filtering', () => {
   });
 
   it('exposes the full current ChatGPT OAuth catalog', () => {
-    const ids = getPiModelsForAuthProvider('openai-codex').map(model => model.id);
+    const catalog = getPiModelsForAuthProvider('openai-codex');
+    expect(catalog.find(model => model.id === 'pi/gpt-6.2-sol')?.contextWindow).toBe(500_000);
+    expect(catalog.find(model => model.id === 'pi/gpt-6.2-astra')?.contextWindow).toBe(272_000);
+    const ids = catalog.map(model => model.id);
     expect(ids).toContain('pi/gpt-6.1-sol');
     expect(ids).toContain('pi/gpt-6.1-terra');
   });
@@ -71,6 +74,15 @@ describe('models-pi filtering', () => {
     expect(models.map(model => model.id)).toContain('pi/grok-4.7');
     expect(getPiApiKeyProviders().some(provider => provider.key === 'xai' && provider.label === 'xAI (Grok)')).toBe(true);
   });
+
+  it('copies Pi catalog image support onto Kimi K3.1 Pro definitions', () => {
+    const kimi = getPiModelsForAuthProvider('kimi-coding').find(model => model.id === 'pi/k3.1-pro')
+    const moonshot = getPiModelsForAuthProvider('moonshotai').find(model => model.id === 'pi/kimi-k3.1-pro')
+    const deepseekPro = getPiModelsForAuthProvider('deepseek').find(model => model.id === 'pi/deepseek-v4-pro')
+    expect(kimi?.supportsImages).toBe(true)
+    expect(moonshot?.supportsImages).toBe(true)
+    expect(deepseekPro?.supportsImages).toBe(false)
+  })
 
   it('exposes Kimi K3 and K3.1 Pro for Moonshot and Kimi Coding providers', () => {
     expect(getPiModelsForAuthProvider('moonshotai').map(model => model.id)).toEqual(expect.arrayContaining([

@@ -28,9 +28,9 @@ import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useAtomValue, useSetAtom } from 'jotai'
+import { openMessagingPairingAtom } from '@/atoms/messaging'
 import { handoverReviewSessionAtom } from '@/atoms/handover'
 import { navigate, routes } from '@/lib/navigate'
-import { officeSessionRoute, officeSessionSection } from '@/components/office/office-home'
 import { extractLabelId, toggleLabelInList } from '@craft-agent/shared/labels'
 import { sessionMetaMapAtom, type SessionMeta } from '@/atoms/sessions'
 
@@ -48,6 +48,8 @@ export interface SessionMenuActions {
   copyPath: () => Promise<void>
   refreshTitle: () => Promise<void>
   openInNewPanel: () => void
+  bindToWeixin: () => void
+  bindToLark: () => void
   viewHandover: () => void
   openHandoverSource: () => void
   canOpenHandoverSource: boolean
@@ -66,6 +68,7 @@ export function useSessionMenuActions({
   onLabelsChange,
 }: UseSessionMenuActionsOptions): SessionMenuActions {
   const { t } = useTranslation()
+  const openMessagingPairing = useSetAtom(openMessagingPairingAtom)
   const setHandoverReview = useSetAtom(handoverReviewSessionAtom)
   const metadata = useAtomValue(sessionMetaMapAtom)
   const sessionId = item.id
@@ -147,9 +150,8 @@ export function useSessionMenuActions({
   }, [sessionId, t])
 
   const openInNewPanel = React.useCallback(() => {
-    // Office sessions stay on their PPT / Word / Excel route. Ordinary sessions stay on All Sessions.
-    navigate(officeSessionSection(item) ? officeSessionRoute(item) : routes.view.allSessions(sessionId), { newPanel: true })
-  }, [item, sessionId])
+    navigate(routes.view.allSessions(sessionId), { newPanel: true })
+  }, [sessionId])
 
   const viewHandover = () => {
     navigate(routes.view.allSessions(sessionId))
@@ -167,6 +169,8 @@ export function useSessionMenuActions({
     copyPath,
     refreshTitle,
     openInNewPanel,
+    bindToWeixin: () => { void openMessagingPairing(item.workspaceId, sessionId, 'weixin') },
+    bindToLark: () => { void openMessagingPairing(item.workspaceId, sessionId) },
     viewHandover,
     openHandoverSource,
     canOpenHandoverSource,

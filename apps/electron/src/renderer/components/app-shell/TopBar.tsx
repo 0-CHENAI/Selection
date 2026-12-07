@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next"
 import * as Icons from "lucide-react"
 import { Tooltip, TooltipTrigger, TooltipContent } from "@craft-agent/ui"
 import { PanelLeftRounded } from "../icons/PanelLeftRounded"
+import { DialogTrigger } from "@/components/ui/dialog"
 import { TopBarButton } from "../ui/TopBarButton"
 import { cn } from "@/lib/utils"
 import { isMac, isWebUI } from "@/lib/platform"
@@ -21,6 +22,7 @@ import type { SettingsMenuItem } from "../../../shared/menu-schema"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { BrowserTabStrip } from "../browser/BrowserTabStrip"
 import type { Workspace } from "../../../shared/types"
+import { FEATURE_FLAGS } from "../../../shared/feature-flags"
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher"
 import { CompactWorkspaceSwitcher } from "./CompactWorkspaceSwitcher"
 import { AppMenu } from "../AppMenu"
@@ -50,6 +52,7 @@ interface TopBarProps {
   onToggleFocusMode: () => void
   /** Immersive mode is on. The button stays in the top bar either way. */
   immersive?: boolean
+  showNavigationTrigger?: boolean
   /** Mode navigation rendered immediately after the workspace selector. */
   afterWorkspace?: ReactNode
   /** When true, hides controls that don't apply in compact/mobile layout */
@@ -77,6 +80,7 @@ export function TopBar({
   onToggleSidebar,
   onToggleFocusMode,
   immersive = false,
+  showNavigationTrigger,
   afterWorkspace,
   isCompact,
 }: TopBarProps) {
@@ -143,22 +147,33 @@ export function TopBar({
         style={{ paddingLeft: menuLeftPadding, paddingRight: isCompact ? 12 : 0 }}
       >
         <div className="flex items-center gap-0.5">
-        {!isCompact && (
-        <Tooltip>
-          <TooltipTrigger asChild>
+        {!isCompact && (showNavigationTrigger ? (
+          <DialogTrigger asChild>
             <TopBarButton
-              onClick={onToggleSidebar}
-              aria-label={t("menu.immersiveMode")}
-              aria-pressed={immersive}
-              data-immersive-toggle=""
-              isActive={immersive}
+              data-navigation-trigger=""
+              title={t("shortcuts.category.navigation")}
+              aria-label={t("shortcuts.category.navigation")}
+              className="data-[state=open]:bg-foreground/5"
             >
               <PanelLeftRounded className="h-[18px] w-[18px] text-foreground/70" />
             </TopBarButton>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{t("menu.immersiveMode")}</TooltipContent>
-        </Tooltip>
-        )}
+          </DialogTrigger>
+        ) : (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <TopBarButton
+                onClick={onToggleSidebar}
+                aria-label={t("menu.immersiveMode")}
+                aria-pressed={immersive}
+                data-immersive-toggle=""
+                isActive={immersive}
+              >
+                <PanelLeftRounded className="h-[18px] w-[18px] text-foreground/70" />
+              </TopBarButton>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{t("menu.immersiveMode")}</TooltipContent>
+          </Tooltip>
+        ))}
 
         {isCompact && (
         <AppMenu
@@ -202,28 +217,30 @@ export function TopBar({
             </>
           )}
 
-          <div className="min-w-0 flex-1">
-            {isCompact ? (
-              <CompactWorkspaceSwitcher
-                workspaces={workspaces}
-                activeWorkspaceId={activeWorkspaceId}
-                onSelect={onSelectWorkspace}
-                onWorkspaceCreated={onWorkspaceCreated}
-                onWorkspaceRemoved={onWorkspaceRemoved}
-                workspaceUnreadMap={workspaceUnreadMap}
-              />
-            ) : (
-              <WorkspaceSwitcher
-                variant="topbar"
-                workspaces={workspaces}
-                activeWorkspaceId={activeWorkspaceId}
-                onSelect={onSelectWorkspace}
-                onWorkspaceCreated={onWorkspaceCreated}
-                onWorkspaceRemoved={onWorkspaceRemoved}
-                workspaceUnreadMap={workspaceUnreadMap}
-              />
-            )}
-          </div>
+          {FEATURE_FLAGS.workspaceIdentityControls && (
+            <div className="min-w-0 flex-1">
+              {isCompact ? (
+                <CompactWorkspaceSwitcher
+                  workspaces={workspaces}
+                  activeWorkspaceId={activeWorkspaceId}
+                  onSelect={onSelectWorkspace}
+                  onWorkspaceCreated={onWorkspaceCreated}
+                  onWorkspaceRemoved={onWorkspaceRemoved}
+                  workspaceUnreadMap={workspaceUnreadMap}
+                />
+              ) : (
+                <WorkspaceSwitcher
+                  variant="topbar"
+                  workspaces={workspaces}
+                  activeWorkspaceId={activeWorkspaceId}
+                  onSelect={onSelectWorkspace}
+                  onWorkspaceCreated={onWorkspaceCreated}
+                  onWorkspaceRemoved={onWorkspaceRemoved}
+                  workspaceUnreadMap={workspaceUnreadMap}
+                />
+              )}
+            </div>
+          )}
         </div>
       </div>
       <div className={cn("titlebar-no-drag flex shrink-0 justify-center", isCompact && "pr-2")} >

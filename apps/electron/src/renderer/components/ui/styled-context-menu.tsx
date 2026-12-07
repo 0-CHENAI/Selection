@@ -11,6 +11,7 @@ import {
   ContextMenuSubContent,
   ContextMenuPortal,
 } from "./context-menu"
+import { menuZIndexClass, useOverlayLayer } from "@craft-agent/ui/overlay-layer"
 import { cn } from "@/lib/utils"
 
 /**
@@ -113,19 +114,23 @@ interface StyledContextMenuSubContentProps
 export const StyledContextMenuSubContent = React.forwardRef<
   React.ComponentRef<typeof ContextMenuPrimitive.SubContent>,
   StyledContextMenuSubContentProps
->(({ className, minWidth = "min-w-36", sideOffset = -4, ...props }, ref) => (
-  <ContextMenuPortal>
-    <ContextMenuPrimitive.SubContent
-      ref={ref}
-      sideOffset={sideOffset}
-      className={cn(
-        "popover-styled w-fit font-sans whitespace-nowrap text-xs flex flex-col gap-0.5 z-dropdown overflow-hidden p-1",
-        "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
-        minWidth,
-        className
-      )}
-      {...props}
-    />
-  </ContextMenuPortal>
-))
+>(({ className, minWidth = "min-w-36", sideOffset = -4, ...props }, ref) => {
+  const insideOverlayLayer = useOverlayLayer()
+  return (
+    <ContextMenuPortal>
+      <ContextMenuPrimitive.SubContent
+        ref={ref}
+        sideOffset={sideOffset}
+        className={cn(
+          "popover-styled w-fit font-sans whitespace-nowrap text-xs flex flex-col gap-0.5 overflow-hidden p-1",
+          menuZIndexClass(insideOverlayLayer),
+          "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
+          minWidth,
+          className
+        )}
+        {...props}
+      />
+    </ContextMenuPortal>
+  )
+})
 StyledContextMenuSubContent.displayName = "StyledContextMenuSubContent"

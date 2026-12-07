@@ -1,5 +1,6 @@
 @import "tailwindcss" source(none);
 @import "../../../../packages/ui/src/styles/thinking-step.css";
+@import "../../../../packages/ui/src/styles/annotation-colors.css";
 @plugin "@tailwindcss/typography";
 
 /* Tell Tailwind where to scan for utility classes */
@@ -103,6 +104,7 @@
   --success-rgb: 34, 120, 60;               /* RGB for shadow-tinted */
   --destructive: oklch(0.58 0.24 28);       /* red - errors, failed */
   --destructive-rgb: 180, 60, 50;           /* RGB for shadow-tinted */
+  --warning: oklch(0.666 0.179 58.318);     /* amber - skipped clarification steps */
 
   /* === SHADOW OPACITY (light mode = subtle, dark mode = stronger) === */
   --shadow-border-opacity: 0.08;            /* Border ring opacity */
@@ -274,6 +276,7 @@
   --success-rgb: 50, 140, 80;               /* RGB for shadow-tinted */
   --destructive: oklch(0.65 0.22 28);        /* brighter red in dark */
   --destructive-rgb: 200, 70, 60;            /* RGB for shadow-tinted */
+  --warning: oklch(0.828 0.189 84.429);      /* amber - skipped clarification steps */
 
   /* === SHADOW OPACITY (stronger in dark mode for visibility) === */
   --shadow-border-opacity: 0.15;
@@ -496,6 +499,7 @@ html[data-font="inter"] {
   --color-permission-ask: var(--permission-ask);
   --color-success: var(--success);
   --color-destructive: var(--destructive);
+  --color-warning: var(--warning);
 
   /* === MIX VARIANTS (solid interpolation) === */
   --color-foreground-1\.5: var(--foreground-1\.5);
@@ -598,6 +602,7 @@ html[data-font="inter"] {
     font-family: var(--font-default);
     background: transparent;
     color: var(--foreground);
+    overflow-wrap: break-word;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -934,8 +939,8 @@ html.dark[data-scenic] .fullscreen-overlay-background {
 }
 
 /* Dialog content */
-[role="dialog"][data-state],
-[data-radix-dialog-content] {
+[role="dialog"][data-state]:not([data-navigation-overlay]),
+[data-radix-dialog-content]:not([data-navigation-overlay]) {
   animation: none !important;
 }
 
@@ -1265,6 +1270,7 @@ html.dark[data-scenic] .fullscreen-overlay-background {
   -webkit-box-orient: vertical !important;
   -webkit-line-clamp: 2 !important;
   overflow: hidden !important;
+  overflow-wrap: anywhere !important;
   min-width: 0 !important;
 }
 

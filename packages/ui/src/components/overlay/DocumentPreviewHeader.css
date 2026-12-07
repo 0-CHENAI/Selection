@@ -1,0 +1,42 @@
+.document-preview-header {
+  container: document-toolbar / inline-size;
+}
+
+.document-preview-header-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+}
+
+.document-preview-more { display: none; }
+
+.document-preview-window-actions {
+  border-inline-start: 1px solid var(--border);
+  padding-inline-start: 6px;
+}
+
+/* Anchor the font list inside the panel even when its trigger is near the middle. */
+.document-preview-header .document-preview-font-notice { position: static; }
+.document-preview-font-notice [role="region"] {
+  right: 8px;
+  max-width: calc(100cqw - 16px);
+}
+
+@container document-toolbar (max-width: 620px) {
+  .document-preview-header-layout { gap: 4px; padding-inline: 6px; }
+  .document-preview-inline-action { display: none; }
+  .document-preview-more { display: inline-flex; }
+  .document-preview-window-actions { border: 0; padding: 0; }
+}
+
+/* When only a few letters fit, the adjacent format badge already identifies the extension. */
+@container document-toolbar (max-width: 420px) {
+  .document-preview-filename {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}

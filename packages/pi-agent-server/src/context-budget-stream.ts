@@ -1,4 +1,5 @@
 import { appendModelRequestRecord, modelRequestRecord } from './model-request-record.ts';
+import { enhanceOpenAiToolResultImages } from './openai-tool-image-payload.ts';
 import { PI_SESSION_TOOL_SHORT_NAME_ALIASES } from '../../shared/src/agent/backend/pi/model-visible-tools.ts';
 import { boundedModelStream, MODEL_REQUEST_TIMEOUT_MS } from './bounded-model-stream.ts';
 import { createRequestDiagnosticScope, runWithRequestDiagnostics, requestDiagnosticDetails, subscribeModelRequestQueue } from '../../shared/src/request-diagnostics.ts';
@@ -223,6 +224,13 @@ export function createContextBudgetedStream(
           const stream = boundedModelStream(
             signal => runWithRequestDiagnostics(diagnosticScope, () => streamSimple(model, context, {
               ...attemptOptions, signal,
+              onPayload: model.api === 'openai-completions'
+                ? async (payload, sourceModel) => {
+                    const enhanced = enhanceOpenAiToolResultImages(payload, context);
+                    const next = await attemptOptions.onPayload?.(enhanced, sourceModel);
+                    return next !== undefined ? next : enhanced;
+                  }
+                : attemptOptions.onPayload,
               onProviderStreamEvent: model.api === 'openai-codex-responses'
                 ? async (data, sourceModel) => {
                     rememberCodexTextPhase(data, pendingCodexTextPhases);
