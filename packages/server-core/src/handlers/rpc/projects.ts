@@ -12,6 +12,13 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.projects.LIST_ASSETS,
   RPC_CHANNELS.projects.UPLOAD_ASSET,
   RPC_CHANNELS.projects.DELETE_ASSET,
+  RPC_CHANNELS.projects.GET_TREE_META,
+  RPC_CHANNELS.projects.CREATE_GROUP,
+  RPC_CHANNELS.projects.UPDATE_GROUP,
+  RPC_CHANNELS.projects.DISBAND_GROUP,
+  RPC_CHANNELS.projects.REORDER_TREE,
+  RPC_CHANNELS.projects.SET_SESSION_PINNED,
+  RPC_CHANNELS.projects.SET_SESSION_STARRED,
 ] as const
 
 export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): void {
@@ -21,6 +28,12 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
     const { loadWorkspaceProjects } = await import('@craft-agent/shared/projects')
     const projects = loadWorkspaceProjects(workspaceRootPath)
     pushTyped(server, RPC_CHANNELS.projects.CHANGED, { to: 'workspace', workspaceId }, workspaceId, projects)
+  }
+
+  async function broadcastTreeMetaChanged(workspaceId: string, workspaceRootPath: string): Promise<void> {
+    const { loadProjectTreeMetadata } = await import('@craft-agent/shared/projects')
+    const meta = loadProjectTreeMetadata(workspaceRootPath)
+    pushTyped(server, RPC_CHANNELS.projects.TREE_META_CHANGED, { to: 'workspace', workspaceId }, workspaceId, meta)
   }
 
   // List all projects for a workspace
@@ -54,6 +67,8 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
       workingDirectory: input?.workingDirectory ?? '',
       details: input?.details,
       colorTheme: input?.colorTheme,
+      color: input?.color,
+      groupId: input?.groupId,
     })
     await broadcastChanged(workspaceId, workspace.rootPath)
     log.info(`Created project: ${project.slug}`)
@@ -148,5 +163,105 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
     const { deleteProjectAsset } = await import('@craft-agent/shared/projects')
     deleteProjectAsset(workspace.rootPath, projectSlug, filename)
     await broadcastChanged(workspaceId, workspace.rootPath)
+  })
+
+  // Load virtual project tree metadata (groups + pinned/starred sessions)
+  server.handle(RPC_CHANNELS.projects.GET_TREE_META, async (_ctx, workspaceId: string) => {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    const { createEmptyProjectTreeMetadata, loadProjectTreeMetadata } = await import('@craft-agent/shared/projects')
+    if (!workspace) {
+      log.error(`PROJECTS_GET_TREE_META: Workspace not found: ${workspaceId}`)
+      return createEmptyProjectTreeMetadata()
+    }
+    return loadProjectTreeMetadata(workspace.rootPath)
+  })
+
+  // Create a virtual project directory group (L1 root or nested subgroup up to depth 3)
+  server.handle(RPC_CHANNELS.projects.CREATE_GROUP, async (
+    _ctx,
+    workspaceId: string,
+    input: import('@craft-agent/shared/projects').CreateProjectGroupInput,
+  ) => {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
+    const { createProjectGroup } = await import('@craft-agent/shared/projects')
+    const { group } = createProjectGroup(workspace.rootPath, input)
+    await broadcastTreeMetaChanged(workspaceId, workspace.rootPath)
+    log.info(`Created project group: ${group.id} (${group.name})`)
+    return group
+  })
+
+  // Rename, reparent, or reorder a project group
+  server.handle(RPC_CHANNELS.projects.UPDATE_GROUP, async (
+    _ctx,
+    workspaceId: string,
+    groupId: string,
+    patch: import('@craft-agent/shared/projects').UpdateProjectGroupPatch,
+  ) => {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
+    const { updateProjectGroup } = await import('@craft-agent/shared/projects')
+    const { group } = updateProjectGroup(workspace.rootPath, groupId, patch)
+    await broadcastTreeMetaChanged(workspaceId, workspace.rootPath)
+    return group
+  })
+
+  // Non-destructively disband a project group (promotes child groups and projects to parent level)
+  server.handle(RPC_CHANNELS.projects.DISBAND_GROUP, async (_ctx, workspaceId: string, groupId: string) => {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
+    const { disbandProjectGroup } = await import('@craft-agent/shared/projects')
+    const { updatedProjectsCount } = disbandProjectGroup(workspace.rootPath, groupId)
+    await broadcastTreeMetaChanged(workspaceId, workspace.rootPath)
+    if (updatedProjectsCount > 0) {
+      await broadcastChanged(workspaceId, workspace.rootPath)
+    }
+    log.info(`Disbanded project group ${groupId} (promoted ${updatedProjectsCount} projects)`)
+  })
+
+  // Atomically reorder/reparent groups and projects from drag-and-drop
+  server.handle(RPC_CHANNELS.projects.REORDER_TREE, async (
+    _ctx,
+    workspaceId: string,
+    items: import('@craft-agent/shared/projects').ProjectTreeReorderItem[],
+  ) => {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
+    const { reorderProjectTree } = await import('@craft-agent/shared/projects')
+    const { updatedProjectsCount } = reorderProjectTree(workspace.rootPath, items)
+    await broadcastTreeMetaChanged(workspaceId, workspace.rootPath)
+    if (updatedProjectsCount > 0) {
+      await broadcastChanged(workspaceId, workspace.rootPath)
+    }
+  })
+
+  // Pin or unpin a session in the workspace navigator
+  server.handle(RPC_CHANNELS.projects.SET_SESSION_PINNED, async (
+    _ctx,
+    workspaceId: string,
+    sessionId: string,
+    pinned: boolean,
+  ) => {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
+    const { setProjectTreeSessionPinned } = await import('@craft-agent/shared/projects')
+    const meta = setProjectTreeSessionPinned(workspace.rootPath, sessionId, pinned)
+    await broadcastTreeMetaChanged(workspaceId, workspace.rootPath)
+    return meta
+  })
+
+  // Star (favorite) or unstar a session in the workspace navigator
+  server.handle(RPC_CHANNELS.projects.SET_SESSION_STARRED, async (
+    _ctx,
+    workspaceId: string,
+    sessionId: string,
+    starred: boolean,
+  ) => {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
+    const { setProjectTreeSessionStarred } = await import('@craft-agent/shared/projects')
+    const meta = setProjectTreeSessionStarred(workspace.rootPath, sessionId, starred)
+    await broadcastTreeMetaChanged(workspaceId, workspace.rootPath)
+    return meta
   })
 }

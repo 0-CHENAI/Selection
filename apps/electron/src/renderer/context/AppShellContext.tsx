@@ -194,6 +194,11 @@ export interface AppShellContextType {
   getAutomationHistory?: (automationId: string) => Promise<import('../components/automations/types').ExecutionEntry[]>
   /** Replay (re-execute) webhook actions for a failed automation */
   onReplayAutomation?: (automationId: string, event: string) => void
+
+  /** Inline Project Settings shown in Column 3 while keeping Column 2 (directory tree / session list) intact */
+  inlineProjectSettingsSlug?: string | null
+  /** Close inline Project Settings and return Column 3 to the active chat */
+  onCloseInlineProjectSettings?: () => void
 }
 
 const AppShellContext = createContext<AppShellContextType | null>(null)

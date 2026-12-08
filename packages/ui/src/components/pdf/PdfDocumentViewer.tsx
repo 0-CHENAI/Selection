@@ -14,13 +14,14 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, ExternalLink, Loader2, RotateCw } from 'lucide-react'
+import { AlertTriangle, ExternalLink, FileWarning, FileX2, Loader2, Lock, RotateCw, ShieldAlert } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { renderPdfPage, type PdfDocument, type PdfPageSize } from './document'
 import { openPdf, PdfWorkerFailure } from './runtime'
 import { createPdfTextRenderer } from './text'
 import { usePlatform } from '../../context/PlatformContext'
 import { pdfDestinationPage, readPdfLinks, type PdfLink } from './links'
+import { describePreviewError, type PreviewErrorCategory } from './preview-error'
 import './PdfDocumentViewer.css'
 
 export const PDF_MIN_ZOOM = 0.5
@@ -53,6 +54,10 @@ export interface PdfDocumentViewerProps {
   loadingLabel?: string
   /** External error message (e.g. conversion failure). */
   error?: string | null
+  /** Document format label (e.g. 'DOCX', 'XLSX', 'PPTX', 'PDF') for accurate error messaging. */
+  formatLabel?: string
+  /** Optional source file path (shown cleanly for missing or restricted path errors). */
+  filePath?: string
   /** Retry handler for external errors or document load failure. */
   onRetry?: () => void
   /** Open the source file in the OS default application. */
@@ -74,6 +79,25 @@ function formatPdfFailure(error: unknown, isZh: boolean): string {
   return detail || (isZh ? 'PDF 渲染失败' : 'Failed to render PDF')
 }
 
+function renderErrorCategoryIcon(category: PreviewErrorCategory) {
+  const iconClass = 'h-5 w-5'
+  switch (category) {
+    case 'not_found':
+      return <FileX2 className={iconClass} aria-hidden="true" />
+    case 'access_denied':
+      return <ShieldAlert className={iconClass} aria-hidden="true" />
+    case 'password_protected':
+      return <Lock className={iconClass} aria-hidden="true" />
+    case 'unsupported_format':
+    case 'office_conversion':
+      return <FileWarning className={iconClass} aria-hidden="true" />
+    case 'engine_unavailable':
+    case 'pdf_render':
+    default:
+      return <AlertTriangle className={iconClass} aria-hidden="true" />
+  }
+}
+
 export function PdfDocumentViewer({
   pdfData,
   zoomScale,
@@ -83,6 +107,8 @@ export function PdfDocumentViewer({
   isLoading = false,
   loadingLabel,
   error: externalError,
+  formatLabel,
+  filePath,
   onRetry,
   onOpenExternal,
   theme = 'light',
@@ -205,10 +231,13 @@ export function PdfDocumentViewer({
   const reloadLabel = t('common.reload', { defaultValue: isZh ? '重试' : 'Retry' })
 
   const activeLoad = loadState && loadState.data === pdfData ? loadState : null
-  const documentError =
+  const rawDocumentError =
     externalError || (activeLoad?.kind === 'failed' ? formatPdfFailure(activeLoad.error, isZh) : null)
+  const describedError = rawDocumentError
+    ? describePreviewError(rawDocumentError, { formatLabel, filePath, isZh })
+    : null
   const isWaitingForDocument = Boolean(
-    !documentError && (isLoading || (pdfData && pdfData.byteLength > 0 && !activeLoad)),
+    !rawDocumentError && (isLoading || (pdfData && pdfData.byteLength > 0 && !activeLoad)),
   )
 
   const displayPageWidth = Math.round(fitWidth * zoomScale)
@@ -234,27 +263,35 @@ export function PdfDocumentViewer({
           </div>
         )}
 
-        {documentError && !isLoading && (
+        {describedError && !isLoading && (
           <div
             data-testid="pdf-preview-error"
-            className="my-auto flex max-w-md flex-col items-center gap-3 rounded-xl border border-foreground/10 bg-background p-6 text-center shadow-minimal"
+            data-error-category={describedError.category}
+            className="my-auto flex w-full max-w-sm flex-col items-center gap-3 rounded-xl border border-foreground/10 bg-background p-6 text-center shadow-minimal"
           >
-            <AlertTriangle className="h-6 w-6 text-amber-500" aria-hidden="true" />
-            <div className="text-sm font-medium text-foreground">
-              {t('preview.failedToRenderPdf', {
-                defaultValue: isZh ? '无法加载文档预览' : 'Failed to load document preview',
-              })}
+            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-500/10 text-amber-500">
+              {renderErrorCategoryIcon(describedError.category)}
             </div>
-            <p className="text-xs leading-relaxed text-muted-foreground break-words">
-              {documentError}
-            </p>
+            <div className="space-y-1.5">
+              <div className="text-sm font-semibold text-foreground">
+                {describedError.title}
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground break-words">
+                {describedError.description}
+              </p>
+            </div>
+            {describedError.detail && (
+              <div className="w-full rounded-[6px] bg-foreground/[0.03] px-3 py-2 text-left font-mono text-[11px] leading-relaxed text-muted-foreground/85 break-all">
+                {describedError.detail}
+              </div>
+            )}
             <div className="mt-1 flex items-center gap-2">
               {onOpenExternal && (
                 <button
                   type="button"
                   data-testid="pdf-error-open-external"
                   onClick={onOpenExternal}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
                 >
                   <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                   {openExternalLabel}
@@ -264,7 +301,7 @@ export function PdfDocumentViewer({
                 type="button"
                 data-testid="pdf-error-retry"
                 onClick={handleInternalRetry}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-foreground/15 bg-background px-3 text-xs font-medium text-foreground hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-foreground/15 bg-background px-3 text-xs font-medium text-foreground hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
               >
                 <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
                 {reloadLabel}
@@ -273,7 +310,7 @@ export function PdfDocumentViewer({
           </div>
         )}
 
-        {activeLoad?.kind === 'loaded' && !documentError && (
+        {activeLoad?.kind === 'loaded' && !rawDocumentError && (
           <>
             {Array.from({ length: activeLoad.document.numPages }, (_, index) => (
               <PdfPageView

@@ -28,19 +28,32 @@ import {
   suggestProjectNameFromFolder,
 } from '@craft-agent/shared/projects/working-directory'
 import { shouldSubmitProjectNameOnKeyDown } from './project-name-submit'
+import type { ProjectGroupOption } from './project-tree-model'
 
 interface CreateProjectDialogProps {
   open: boolean
   onCancel: () => void
-  onSubmit: (input: { name: string; workingDirectory: string }) => void
+  onSubmit: (input: { name: string; workingDirectory: string; groupId?: string | null }) => void
+  /** Optional directory group options for placing the new project directly inside a group. */
+  groupOptions?: ProjectGroupOption[]
+  /** Initial group selection when opened from inside a specific directory group. */
+  defaultGroupId?: string | null
   /** Playground and tests can supply a folder instead of the native dialog. */
   pickFolder?: () => Promise<string | null | undefined>
 }
 
-export function CreateProjectDialog({ open, onCancel, onSubmit, pickFolder }: CreateProjectDialogProps) {
+export function CreateProjectDialog({
+  open,
+  onCancel,
+  onSubmit,
+  groupOptions = [],
+  defaultGroupId = null,
+  pickFolder,
+}: CreateProjectDialogProps) {
   const { t } = useTranslation()
   const [name, setName] = React.useState('')
   const [folder, setFolder] = React.useState('')
+  const [groupId, setGroupId] = React.useState<string>('')
   const [suggestion, setSuggestion] = React.useState('')
   const [attempted, setAttempted] = React.useState(false)
   const isComposingRef = React.useRef(false)
@@ -55,11 +68,12 @@ export function CreateProjectDialog({ open, onCancel, onSubmit, pickFolder }: Cr
     if (open) {
       setName('')
       setFolder('')
+      setGroupId(defaultGroupId ?? '')
       setSuggestion('')
       setAttempted(false)
       isComposingRef.current = false
     }
-  }, [open])
+  }, [open, defaultGroupId])
 
   const applyFolder = React.useCallback((path: string) => {
     const trimmed = path.trim()
@@ -101,7 +115,11 @@ export function CreateProjectDialog({ open, onCancel, onSubmit, pickFolder }: Cr
       setAttempted(true)
       return
     }
-    onSubmit({ name: name.trim(), workingDirectory: folder.trim() })
+    onSubmit({
+      name: name.trim(),
+      workingDirectory: folder.trim(),
+      ...(groupId ? { groupId } : {}),
+    })
   }
 
   return (
@@ -182,6 +200,27 @@ export function CreateProjectDialog({ open, onCancel, onSubmit, pickFolder }: Cr
               <p id="create-project-name-error" className="text-xs text-destructive">{t('projectsList.createDialogNameRequired')}</p>
             )}
           </div>
+
+          {groupOptions.length > 0 && (
+            <div className="min-w-0 space-y-1.5">
+              <label className="text-sm font-medium" htmlFor="create-project-group">
+                {t('projectTree.groupFieldLabel')}
+              </label>
+              <select
+                id="create-project-group"
+                value={groupId}
+                onChange={(e) => setGroupId(e.target.value)}
+                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                <option value="">{t('projectTree.ungroupedOption')}</option>
+                {groupOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.pathLabel}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         <DialogFooter className="gap-2 sm:gap-0">

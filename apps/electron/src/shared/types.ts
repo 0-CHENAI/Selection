@@ -736,6 +736,14 @@ export interface ElectronAPI {
   uploadProjectAsset(workspaceId: string, projectSlug: string, input: { filename: string; base64?: string; text?: string; sourcePath?: string }): Promise<import('@craft-agent/shared/projects/types').ProjectAsset>
   deleteProjectAsset(workspaceId: string, projectSlug: string, filename: string): Promise<void>
   onProjectsChanged(callback: (workspaceId: string, projects: unknown) => void): () => void
+  getProjectTreeMeta(workspaceId: string): Promise<import('@craft-agent/shared/projects/types').ProjectTreeMetadata>
+  createProjectGroup(workspaceId: string, input: import('@craft-agent/shared/projects/types').CreateProjectGroupInput): Promise<import('@craft-agent/shared/projects/types').ProjectGroup>
+  updateProjectGroup(workspaceId: string, groupId: string, patch: import('@craft-agent/shared/projects/types').UpdateProjectGroupPatch): Promise<import('@craft-agent/shared/projects/types').ProjectGroup>
+  disbandProjectGroup(workspaceId: string, groupId: string): Promise<void>
+  reorderProjectTree(workspaceId: string, items: import('@craft-agent/shared/projects/types').ProjectTreeReorderItem[]): Promise<void>
+  setProjectTreeSessionPinned(workspaceId: string, sessionId: string, pinned: boolean): Promise<import('@craft-agent/shared/projects/types').ProjectTreeMetadata>
+  setProjectTreeSessionStarred(workspaceId: string, sessionId: string, starred: boolean): Promise<import('@craft-agent/shared/projects/types').ProjectTreeMetadata>
+  onProjectTreeMetaChanged(callback: (workspaceId: string, meta: import('@craft-agent/shared/projects/types').ProjectTreeMetadata) => void): () => void
 
   // Automations
   getAutomations(workspaceId: string): Promise<unknown>

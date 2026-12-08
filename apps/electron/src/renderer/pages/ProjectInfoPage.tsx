@@ -11,8 +11,9 @@ import { confirmAction } from '@/lib/confirmation'
 
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { useEffect, useState, useCallback } from 'react'
-import { FolderKanban, Trash2, Upload } from 'lucide-react'
+import { useEffect, useMemo, useState, useCallback } from 'react'
+import { useAtomValue } from 'jotai'
+import { Box, Trash2, Upload, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { useActiveWorkspace, useAppShellContext } from '@/context/AppShellContext'
 import { navigate, routes } from '@/lib/navigate'
@@ -20,9 +21,12 @@ import {
   Info_Page,
 } from '@/components/info'
 import { Button } from '@/components/ui/button'
+import { HeaderIconButton } from '@/components/ui/HeaderIconButton'
 import { useDirectoryPicker } from '@/hooks/useDirectoryPicker'
 import { ServerDirectoryBrowser } from '@/components/ServerDirectoryBrowser'
 import { ProjectSettingsPanel } from '@/components/projects/ProjectSettingsPanel'
+import { buildGroupOptionList } from '@/components/projects/project-tree-model'
+import { projectTreeMetaAtom } from '@/atoms/projects'
 import { ProjectSettingsAutosaveController, projectSettingsPatch, type ProjectSettingsSaveContext } from '@/components/projects/project-settings-autosave'
 import { mergeProjectSettingsRefresh, projectSettingsDraftDirty, projectSettingsDraftFromConfig } from '@/components/projects/project-settings-draft'
 import { SettingsCard, SettingsSection } from '@/components/settings'
@@ -31,9 +35,11 @@ import type { LoadedProject, ProjectAsset } from '@craft-agent/shared/projects/t
 
 interface ProjectInfoPageProps {
   projectSlug: string
+  /** When opened inline from a project menu (keeping Column 2 intact), provides a close handler. */
+  onClose?: () => void
 }
 
-export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
+export default function ProjectInfoPage({ projectSlug, onClose }: ProjectInfoPageProps) {
   const { t } = useTranslation()
   const workspace = useActiveWorkspace()
   const workspaceId = workspace?.id
@@ -49,7 +55,10 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
   const [editDetails, setEditDetails] = useState('')
   const [editHistorySearch, setEditHistorySearch] = useState(false)
   const [editColor, setEditColor] = useState<string>('')
+  const [editGroupId, setEditGroupId] = useState<string>('')
   const [folderError, setFolderError] = useState<'cleared' | null>(null)
+  const treeMeta = useAtomValue(projectTreeMetaAtom)
+  const groupOptions = useMemo(() => buildGroupOptionList(treeMeta.groups), [treeMeta.groups])
   const projectRef = React.useRef(project)
   const draftRef = React.useRef({
     name: editName,
@@ -58,6 +67,7 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
     details: editDetails,
     historySearch: editHistorySearch,
     color: editColor,
+    groupId: editGroupId,
   })
   projectRef.current = project
   const tRef = React.useRef(t)
@@ -100,6 +110,7 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
     details: editDetails,
     historySearch: editHistorySearch,
     color: editColor,
+    groupId: editGroupId,
   }
 
   // Load project (and re-load on broadcast). A refresh must not replace the
@@ -134,6 +145,7 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
       setEditDetails(nextDraft.details)
       setEditHistorySearch(nextDraft.historySearch)
       setEditColor(nextDraft.color)
+      setEditGroupId(nextDraft.groupId)
       if (!preserveEdits || nextDraft.workingDirectory === stored.workingDirectory) {
         setFolderError(null)
       }
@@ -217,8 +229,9 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
       details: editDetails,
       historySearch: editHistorySearch,
       color: editColor,
+      groupId: editGroupId,
     })
-  }, [loading, project, editName, editDescription, editWorkingDir, editDetails, editHistorySearch, editColor])
+  }, [loading, project, editName, editDescription, editWorkingDir, editDetails, editHistorySearch, editColor, editGroupId])
 
   useEffect(() => {
     return () => {
@@ -246,12 +259,13 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
     if (!await confirmAction(t('projectInfo.deleteConfirm', { name: project.config.name }))) return
     try {
       await window.electronAPI.deleteProject(workspaceId, project.config.slug)
-      navigate(routes.view.projects())
+      if (onClose) onClose()
+      else navigate(routes.view.projects())
     } catch (err) {
       console.error('[ProjectInfoPage] Delete failed:', err)
       toast.error(t('projectInfo.deleteFailed'))
     }
-  }, [workspaceId, project, t])
+  }, [workspaceId, project, onClose, t])
 
   const handleUpload = useCallback(async (file: File) => {
     if (!workspaceId || !project) return
@@ -288,11 +302,21 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
       error={error ?? undefined}
       empty={!project && !loading && !error ? t('projectInfo.notFound') : undefined}
     >
-      <Info_Page.Header title={project?.config.name ?? ''} />
+      <Info_Page.Header
+        title={project?.config.name ?? ''}
+        actions={onClose ? (
+          <HeaderIconButton
+            icon={<X className="h-4 w-4" />}
+            tooltip={t('common.close')}
+            aria-label={t('common.close')}
+            onClick={onClose}
+          />
+        ) : undefined}
+      />
       {project && (
         <Info_Page.Content>
           <Info_Page.Hero
-            avatar={<FolderKanban className="h-6 w-6 text-foreground/60" />}
+            avatar={<Box className="h-6 w-6 text-foreground/70" />}
             title={project.config.name}
             tagline={project.config.description ?? t('projectInfo.taglineFallback')}
           />
@@ -305,6 +329,8 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
             details={editDetails}
             historySearch={editHistorySearch}
             color={editColor}
+            groupId={editGroupId}
+            groupOptions={groupOptions}
             slug={project.config.slug}
             folderPath={project.folderPath}
             folderError={folderError}
@@ -313,6 +339,7 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
             onDetailsChange={setEditDetails}
             onHistorySearchChange={setEditHistorySearch}
             onColorChange={setEditColor}
+            onGroupChange={setEditGroupId}
             onTextFocus={handleTextFocus}
             onTextBlur={handleTextBlur}
             onPickFolder={pickDirectory}

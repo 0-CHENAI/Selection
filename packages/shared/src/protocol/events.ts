@@ -6,7 +6,7 @@
 import type { ThemeOverrides } from '../config/index'
 import type { LoadedSource } from '../sources/types'
 import type { LoadedSkill } from '../skills/types'
-import type { LoadedProject } from '../projects/types'
+import type { LoadedProject, ProjectTreeMetadata } from '../projects/types'
 import { RPC_CHANNELS } from './channels'
 import type {
   SessionEvent,
@@ -31,6 +31,7 @@ export interface BroadcastEventMap {
   [RPC_CHANNELS.automations.CHANGED]: [workspaceId: string]
   [RPC_CHANNELS.skills.CHANGED]: [workspaceId: string, skills: LoadedSkill[]]
   [RPC_CHANNELS.projects.CHANGED]: [workspaceId: string, projects: LoadedProject[]]
+  [RPC_CHANNELS.projects.TREE_META_CHANGED]: [workspaceId: string, meta: ProjectTreeMetadata]
   [RPC_CHANNELS.tasks.GENERATED]: [workspaceId: string, result: TaskGenerateResult]
   [RPC_CHANNELS.tasks.RUN_CHANGED]: [workspaceId: string, snapshot: TaskRunSnapshotDto]
   [RPC_CHANNELS.llmConnections.CHANGED]: []

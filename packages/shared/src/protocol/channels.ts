@@ -452,6 +452,14 @@ export const RPC_CHANNELS = {
     UPLOAD_ASSET: 'projects:uploadAsset',
     DELETE_ASSET: 'projects:deleteAsset',
     CHANGED: 'projects:changed',
+    GET_TREE_META: 'projects:getTreeMeta',
+    CREATE_GROUP: 'projects:createGroup',
+    UPDATE_GROUP: 'projects:updateGroup',
+    DISBAND_GROUP: 'projects:disbandGroup',
+    REORDER_TREE: 'projects:reorderTree',
+    SET_SESSION_PINNED: 'projects:setSessionPinned',
+    SET_SESSION_STARRED: 'projects:setSessionStarred',
+    TREE_META_CHANGED: 'projects:treeMetaChanged',
   },
   messaging: {
     // Gateway → UI clients (broadcast)

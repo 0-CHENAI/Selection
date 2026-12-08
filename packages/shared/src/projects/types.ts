@@ -54,7 +54,65 @@ export interface ProjectConfig {
   historySearchEnabled?: boolean;
   /** Per-project Kanban columns. Absent → the board uses the default 3 columns. */
   kanbanColumns?: KanbanColumnDef[];
+  /** Virtual project-tree group id (L1 root directory or nested subgroup). Null/absent = standalone top-level project. */
+  groupId?: string | null;
+  /** Manual sort order within its parent group (or top-level root). */
+  sortOrder?: number;
+  /** Whether the project is pinned to the top of its directory navigator. */
+  pinned?: boolean;
+  /** Whether the project is starred/favorited. */
+  starred?: boolean;
 }
+
+/**
+ * Virtual project directory group (stored in {workspaceRootPath}/projects/groups.json).
+ *
+ * Groups only organize projects visually in the UI. Project directories on disk
+ * always stay flat under {workspaceRootPath}/projects/{projectSlug}/.
+ */
+export interface ProjectGroup {
+  id: string;
+  name: string;
+  /** Parent group ID, or null/undefined for a top-level root directory (Level 1 in left sidebar). */
+  parentId?: string | null;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/**
+ * Workspace-scoped project tree metadata (stored in {workspaceRootPath}/projects/groups.json).
+ */
+export interface ProjectTreeMetadata {
+  version: 1;
+  groups: ProjectGroup[];
+  /** Ordered list of session IDs pinned to the top of the navigator. */
+  pinnedSessionIds: string[];
+  /** Ordered list of session IDs marked as favorite/starred. */
+  starredSessionIds: string[];
+}
+
+export interface CreateProjectGroupInput {
+  name: string;
+  parentId?: string | null;
+}
+
+export interface UpdateProjectGroupPatch {
+  name?: string;
+  parentId?: string | null;
+  sortOrder?: number;
+}
+
+export interface ProjectTreeReorderItem {
+  kind: 'group' | 'project';
+  id: string;
+  /** Target parent group ID (null = top-level root directory or standalone project). */
+  parentId: string | null;
+  sortOrder: number;
+}
+
+/** Maximum nesting depth for virtual project directory groups (L1 root -> L2 subgroup -> L3 subgroup). */
+export const MAX_PROJECT_GROUP_DEPTH = 3;
 
 /**
  * Project asset (resolved at read time from the assets folder)
@@ -79,6 +137,8 @@ export interface CreateProjectInput {
   details?: string;
   colorTheme?: string;
   color?: string;
+  /** Optional initial virtual directory group ID. */
+  groupId?: string | null;
 }
 
 /**

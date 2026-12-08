@@ -279,26 +279,58 @@ describe('artifacts:officePreview end-to-end RPC & security regression', () => {
     expect(Buffer.from(xlsxFirst.pdfBase64!, 'base64').subarray(0, 5).toString('ascii')).toBe('%PDF-')
   }, 30_000)
 
-  test('rejects unauthorized paths outside workspace and path traversal attempts', async () => {
-    const outsidePptx = join(outsideDir, 'secret.pptx')
+  test('allows read-only preview of user-accessible Office files outside workspace root while rejecting unauthorized paths, sensitive files, and cross-workspace sessions', async () => {
+    const outsidePptx = join(outsideDir, 'desktop-output.pptx')
     writeMinimalPptx(outsidePptx)
 
-    // Direct out-of-workspace path
+    // User-accessible file outside workspace root (e.g. Desktop / tmpdir) is allowed for read-only preview
+    const outsideResult = (await officePreviewHandler(ctx, {
+      type: 'render',
+      sessionId,
+      path: outsidePptx,
+    })) as OfficePreviewResult
+    expect(outsideResult.kind).toBe('pdf')
+    expect(outsideResult.pageCount).toBeGreaterThan(0)
+
+    // System path outside all allowed directories (home, tmp, workspace) is rejected
+    const systemPath = process.platform === 'win32'
+      ? 'C:\\Windows\\System32\\secret.pptx'
+      : '/etc/secret.pptx'
     await expect(
       officePreviewHandler(ctx, {
         type: 'render',
         sessionId,
-        path: outsidePptx,
+        path: systemPath,
       }),
     ).rejects.toThrow()
 
-    // Path traversal escaping workspace root
+    // Sensitive file pattern inside allowed directory is rejected
+    const sensitiveDocx = join(root, 'secrets.docx')
+    writeMissingFontDocx(sensitiveDocx, 'Arial')
+    await expect(
+      officePreviewHandler(ctx, {
+        type: 'render',
+        sessionId,
+        path: sensitiveDocx,
+      }),
+    ).rejects.toThrow(/sensitive files/i)
+
+    // Non-existent path traversal is rejected cleanly
     const traversalPath = join(root, '..', '..', 'outside-secret.pptx')
     await expect(
       officePreviewHandler(ctx, {
         type: 'render',
         sessionId,
         path: traversalPath,
+      }),
+    ).rejects.toThrow()
+
+    // Unsupported file type is rejected
+    await expect(
+      officePreviewHandler(ctx, {
+        type: 'render',
+        sessionId,
+        path: join(root, 'notes.txt'),
       }),
     ).rejects.toThrow()
 

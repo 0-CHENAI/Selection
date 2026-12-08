@@ -10,7 +10,32 @@ export type {
   CreateProjectInput,
   LoadedProject,
   ProjectPromptContext,
+  ProjectGroup,
+  ProjectTreeMetadata,
+  CreateProjectGroupInput,
+  UpdateProjectGroupPatch,
+  ProjectTreeReorderItem,
 } from './types.ts';
+
+export { MAX_PROJECT_GROUP_DEPTH } from './types.ts';
+
+export {
+  PROJECT_GROUPS_FILENAME,
+  getProjectGroupsPath,
+  createEmptyProjectTreeMetadata,
+  getProjectGroupDepth,
+  isProjectGroupDescendant,
+  getProjectGroupSubtreeHeight,
+  validateGroupReparent,
+  loadProjectTreeMetadata,
+  saveProjectTreeMetadata,
+  createProjectGroup,
+  updateProjectGroup,
+  disbandProjectGroup,
+  reorderProjectTree,
+  setProjectTreeSessionPinned,
+  setProjectTreeSessionStarred,
+} from './groups.ts';
 
 export {
   // Path utilities

@@ -20,6 +20,7 @@ import { InlineColorPickerRow } from '@/components/ui/inline-color-picker-row'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
 import { PROJECT_COLOR_PALETTE } from '@/utils/project-colors'
 import { projectWorkingDirectorySaveIssue } from '@craft-agent/shared/projects/working-directory'
+import type { ProjectGroupOption } from './project-tree-model'
 
 export interface ProjectSettingsPanelProps {
   name: string
@@ -29,6 +30,8 @@ export interface ProjectSettingsPanelProps {
   details: string
   historySearch: boolean
   color: string
+  groupId?: string
+  groupOptions?: ProjectGroupOption[]
   slug: string
   folderPath: string
   folderError: 'cleared' | null
@@ -37,6 +40,7 @@ export interface ProjectSettingsPanelProps {
   onDetailsChange: (value: string) => void
   onHistorySearchChange: (value: boolean) => void
   onColorChange: (value: string) => void
+  onGroupChange?: (value: string) => void
   onTextFocus?: () => void
   onTextBlur?: () => void
   onPickFolder: () => void
@@ -54,6 +58,8 @@ export function ProjectSettingsPanel({
   details,
   historySearch,
   color,
+  groupId = '',
+  groupOptions,
   slug,
   folderPath,
   folderError,
@@ -62,6 +68,7 @@ export function ProjectSettingsPanel({
   onDetailsChange,
   onHistorySearchChange,
   onColorChange,
+  onGroupChange,
   onTextFocus,
   onTextBlur,
   onPickFolder,
@@ -105,6 +112,27 @@ export function ProjectSettingsPanel({
                 placeholder={t('projectInfo.descriptionPlaceholder')}
               />
             </Field>
+            {groupOptions && groupOptions.length > 0 && onGroupChange && (
+              <Field
+                label={t('projectTree.groupFieldLabel')}
+                hint={t('projectTree.groupFieldHint')}
+                htmlFor="project-settings-group"
+              >
+                <select
+                  id="project-settings-group"
+                  value={groupId}
+                  onChange={(event) => onGroupChange(event.target.value)}
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <option value="">{t('projectTree.ungroupedOption')}</option>
+                  {groupOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.pathLabel}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
           </div>
           <div className="px-4 py-3.5">
             <Field label={t('projectInfo.color')} hint={t('projectInfo.colorHint')}>

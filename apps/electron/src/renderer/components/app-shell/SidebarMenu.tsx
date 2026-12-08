@@ -17,7 +17,9 @@
 import * as React from 'react'
 import { useTranslation } from "react-i18next"
 import {
+  Box,
   CheckCheck,
+  FolderPlus,
   Settings2,
   Plus,
   Trash2,
@@ -51,6 +53,8 @@ export interface SidebarMenuProps {
   onAddAutomation?: () => void
   /** Handler for "Add Project" action - only for projects type */
   onAddProject?: () => void
+  /** Handler for "Add Directory Group" action - only for projects type */
+  onAddProjectGroup?: () => void
   /** Source type filter for "Learn More" link - determines which docs page to open */
   sourceType?: 'api' | 'mcp' | 'local'
   /** Handler for "Edit Views" action - for views type */
@@ -78,6 +82,7 @@ export function SidebarMenu({
   onAddSkill,
   onAddAutomation,
   onAddProject,
+  onAddProjectGroup,
   sourceType,
   onConfigureViews,
   viewId,
@@ -186,13 +191,19 @@ export function SidebarMenu({
     )
   }
 
-  // Projects: show "Add Project"
+  // Projects: show "Add Directory Group" and "Add Project"
   if (type === 'projects') {
     return (
       <>
+        {onAddProjectGroup && (
+          <MenuItem onClick={onAddProjectGroup}>
+            <FolderPlus className="h-3.5 w-3.5" />
+            <span className="flex-1">{t("projectTree.newRootDirectory")}</span>
+          </MenuItem>
+        )}
         {onAddProject && (
           <MenuItem onClick={onAddProject}>
-            <Plus className="h-3.5 w-3.5" />
+            <Box className="h-3.5 w-3.5" />
             <span className="flex-1">{t("sidebarMenu.addProject")}</span>
           </MenuItem>
         )}

@@ -77,6 +77,9 @@ export function MainContentPanel({
     automationTestResults,
     getAutomationHistory,
     activeSessionWorkingDirectory,
+    inlineProjectSettingsSlug,
+    onCloseInlineProjectSettings,
+    isFocusedPanel,
   } = useAppShellContext()
 
   // Session multi-select state
@@ -310,8 +313,19 @@ export function MainContentPanel({
     )
   }
 
-  // Chats navigator - show chat, multi-select panel, or draft composer
+  // Chats navigator - show inline project settings, multi-select panel, chat, or draft composer
   if (isSessionsNavigation(navState)) {
+    if (inlineProjectSettingsSlug && isFocusedPanel !== false) {
+      return wrapWithStoplight(
+        <Panel variant="grow" className={className}>
+          <ProjectInfoPage
+            projectSlug={inlineProjectSettingsSlug}
+            onClose={onCloseInlineProjectSettings}
+          />
+        </Panel>
+      )
+    }
+
     // Multi-select mode: show batch actions panel
     if (isMultiSelectActive) {
       return wrapWithStoplight(

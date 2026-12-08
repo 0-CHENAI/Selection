@@ -83,7 +83,7 @@ interface SessionListProps {
   /** Callback when session labels are toggled (for labels submenu in SessionMenu) */
   onLabelsChange?: (sessionId: string, labels: string[]) => void
   /** Workspace projects (for the Projects submenu in SessionMenu) */
-  projects?: Array<{ id: string; slug: string; name: string; color?: string }>
+  projects?: Array<{ id: string; slug: string; name: string; pathLabel?: string; groupPathLabel?: string; color?: string }>
   /** Callback to bind/unbind a session to a project (null = unbind) */
   onSetProjectId?: (sessionId: string, projectId: string | null) => void
   /** How to group sessions: 'date' (default) or 'status' */
