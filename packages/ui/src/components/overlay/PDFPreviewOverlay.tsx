@@ -674,6 +674,8 @@ export function PDFPreviewOverlay({
             isLoading={busy}
             loadingLabel={isConverting ? convertingLabel : undefined}
             error={effectiveError}
+            formatLabel={badgeLabel}
+            filePath={activePath}
             onRetry={handleReload}
             onOpenExternal={handleOpenExternal}
             theme={theme}

@@ -8894,6 +8894,60 @@ export class SessionManager implements ISessionManager {
     return resolvedPath
   }
 
+  /**
+   * Authorize a local Office/PDF file for read-only rendering in the preview drawer.
+   *
+   * Matches the same read-only file-access boundary used by PDF, image, and text previews
+   * (`validateWorkspaceFilePath`: user home directory including Desktop/Documents/Downloads,
+   * tmpdir, and configured workspace/project/local folders, plus files explicitly attached
+   * or delivered in the current session), while still blocking paths outside allowed roots,
+   * symlinks escaping those roots, and sensitive files.
+   */
+  private async authorizeOfficePreviewPath(
+    parent: ManagedSession,
+    path: string,
+  ): Promise<string> {
+    if (parent.isolatedWorkspace) throw new Error('Office preview requires an active parent chat')
+    if (!isSupportedOfficePreviewPath(path)) throw new Error('请选择 Word、Excel、PowerPoint 或 PDF 文件')
+
+    let safePath: string
+    try {
+      safePath = await validateWorkspaceFilePath(path, parent.workspace.id)
+    } catch (error) {
+      const sessionReferencedDirs = this.collectSessionReferencedOfficeDirs(parent, path)
+      if (sessionReferencedDirs.length === 0) throw error
+      safePath = await validateFilePath(path, sessionReferencedDirs)
+    }
+
+    if (!existsSync(safePath)) {
+      throw new Error(`找不到文件：${safePath}`)
+    }
+    return realpathSync(safePath)
+  }
+
+  private collectSessionReferencedOfficeDirs(parent: ManagedSession, targetPath: string): string[] {
+    let resolvedTarget: string
+    try {
+      resolvedTarget = realpathSync(targetPath)
+    } catch {
+      return []
+    }
+    const candidates = parent.messages.flatMap(message => [
+      ...(message.attachments ?? []).map(file => file.storedPath),
+      ...(message.artifactVersions ?? []).map(ref => ref.path),
+    ])
+    for (const candidate of candidates) {
+      try {
+        if (realpathSync(candidate) === resolvedTarget) {
+          return [dirname(resolvedTarget)]
+        }
+      } catch {
+        // Ignore stale or missing historical references
+      }
+    }
+    return []
+  }
+
   async getOfficeFiles(sessionId: string): Promise<string[]> {
     const parent = this.sessions.get(sessionId)
     if (!parent || parent.hidden || parent.isolatedWorkspace) throw new Error('Office discovery requires an active parent chat')
@@ -8925,7 +8979,7 @@ export class SessionManager implements ISessionManager {
     const parent = this.sessions.get(operation.sessionId)
     if (!parent || parent.isolatedWorkspace) throw new Error('Office preview requires an active parent chat')
     await this.ensureMessagesLoaded(parent)
-    const resolvedPath = await this.authorizeOfficeDocumentPath(parent, operation.path)
+    const resolvedPath = await this.authorizeOfficePreviewPath(parent, operation.path)
     return this.officePreviews.render({
       path: resolvedPath,
       ...(operation.knownSha256 ? { knownSha256: operation.knownSha256 } : {}),

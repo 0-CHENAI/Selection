@@ -335,6 +335,8 @@ export function DocumentPreviewDrawer({
           isLoading={isBusy}
           loadingLabel={previewType === 'office' ? convertingLabel : undefined}
           error={loadError}
+          formatLabel={formatLabel}
+          filePath={filePath}
           onRetry={handleReload}
           onOpenExternal={handleOpenExternal}
           theme={theme}
