@@ -1,10 +1,18 @@
 /**
- * Jotai atom for the active workspace's projects (read once on workspace switch,
- * refreshed on `projects:changed` broadcast). Components that need projects in
- * isolation from AppShell read this atom.
+ * Jotai atoms for the active workspace's projects and virtual directory tree metadata.
+ * Read on workspace switch and kept in sync via `projects:changed` and `projects:treeMetaChanged`.
  */
 
 import { atom } from 'jotai'
-import type { LoadedProject } from '@craft-agent/shared/projects/types'
+import type { LoadedProject, ProjectTreeMetadata } from '@craft-agent/shared/projects/types'
+
+export const EMPTY_PROJECT_TREE_META: ProjectTreeMetadata = {
+  version: 1,
+  groups: [],
+  pinnedSessionIds: [],
+  starredSessionIds: [],
+}
 
 export const projectsAtom = atom<LoadedProject[]>([])
+
+export const projectTreeMetaAtom = atom<ProjectTreeMetadata>(EMPTY_PROJECT_TREE_META)

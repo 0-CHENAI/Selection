@@ -438,6 +438,14 @@ export const CHANNEL_MAP = {
   uploadProjectAsset: invoke(RPC_CHANNELS.projects.UPLOAD_ASSET),
   deleteProjectAsset: invoke(RPC_CHANNELS.projects.DELETE_ASSET),
   onProjectsChanged: listener(RPC_CHANNELS.projects.CHANGED),
+  getProjectTreeMeta: invoke(RPC_CHANNELS.projects.GET_TREE_META),
+  createProjectGroup: invoke(RPC_CHANNELS.projects.CREATE_GROUP),
+  updateProjectGroup: invoke(RPC_CHANNELS.projects.UPDATE_GROUP),
+  disbandProjectGroup: invoke(RPC_CHANNELS.projects.DISBAND_GROUP),
+  reorderProjectTree: invoke(RPC_CHANNELS.projects.REORDER_TREE),
+  setProjectTreeSessionPinned: invoke(RPC_CHANNELS.projects.SET_SESSION_PINNED),
+  setProjectTreeSessionStarred: invoke(RPC_CHANNELS.projects.SET_SESSION_STARRED),
+  onProjectTreeMetaChanged: listener(RPC_CHANNELS.projects.TREE_META_CHANGED),
 
   // Automations
   getAutomations: invoke(RPC_CHANNELS.automations.GET),

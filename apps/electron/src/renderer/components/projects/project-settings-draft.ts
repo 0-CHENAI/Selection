@@ -7,6 +7,7 @@ export interface ProjectSettingsDraft {
   details: string
   historySearch: boolean
   color: string
+  groupId: string
 }
 
 export function projectSettingsDraftFromConfig(config: {
@@ -16,6 +17,7 @@ export function projectSettingsDraftFromConfig(config: {
   details?: string
   historySearchEnabled?: boolean
   color?: string
+  groupId?: string | null
 }): ProjectSettingsDraft {
   return {
     name: config.name,
@@ -24,6 +26,7 @@ export function projectSettingsDraftFromConfig(config: {
     details: config.details ?? '',
     historySearch: config.historySearchEnabled === true,
     color: config.color ?? '',
+    groupId: config.groupId ?? '',
   }
 }
 
@@ -34,6 +37,7 @@ export function projectSettingsDraftDirty(stored: ProjectSettingsDraft, draft: P
     || stored.details !== draft.details
     || stored.historySearch !== draft.historySearch
     || stored.color !== draft.color
+    || stored.groupId !== draft.groupId
 }
 
 /**
@@ -56,5 +60,6 @@ export function mergeProjectSettingsRefresh(
     details: keep('details'),
     historySearch: keep('historySearch'),
     color: keep('color'),
+    groupId: keep('groupId'),
   }
 }

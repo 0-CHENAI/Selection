@@ -22,6 +22,11 @@ export const KEYS = {
   collapsedSidebarItems: 'collapsed-sidebar-items',
   chatGroupingMode: 'chat-grouping-mode', // How to group chats: 'date' | 'status'
   collapsedSessionGroups: 'collapsed-session-groups', // Collapsed group keys in session list
+  activeProjectGroup: 'active-project-group', // Selected L1 root project group ID in Column 1 (workspace-scoped)
+  projectTreeExpanded: 'project-tree-expanded', // Expanded subgroup/project IDs in Column 2 (workspace-scoped)
+  projectTreeSort: 'project-tree-sort', // Column 2 sort mode: 'manual' | 'recent' | 'name' (workspace-scoped)
+  projectTreeViewMode: 'project-tree-view-mode', // Column 2 view mode: 'tree' | 'explorer' (workspace-scoped)
+  projectTreePinnedOrder: 'project-tree-pinned-order', // Ordered pinned keys ('project:<id>' | 'session:<id>') in Column 2 (workspace-scoped)
 
   // Retired ⌘+. flag. Read once into immersive mode, then cleared.
   focusModeEnabled: 'focus-mode-enabled',

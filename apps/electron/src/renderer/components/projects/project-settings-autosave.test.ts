@@ -30,6 +30,9 @@ describe('project settings autosave decisions', () => {
   it('saves switches and folder changes immediately, and debounces text and color', () => {
     expect(projectSettingsAutosaveDelay(stored, draft({ historySearch: true }))).toBe(0)
     expect(projectSettingsAutosaveDelay(stored, draft({ workingDirectory: '/data/new' }))).toBe(0)
+    expect(projectSettingsAutosaveDelay(stored, draft({ groupId: 'grp_1' }))).toBe(0)
+    expect(projectSettingsPatch(draft({ groupId: '' })).groupId).toBeNull()
+    expect(projectSettingsPatch(draft({ groupId: 'grp_1' })).groupId).toBe('grp_1')
     expect(projectSettingsAutosaveDelay(stored, draft({ details: '新指令' }))).toBe(PROJECT_SETTINGS_AUTOSAVE_DEBOUNCE_MS)
     expect(projectSettingsAutosaveDelay(stored, draft({ name: '巡察二期' }))).toBe(PROJECT_SETTINGS_AUTOSAVE_DEBOUNCE_MS)
     expect(projectSettingsAutosaveDelay(stored, draft({ description: '新说明' }))).toBe(PROJECT_SETTINGS_AUTOSAVE_DEBOUNCE_MS)

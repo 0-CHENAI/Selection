@@ -1,12 +1,12 @@
 /** Shared session menu after the classification workflow removal (#180). */
 import { useTranslation } from 'react-i18next'
 import {
+  Box,
   Check,
   ArrowRightLeft,
   ArrowUpLeft,
   Columns2,
   Copy,
-  FolderKanban,
   FolderOpen,
   MailOpen,
   Pencil,
@@ -26,6 +26,10 @@ export interface SessionMenuProjectOption {
   id: string
   slug: string
   name: string
+  /** Optional full directory breadcrumb label shown in project assignment menus. */
+  pathLabel?: string
+  /** Optional parent directory path shown as muted context alongside project name. */
+  groupPathLabel?: string
 }
 
 export interface SessionMenuProps {
@@ -72,7 +76,7 @@ export function SessionMenu({
       {projects.length > 0 && onSetProjectId && (
         <Sub>
           <SubTrigger className="pr-2">
-            <FolderKanban className="h-3.5 w-3.5" />
+            <Box className="h-3.5 w-3.5" />
             <span className="flex-1">{t('sessionMenu.projects')}</span>
           </SubTrigger>
           <SubContent>
@@ -87,8 +91,22 @@ export function SessionMenu({
               const isBound = item.projectId === project.id
               return (
                 <MenuItem key={project.id} onClick={() => onSetProjectId(project.id)}>
-                  {isBound && <Check className="h-3.5 w-3.5" />}
-                  <span className={isBound ? 'flex-1' : 'flex-1 ml-[18px]'}>{project.name}</span>
+                  {isBound && <Check className="h-3.5 w-3.5 shrink-0" />}
+                  <span
+                    className={
+                      isBound
+                        ? 'flex flex-1 min-w-0 max-w-[260px] items-center gap-2'
+                        : 'flex flex-1 min-w-0 max-w-[260px] ml-[18px] items-center gap-2'
+                    }
+                    title={project.pathLabel ?? project.name}
+                  >
+                    <span className="truncate">{project.name}</span>
+                    {project.groupPathLabel && (
+                      <span className="ml-auto max-w-[120px] truncate text-[11px] text-muted-foreground">
+                        {project.groupPathLabel}
+                      </span>
+                    )}
+                  </span>
                 </MenuItem>
               )
             })}

@@ -11,7 +11,7 @@ import { projectSettingsDraftDirty, type ProjectSettingsDraft } from './project-
 
 export const PROJECT_SETTINGS_AUTOSAVE_DEBOUNCE_MS = 800
 
-const IMMEDIATE_FIELDS = ['historySearch', 'workingDirectory'] as const
+const IMMEDIATE_FIELDS = ['historySearch', 'workingDirectory', 'groupId'] as const
 
 export interface ProjectSettingsSaveContext {
   workspaceId?: string
@@ -41,6 +41,7 @@ export function projectSettingsPersistableDraft(
     details: draft.details.trim(),
     historySearch: draft.historySearch,
     color: draft.color.trim(),
+    groupId: draft.groupId.trim(),
   }
 }
 
@@ -70,6 +71,7 @@ export function projectSettingsPatch(draft: ProjectSettingsDraft): {
   details?: string
   historySearchEnabled: boolean
   color?: string
+  groupId: string | null
 } {
   return {
     name: draft.name.trim(),
@@ -78,6 +80,7 @@ export function projectSettingsPatch(draft: ProjectSettingsDraft): {
     details: draft.details.trim() || undefined,
     historySearchEnabled: draft.historySearch,
     color: draft.color.trim() || undefined,
+    groupId: draft.groupId.trim() || null,
   }
 }
 
@@ -131,6 +134,7 @@ const EMPTY_DRAFT: ProjectSettingsDraft = {
   details: '',
   historySearch: false,
   color: '',
+  groupId: '',
 }
 
 function defaultSchedule(callback: () => void, delayMs: number): { cancel: () => void } {

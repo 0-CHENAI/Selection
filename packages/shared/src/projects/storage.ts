@@ -327,6 +327,8 @@ export function createProject(
     workingDirectory: fields.workingDirectory,
     details: input.details,
     colorTheme: input.colorTheme,
+    color: input.color,
+    ...(input.groupId ? { groupId: input.groupId } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -352,15 +354,23 @@ export function updateProject(
   }
 
   const nextPatch = applyWorkingDirectoryPatch(existing.workingDirectory, patch);
+  const normalizedGroupId = 'groupId' in nextPatch
+    ? (nextPatch.groupId || undefined)
+    : existing.groupId;
 
   const updated: ProjectConfig = {
     ...existing,
     ...nextPatch,
+    groupId: normalizedGroupId,
     id: existing.id,
     slug: existing.slug,
     createdAt: existing.createdAt,
     updatedAt: Date.now(),
   };
+
+  if (updated.groupId === undefined) {
+    delete updated.groupId;
+  }
 
   saveProjectConfig(workspaceRootPath, updated);
   return updated;

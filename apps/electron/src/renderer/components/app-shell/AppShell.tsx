@@ -20,12 +20,15 @@ import {
   Sparkles,
   Inbox,
   Globe,
+  Folder,
   FolderOpen,
+  FolderPlus,
   Webhook,
   Clock,
   Radio,
   Info,
-  FolderKanban,
+  Box,
+  FolderTree,
 } from "lucide-react"
 // SessionStatusIcons no longer used - icons come from dynamic sessionStatuses
 import { SourceAvatar } from "@/components/ui/source-avatar"
@@ -128,7 +131,27 @@ import {
 } from "@/components/resources/external-resource-import"
 import { AutomationsListPanel } from "../automations/AutomationsListPanel"
 import { ProjectsListPanel } from "./ProjectsListPanel"
-import { ProjectFolderActions } from "../projects/ProjectFolderActions"
+import { ProjectFolderActions, ProjectFolderMenuItems } from "../projects/ProjectFolderActions"
+import { ProjectGroupActions, ProjectGroupMenuItems, ProjectSectionAddAction } from "../projects/ProjectGroupActions"
+import { ProjectDirectoryTreePanel } from "../projects/ProjectDirectoryTreePanel"
+import {
+  buildGroupOptionList,
+  getGroupAttention,
+  getGroupPathSegments,
+  getProjectBreadcrumbSegments,
+  getProjectsInGroupSubtree,
+  getRootGroupIdForGroup,
+  getRootGroupIdForProject,
+  getRootProjectGroups,
+  getStandaloneProjects,
+} from "../projects/project-tree-model"
+import { RenameDialog } from "@/components/ui/rename-dialog"
+import {
+  ContextMenu,
+  ContextMenuTrigger,
+  StyledContextMenuContent,
+  StyledContextMenuItem,
+} from "@/components/ui/styled-context-menu"
 import { APP_EVENTS, type AutomationFilterKind, AUTOMATION_TYPE_TO_FILTER_KIND } from "../automations/types"
 import { useAutomations } from "@/hooks/useAutomations"
 import { useProjects } from "@/hooks/useProjects"
@@ -655,10 +678,73 @@ function AppShellContent({
     getAutomationHistory, handleReplayAutomation,
   } = useAutomations(activeWorkspaceId, navigateToSessionInPanel)
 
-  const { projects } = useProjects(activeWorkspaceId)
+  const { projects, projectGroups, pinnedSessionIds, starredSessionIds } = useProjects(activeWorkspaceId)
+  const rootProjectGroups = useMemo(() => getRootProjectGroups(projectGroups), [projectGroups])
+  const standaloneProjects = useMemo(() => getStandaloneProjects(projects, projectGroups), [projects, projectGroups])
+  const projectGroupOptions = useMemo(() => buildGroupOptionList(projectGroups), [projectGroups])
+
+  const [activeProjectRootGroupId, setActiveProjectRootGroupId] = useState<string | null>(() => (
+    activeWorkspaceId ? storage.get<string | null>(storage.KEYS.activeProjectGroup, null, activeWorkspaceId) : null
+  ))
+  const [activeDirectoryProjectId, setActiveDirectoryProjectId] = useState<string | null>(null)
+  const [inlineProjectSettingsSlug, setInlineProjectSettingsSlug] = useState<string | null>(null)
+
+  const handleCloseInlineProjectSettings = useCallback(() => {
+    setInlineProjectSettingsSlug(null)
+  }, [])
+
+  const handleOpenProjectSettings = useCallback((slug: string) => {
+    if (isSessionsNavigation(navState)) {
+      setInlineProjectSettingsSlug(slug)
+      return
+    }
+    navigate(routes.view.projects(slug))
+  }, [navState])
+
+  // Clear inline project settings whenever leaving sessions navigation
+  useEffect(() => {
+    if (!isSessionsNavigation(navState)) {
+      setInlineProjectSettingsSlug(null)
+    }
+  }, [navState])
+
+  // Restore workspace-scoped active root directory when switching workspaces
+  useEffect(() => {
+    setInlineProjectSettingsSlug(null)
+    if (!activeWorkspaceId) {
+      setActiveProjectRootGroupId(null)
+      setActiveDirectoryProjectId(null)
+      return
+    }
+    const saved = storage.get<string | null>(storage.KEYS.activeProjectGroup, null, activeWorkspaceId)
+    setActiveProjectRootGroupId(saved)
+    setActiveDirectoryProjectId(null)
+  }, [activeWorkspaceId])
+
+  // Persist active root directory selection per workspace
+  useEffect(() => {
+    if (!activeWorkspaceId) return
+    storage.set(storage.KEYS.activeProjectGroup, activeProjectRootGroupId, activeWorkspaceId)
+  }, [activeProjectRootGroupId, activeWorkspaceId])
+
+  const activeRootGroup = useMemo(
+    () => (activeProjectRootGroupId ? rootProjectGroups.find((g) => g.id === activeProjectRootGroupId) ?? null : null),
+    [rootProjectGroups, activeProjectRootGroupId],
+  )
+  const isProjectDirectoryView = isSessionsNavigation(navState)
+    && sessionFilter?.kind === 'allSessions'
+    && Boolean(activeRootGroup)
+
   const projectMenuOptions = useMemo(
-    () => projects.map(p => ({ id: p.config.id, slug: p.config.slug, name: p.config.name, color: p.config.color })),
-    [projects],
+    () => projects.map(p => ({
+      id: p.config.id,
+      slug: p.config.slug,
+      name: p.config.name,
+      pathLabel: getProjectBreadcrumbSegments(p, projectGroups).join(' / '),
+      groupPathLabel: getGroupPathSegments(projectGroups, p.config.groupId).join(' / ') || undefined,
+      color: p.config.color,
+    })),
+    [projects, projectGroups],
   )
   const selectedProjectSlug = isProjectsNavigation(navState)
     ? navState.details?.projectSlug
@@ -1178,6 +1264,34 @@ function AppShellContent({
   const completionAttention = useMemo(() => sessionCompletionAttention(activeSessionMetas), [activeSessionMetas])
 
   const handleJumpToProjectSessions = useCallback((projectId: string, sessionId?: string, newPanel?: boolean) => {
+    setInlineProjectSettingsSlug(null)
+    const targetProject = projects.find((p) => p.config.id === projectId)
+    const ownerRootGroupId = targetProject ? getRootGroupIdForProject(targetProject, projectGroups) : null
+
+    if (ownerRootGroupId) {
+      // Grouped project -> open its L1 root directory tree in Column 2 and select its session in Column 3
+      setActiveProjectRootGroupId(ownerRootGroupId)
+      setActiveDirectoryProjectId(projectId)
+      setHistoryScope('')
+      setViewFiltersMap(prev => {
+        const existing = prev['allSessions']
+        if (!existing || Object.keys(existing.projects ?? {}).length === 0) return prev
+        return { ...prev, allSessions: clearProjectFilter(existing) }
+      })
+      const targetProjectSessionId = sessionId ?? resolveProjectNavigationSessionId(
+        activeSessionMetas,
+        projectId,
+        false,
+      )
+      navigate(
+        routes.view.allSessions(targetProjectSessionId ?? undefined),
+        targetProjectSessionId ? (newPanel === undefined ? undefined : { newPanel }) : { skipAutoSelect: true },
+      )
+      return
+    }
+
+    setActiveProjectRootGroupId(null)
+    setActiveDirectoryProjectId(null)
     setHistoryScope(serializeProjectHistoryScope([projectId]))
     setViewFiltersMap(prev => ({
       ...prev,
@@ -1199,7 +1313,38 @@ function AppShellContent({
       routes.view.allSessions(targetProjectSessionId ?? undefined),
       targetProjectSessionId ? (newPanel === undefined ? undefined : { newPanel }) : { skipAutoSelect: true },
     )
-  }, [activeSessionMetas, setHistoryScope])
+  }, [activeSessionMetas, setHistoryScope, projects, projectGroups])
+
+  const handleSelectProjectRootGroup = useCallback((groupId: string) => {
+    setInlineProjectSettingsSlug(null)
+    setActiveProjectRootGroupId(groupId)
+    setHistoryScope('')
+    setViewFiltersMap(prev => {
+      const existing = prev['allSessions']
+      if (!existing || Object.keys(existing.projects ?? {}).length === 0) return prev
+      return { ...prev, allSessions: clearProjectFilter(existing) }
+    })
+
+    const subtreeProjectIds = new Set(
+      getProjectsInGroupSubtree(projects, projectGroups, groupId).map((p) => p.config.id),
+    )
+    const currentFocused = focusedSessionId ? sessionMetaMap.get(focusedSessionId) : undefined
+    if (currentFocused?.projectId && subtreeProjectIds.has(currentFocused.projectId)) {
+      setActiveDirectoryProjectId(currentFocused.projectId)
+      navigate(routes.view.allSessions(currentFocused.id))
+      return
+    }
+
+    const latestInDirectory = activeSessionMetas
+      .filter((s) => !s.hidden && !s.isArchived && !!s.projectId && subtreeProjectIds.has(s.projectId))
+      .sort((a, b) => (b.lastMessageAt ?? b.createdAt ?? 0) - (a.lastMessageAt ?? a.createdAt ?? 0))[0]
+
+    setActiveDirectoryProjectId(latestInDirectory?.projectId ?? null)
+    navigate(
+      routes.view.allSessions(latestInDirectory?.id),
+      latestInDirectory ? undefined : { skipAutoSelect: true },
+    )
+  }, [projects, projectGroups, focusedSessionId, sessionMetaMap, activeSessionMetas, setHistoryScope])
 
   const refreshWorkspaceUnreadMap = useCallback(async () => {
     try {
@@ -1346,7 +1491,9 @@ function AppShellContent({
     onSessionSourcesChange: handleSessionSourcesChange,
     onJumpToTaskSessions: handleJumpToTaskSessions,
     onJumpToProjectSessions: handleJumpToProjectSessions,
-    orchestrationProjectId: resolveNewSessionParams(listFilter, labelFilter, projectFilter, selectedProjectId)?.project ?? null,
+    orchestrationProjectId: isProjectDirectoryView
+      ? (activeDirectoryProjectId ?? null)
+      : (resolveNewSessionParams(listFilter, labelFilter, projectFilter, selectedProjectId)?.project ?? null),
     rightSidebarButton: null,
     isCompactMode: isAutoCompact,
     // Search state for ChatDisplay highlighting
@@ -1362,7 +1509,9 @@ function AppShellContent({
     automationTestResults,
     getAutomationHistory,
     onReplayAutomation: handleReplayAutomation,
-  }), [contextValue, handleDeleteSession, sources, skills, activeSessionWorkingDirectory, displayLabelConfigs, handleSessionLabelsChange, enabledModes, effectiveSessionStatuses, handleSessionSourcesChange, handleJumpToTaskSessions, handleJumpToProjectSessions, listFilter, labelFilter, projectFilter, selectedProjectId, isAutoCompact, searchActive, searchQuery, handleChatMatchInfoChange, handleTestAutomation, handleSimulateMatch, handleToggleAutomation, handleDuplicateAutomation, handleDeleteAutomation, automationTestResults, getAutomationHistory, handleReplayAutomation])
+    inlineProjectSettingsSlug,
+    onCloseInlineProjectSettings: handleCloseInlineProjectSettings,
+  }), [contextValue, handleDeleteSession, sources, skills, activeSessionWorkingDirectory, displayLabelConfigs, handleSessionLabelsChange, enabledModes, effectiveSessionStatuses, handleSessionSourcesChange, handleJumpToTaskSessions, handleJumpToProjectSessions, isProjectDirectoryView, activeDirectoryProjectId, listFilter, labelFilter, projectFilter, selectedProjectId, isAutoCompact, searchActive, searchQuery, handleChatMatchInfoChange, handleTestAutomation, handleSimulateMatch, handleToggleAutomation, handleDuplicateAutomation, handleDeleteAutomation, automationTestResults, getAutomationHistory, handleReplayAutomation, inlineProjectSettingsSlug, handleCloseInlineProjectSettings])
 
   // Persist expanded folders to localStorage (workspace-scoped)
   React.useEffect(() => {
@@ -1421,6 +1570,9 @@ function AppShellContent({
     // secondary project filter. Explicitly selecting the parent must clear
     // that scope; otherwise both rows stay highlighted and the list remains
     // restricted to the previously selected project (#165).
+    setInlineProjectSettingsSlug(null)
+    setActiveProjectRootGroupId(null)
+    setActiveDirectoryProjectId(null)
     setHistoryScope('')
     setViewFiltersMap(prev => {
       const existing = prev['allSessions']
@@ -1461,10 +1613,13 @@ function AppShellContent({
     navigate(routes.view.automations())
   }, [])
 
-  // Handler for projects view
+  // Clicking "项目树" only toggles expand/collapse of the project tree section in Column 1
+  // without switching Column 2 to the legacy "All Projects" middle list view.
   const handleProjectsClick = useCallback(() => {
-    navigate(routes.view.projects())
-  }, [])
+    if (rootProjectGroups.length > 0 || standaloneProjects.length > 0) {
+      toggleExpanded('nav:projects')
+    }
+  }, [rootProjectGroups.length, standaloneProjects.length, toggleExpanded])
 
   const handleAutomationsScheduledClick = useCallback(() => {
     navigate(routes.view.automationsScheduled())
@@ -1703,22 +1858,116 @@ function AppShellContent({
   // The previous flow auto-created with the default name and produced ugly
   // permanent slugs (new-project, new-project-1, …).
   const [createProjectDialogOpen, setCreateProjectDialogOpen] = useState(false)
-  const openAddProject = useCallback(() => {
+  const [createProjectDefaultGroupId, setCreateProjectDefaultGroupId] = useState<string | null>(null)
+  const [createGroupDialogState, setCreateGroupDialogState] = useState<{
+    open: boolean
+    parentId: string | null
+    name: string
+  }>({ open: false, parentId: null, name: '' })
+  const [sidebarRenameGroup, setSidebarRenameGroup] = useState<{ id: string; name: string } | null>(null)
+  const [sidebarRenameProject, setSidebarRenameProject] = useState<{ slug: string; name: string } | null>(null)
+
+  const openAddProject = useCallback((defaultGroupId?: string | null) => {
     if (!activeWorkspace?.id) return
     dismissNavigation()
+    setCreateProjectDefaultGroupId(defaultGroupId ?? null)
     setCreateProjectDialogOpen(true)
   }, [activeWorkspace?.id, dismissNavigation])
-  const handleCreateProjectSubmit = useCallback(async (input: { name: string; workingDirectory: string }) => {
+
+  const openCreateGroup = useCallback((parentId: string | null = null) => {
+    if (!activeWorkspace?.id) return
+    dismissNavigation()
+    setCreateGroupDialogState({ open: true, parentId, name: '' })
+  }, [activeWorkspace?.id, dismissNavigation])
+
+  const handleCreateGroupSubmit = useCallback(async () => {
+    const trimmed = createGroupDialogState.name.trim()
+    if (!activeWorkspace?.id || !trimmed) return
+    try {
+      const created = await window.electronAPI.createProjectGroup(activeWorkspace.id, {
+        name: trimmed,
+        parentId: createGroupDialogState.parentId,
+      })
+      setCreateGroupDialogState({ open: false, parentId: null, name: '' })
+      // Ensure "Projects" section in Column 1 is expanded
+      setCollapsedItems((prev) => {
+        if (!prev.has('nav:projects')) return prev
+        const next = new Set(prev)
+        next.delete('nav:projects')
+        return next
+      })
+      if (!created.parentId) {
+        setActiveProjectRootGroupId(created.id)
+        navigate(routes.view.allSessions(), { skipAutoSelect: true })
+      }
+      toast.success(t('projectTree.groupCreated', { name: created.name }))
+    } catch (err) {
+      console.error('[AppShell] Failed to create project group:', err)
+      toast.error(t('projectTree.createGroupFailed'))
+    }
+  }, [activeWorkspace?.id, createGroupDialogState, t])
+
+  const openNewSessionForProject = useCallback((projectId: string, explicitGroupId?: string | null) => {
+    if (!activeWorkspace) return
+    setInlineProjectSettingsSlug(null)
+    const targetProject = projects.find((p) => p.config.id === projectId)
+    const groupId = explicitGroupId !== undefined ? explicitGroupId : targetProject?.config.groupId
+    const ownerRootGroupId = getRootGroupIdForGroup(projectGroups, groupId)
+
+    // Ensure Column 1 "Projects" section is expanded so the new project / root directory is visible
+    setCollapsedItems((prev) => {
+      if (!prev.has('nav:projects')) return prev
+      const next = new Set(prev)
+      next.delete('nav:projects')
+      return next
+    })
+
+    if (ownerRootGroupId) {
+      setActiveProjectRootGroupId(ownerRootGroupId)
+      setActiveDirectoryProjectId(projectId)
+      setHistoryScope('')
+      setViewFiltersMap((prev) => {
+        const existing = prev['allSessions']
+        if (!existing || Object.keys(existing.projects ?? {}).length === 0) return prev
+        return { ...prev, allSessions: clearProjectFilter(existing) }
+      })
+    } else {
+      setActiveProjectRootGroupId(null)
+      setActiveDirectoryProjectId(null)
+      setHistoryScope(serializeProjectHistoryScope([projectId]))
+      setViewFiltersMap((prev) => ({
+        ...prev,
+        allSessions: {
+          statuses: {},
+          labels: {},
+          projects: { [projectId]: 'include' },
+          groupingMode: 'date',
+        },
+      }))
+    }
+
+    setSearchActive(false)
+    setSearchQuery('')
+    navigate(routes.view.allSessions(), draftSessionNavigateOptions(false))
+    setTimeout(() => focusZone('chat', { intent: 'programmatic' }), 50)
+  }, [activeWorkspace, focusZone, projectGroups, projects, setHistoryScope])
+
+  const handleCreateProjectSubmit = useCallback(async (input: { name: string; workingDirectory: string; groupId?: string | null }) => {
     if (!activeWorkspace?.id) return
     setCreateProjectDialogOpen(false)
+    setCreateProjectDefaultGroupId(null)
     try {
       const project = await window.electronAPI.createProject(activeWorkspace.id, input)
-      navigate(routes.view.projects(project.slug))
+      openNewSessionForProject(project.id, project.groupId ?? null)
     } catch (err) {
       console.error('[AppShell] Failed to create project:', err)
       toast.error(t('projectsList.createFailed'))
     }
-  }, [activeWorkspace?.id, navigate, t])
+  }, [activeWorkspace?.id, openNewSessionForProject, t])
+
+  const handleNewSessionInProject = useCallback((projectId: string) => {
+    openNewSessionForProject(projectId)
+  }, [openNewSessionForProject])
 
   // Show a local draft; the first submission creates the session.
   const handleNewChat = useCallback((newPanel: boolean = false) => {
@@ -1733,6 +1982,7 @@ function AppShellContent({
     }
 
     // Exit search mode and return to All Sessions.
+    setInlineProjectSettingsSlug(null)
     setSearchActive(false)
     setSearchQuery('')
 
@@ -2054,7 +2304,9 @@ function AppShellContent({
                 </div>
                 {/* Primary Nav: Ordinary Sessions, Projects, Sources, Skills, Settings */}
                 {/* pb-4 provides clearance so the last item scrolls above the mask-fade-bottom gradient */}
-                <div className="flex-1 overflow-y-auto min-h-0 mask-fade-bottom pb-4">
+                <ContextMenu modal={true}>
+                  <ContextMenuTrigger asChild>
+                    <div className="flex-1 overflow-y-auto min-h-0 mask-fade-bottom pb-4">
                 <LeftSidebar
                   isCollapsed={false}
                   getItemProps={getSidebarItemProps}
@@ -2068,9 +2320,9 @@ function AppShellContent({
                       label: String(workspaceSessionMetas.filter(session => !session.projectId).length),
                       icon: Inbox,
                       // Project children reuse the allSessions route, so an
-                      // included project owns the active state instead of the
+                      // included project or active root directory owns the active state instead of the
                       // parent row (#165).
-                      variant: (sessionFilter?.kind === 'allSessions' && !hasIncludedProjectFilter(projectFilter)) ? "default" : "ghost",
+                      variant: (sessionFilter?.kind === 'allSessions' && !hasIncludedProjectFilter(projectFilter) && !activeRootGroup) ? "default" : "ghost",
                       onClick: handleAllSessionsClick,
                       contextMenu: {
                         type: 'allSessions',
@@ -2165,30 +2417,108 @@ function AppShellContent({
                       id: "nav:projects",
                       title: t("sidebar.projects"),
                       label: String(projects.length),
-                      icon: FolderKanban,
-                      // Highlight only when on Projects view itself, not when a child is "active" (jumped-to filter)
-                      variant: isProjectsNavigation(navState) ? "default" : "ghost",
+                      icon: FolderTree,
+                      // Collapsible section header only — never highlighted as a navigable page
+                      variant: "ghost",
                       onClick: handleProjectsClick,
-                      expandable: projects.length > 0,
+                      expandable: rootProjectGroups.length > 0 || standaloneProjects.length > 0,
                       expanded: isExpanded('nav:projects'),
                       onToggle: () => toggleExpanded('nav:projects'),
                       contextMenu: {
                         type: 'projects' as const,
-                        onAddProject: openAddProject,
+                        onAddProject: () => openAddProject(),
+                        onAddProjectGroup: () => openCreateGroup(null),
                       },
-                      items: projects.map(p => ({
-                        id: `nav:projects:${p.config.id}`,
-                        hasUnread: completionAttention.projects.has(p.config.id),
-                        isProcessing: completionAttention.runningProjects.has(p.config.id),
-                        title: p.config.name,
-                        icon: FolderKanban,
-                        // Highlight when on allSessions view AND filter includes this project (the jump-to state)
-                        variant: (sessionFilter?.kind === 'allSessions' && projectFilter.get(p.config.id) === 'include') ? "default" as const : "ghost" as const,
-                        onClick: () => handleJumpToProjectSessions(p.config.id),
-                        actions: activeWorkspaceId ? (
-                          <ProjectFolderActions key={`${activeWorkspaceId}:${p.config.id}`} project={p} workspaceId={activeWorkspaceId} />
-                        ) : undefined,
-                      })),
+                      actions: activeWorkspaceId ? (
+                        <ProjectSectionAddAction
+                          onCreateRootDirectory={() => openCreateGroup(null)}
+                          onCreateProject={() => openAddProject()}
+                        />
+                      ) : undefined,
+                      items: [
+                        ...rootProjectGroups.map((group) => {
+                          const attn = getGroupAttention(
+                            group.id,
+                            projects,
+                            projectGroups,
+                            completionAttention.projects,
+                            completionAttention.runningProjects,
+                          )
+                          const isActive = isProjectDirectoryView && activeRootGroup?.id === group.id
+                          return {
+                            id: `nav:project-group:${group.id}`,
+                            dataRootGroupId: group.id,
+                            hasUnread: attn.hasUnread,
+                            isProcessing: attn.isProcessing,
+                            title: group.name,
+                            icon: isActive ? FolderOpen : Folder,
+                            variant: isActive ? "default" as const : "ghost" as const,
+                            onClick: () => handleSelectProjectRootGroup(group.id),
+                            customContextMenu: activeWorkspaceId ? (
+                              <ProjectGroupMenuItems
+                                group={group}
+                                workspaceId={activeWorkspaceId}
+                                depth={1}
+                                onCreateSubgroup={(parentId) => openCreateGroup(parentId)}
+                                onCreateProjectInGroup={(groupId) => openAddProject(groupId)}
+                                onRequestRename={(target) => setSidebarRenameGroup({ id: target.id, name: target.name })}
+                                onDisbanded={(disbandedId) => {
+                                  if (activeProjectRootGroupId === disbandedId) {
+                                    setActiveProjectRootGroupId(null)
+                                    setActiveDirectoryProjectId(null)
+                                  }
+                                }}
+                              />
+                            ) : undefined,
+                            actions: activeWorkspaceId ? (
+                              <ProjectGroupActions
+                                key={`${activeWorkspaceId}:grp:${group.id}`}
+                                group={group}
+                                workspaceId={activeWorkspaceId}
+                                depth={1}
+                                onCreateSubgroup={(parentId) => openCreateGroup(parentId)}
+                                onCreateProjectInGroup={(groupId) => openAddProject(groupId)}
+                                onDisbanded={(disbandedId) => {
+                                  if (activeProjectRootGroupId === disbandedId) {
+                                    setActiveProjectRootGroupId(null)
+                                    setActiveDirectoryProjectId(null)
+                                  }
+                                }}
+                              />
+                            ) : undefined,
+                          }
+                        }),
+                        ...standaloneProjects.map((p) => ({
+                          id: `nav:projects:${p.config.id}`,
+                          hasUnread: completionAttention.projects.has(p.config.id),
+                          isProcessing: completionAttention.runningProjects.has(p.config.id),
+                          title: p.config.name,
+                          icon: Box,
+                          // Highlight when on allSessions view AND filter includes this standalone project
+                          variant: (!activeRootGroup && sessionFilter?.kind === 'allSessions' && projectFilter.get(p.config.id) === 'include') ? "default" as const : "ghost" as const,
+                          onClick: () => handleJumpToProjectSessions(p.config.id),
+                          customContextMenu: activeWorkspaceId ? (
+                            <ProjectFolderMenuItems
+                              project={p}
+                              workspaceId={activeWorkspaceId}
+                              groups={projectGroups}
+                              onNewSession={handleNewSessionInProject}
+                              onOpenSettings={handleOpenProjectSettings}
+                              onRequestRename={(target) => setSidebarRenameProject({ slug: target.config.slug, name: target.config.name })}
+                            />
+                          ) : undefined,
+                          actions: activeWorkspaceId ? (
+                            <ProjectFolderActions
+                              key={`${activeWorkspaceId}:${p.config.id}`}
+                              project={p}
+                              workspaceId={activeWorkspaceId}
+                              groups={projectGroups}
+                              onNewSession={handleNewSessionInProject}
+                              onOpenSettings={handleOpenProjectSettings}
+                            />
+                          ) : undefined,
+                        })),
+                      ],
                     },
                     {
                       id: "nav:automations",
@@ -2239,7 +2569,19 @@ function AppShellContent({
                 />
                 {/* Agent Tree: Hierarchical list of agents */}
                 {/* Agents section removed */}
-                </div>
+                    </div>
+                  </ContextMenuTrigger>
+                  <StyledContextMenuContent>
+                    <StyledContextMenuItem onClick={() => openCreateGroup(null)}>
+                      <FolderPlus className="h-3.5 w-3.5" />
+                      <span className="flex-1">{t("projectTree.newRootDirectory")}</span>
+                    </StyledContextMenuItem>
+                    <StyledContextMenuItem onClick={() => openAddProject()}>
+                      <Box className="h-3.5 w-3.5" />
+                      <span className="flex-1">{t("sidebarMenu.addProject")}</span>
+                    </StyledContextMenuItem>
+                  </StyledContextMenuContent>
+                </ContextMenu>
               </div>
 
             </div>
@@ -2252,6 +2594,46 @@ function AppShellContent({
               style={{ width: isAutoCompact || hideSplitNavigation ? '100%' : sessionListWidth }}
               className="h-full flex flex-col min-w-0 relative z-panel"
             >
+            {isProjectDirectoryView && activeRootGroup && activeWorkspaceId ? (
+              <ProjectDirectoryTreePanel
+                workspaceId={activeWorkspaceId}
+                rootGroup={activeRootGroup}
+                projectGroups={projectGroups}
+                projects={projects}
+                sessions={activeSessionMetas}
+                pinnedSessionIds={pinnedSessionIds}
+                starredSessionIds={starredSessionIds}
+                activeSessionId={focusedSessionId}
+                activeProjectId={activeDirectoryProjectId}
+                unreadProjectIds={completionAttention.projects}
+                runningProjectIds={completionAttention.runningProjects}
+                compensateForStoplight={!isSidebarVisible}
+                searchFocusRequest={searchFocusRequest}
+                projectMenuOptions={projectMenuOptions}
+                hasTransferTargets={workspaces.length > 1}
+                onSelectSession={(sessionId) => {
+                  setInlineProjectSettingsSlug(null)
+                  const meta = sessionMetaMap.get(sessionId)
+                  setActiveDirectoryProjectId(meta?.projectId ?? null)
+                  navigateToSession(sessionId)
+                }}
+                onNewSessionInProject={handleNewSessionInProject}
+                onOpenProjectSettings={handleOpenProjectSettings}
+                onCreateSubgroup={(parentId) => openCreateGroup(parentId)}
+                onCreateProjectInGroup={(groupId) => openAddProject(groupId)}
+                onRenameSession={onRenameSession}
+                onMarkSessionUnread={onMarkSessionUnread}
+                onOpenSessionInNewWindow={(selectedMeta) => {
+                  if (activeWorkspaceId) {
+                    window.electronAPI.openSessionInNewWindow(activeWorkspaceId, selectedMeta.id)
+                  }
+                }}
+                onSendSessionToWorkspace={(ids) => setSendToWorkspaceIds(ids)}
+                onSetSessionProjectId={handleSessionProjectChange}
+                onDeleteSession={handleDeleteSession}
+              />
+            ) : (
+            <>
             <PanelHeader
               title={isSidebarVisible ? listTitle : undefined}
               titleAlign="start"
@@ -2350,13 +2732,20 @@ function AppShellContent({
                       />
                     </>
                   )}
-                  {/* Add Project button (only for projects mode) */}
+                  {/* Add Project / Directory buttons (only for projects mode) */}
                   {isProjectsNavigation(navState) && activeWorkspace && (
-                    <HeaderIconButton
-                      icon={<Plus className="h-4 w-4" />}
-                      tooltip={t("sidebarMenu.addProject")}
-                      onClick={openAddProject}
-                    />
+                    <>
+                      <HeaderIconButton
+                        icon={<FolderPlus className="h-4 w-4" />}
+                        tooltip={t("projectTree.newRootDirectory")}
+                        onClick={() => openCreateGroup(null)}
+                      />
+                      <HeaderIconButton
+                        icon={<Plus className="h-4 w-4" />}
+                        tooltip={t("sidebarMenu.addProject")}
+                        onClick={() => openAddProject()}
+                      />
+                    </>
                   )}
                   </>
                 )
@@ -2398,11 +2787,14 @@ function AppShellContent({
               /* Projects List */
               <ProjectsListPanel
                 projects={projects}
+                projectGroups={projectGroups}
                 unreadProjectIds={completionAttention.projects}
                 runningProjectIds={completionAttention.runningProjects}
                 workspaceId={activeWorkspaceId}
                 onProjectClick={(slug) => navigate(routes.view.projects(slug))}
-                onAddProject={openAddProject}
+                onAddProject={() => openAddProject()}
+                onAddProjectGroup={() => openCreateGroup(null)}
+                onNewSession={handleNewSessionInProject}
                 onJumpToSessions={handleJumpToProjectSessions}
                 selectedProjectSlug={isProjectsNavigation(navState) ? navState.details?.projectSlug ?? null : null}
               />
@@ -2452,6 +2844,7 @@ function AppShellContent({
                     focusChatInputForSession(targetSessionId ?? focusedSessionId ?? session.selected)
                   }}
                   onSessionSelect={(selectedMeta) => {
+                    setInlineProjectSettingsSlug(null)
                     navigateToSession(selectedMeta.id)
                   }}
                   onOpenInNewWindow={(selectedMeta) => {
@@ -2483,7 +2876,10 @@ function AppShellContent({
                   labelFilterMap={labelFilter}
                   projectFilter={projectFilter}
                   focusedSessionId={focusedSessionId}
-                  onNavigateToSession={selectListedSession}
+                  onNavigateToSession={(sessionId, reason) => {
+                    setInlineProjectSettingsSlug(null)
+                    selectListedSession(sessionId, reason)
+                  }}
                   hasPendingPrompt={hasPendingPrompt}
                   activeChatMatchInfo={chatMatchInfo}
                 />
@@ -2494,6 +2890,8 @@ function AppShellContent({
                 the chat input). */}
             {isAutoCompact && isSessionsNavigation(navState) && !navState.details && (
               <FabNewChat onClick={() => handleNewChat()} />
+            )}
+            </>
             )}
             </div>
           }
@@ -2839,8 +3237,69 @@ function AppShellContent({
       {/* Create Project dialog — prompts for a name so slugs stay meaningful */}
       <CreateProjectDialog
         open={createProjectDialogOpen}
-        onCancel={() => setCreateProjectDialogOpen(false)}
+        onCancel={() => {
+          setCreateProjectDialogOpen(false)
+          setCreateProjectDefaultGroupId(null)
+        }}
         onSubmit={handleCreateProjectSubmit}
+        groupOptions={projectGroupOptions}
+        defaultGroupId={createProjectDefaultGroupId}
+      />
+
+      {/* Create Root Directory / Subgroup dialog */}
+      <RenameDialog
+        open={createGroupDialogState.open}
+        onOpenChange={(open) => {
+          if (!open) setCreateGroupDialogState({ open: false, parentId: null, name: '' })
+        }}
+        title={createGroupDialogState.parentId ? t('projectTree.newSubgroup') : t('projectTree.newRootDirectory')}
+        placeholder={t('projectTree.groupNamePlaceholder')}
+        description={t('projectTree.groupStorageHint')}
+        value={createGroupDialogState.name}
+        onValueChange={(value) => setCreateGroupDialogState((prev) => ({ ...prev, name: value }))}
+        onSubmit={handleCreateGroupSubmit}
+      />
+
+      {/* Sidebar right-click rename dialogs for L1 root directories & standalone projects */}
+      <RenameDialog
+        open={Boolean(sidebarRenameGroup)}
+        onOpenChange={(open) => {
+          if (!open) setSidebarRenameGroup(null)
+        }}
+        title={t('common.rename')}
+        value={sidebarRenameGroup?.name ?? ''}
+        onValueChange={(value) => setSidebarRenameGroup((prev) => (prev ? { ...prev, name: value } : null))}
+        onSubmit={async () => {
+          const trimmed = sidebarRenameGroup?.name.trim()
+          if (!activeWorkspace?.id || !sidebarRenameGroup || !trimmed) return
+          try {
+            await window.electronAPI.updateProjectGroup(activeWorkspace.id, sidebarRenameGroup.id, { name: trimmed })
+            setSidebarRenameGroup(null)
+            toast.success(t('projectInfo.saved'))
+          } catch {
+            toast.error(t('projectInfo.saveFailed'))
+          }
+        }}
+      />
+      <RenameDialog
+        open={Boolean(sidebarRenameProject)}
+        onOpenChange={(open) => {
+          if (!open) setSidebarRenameProject(null)
+        }}
+        title={t('common.rename')}
+        value={sidebarRenameProject?.name ?? ''}
+        onValueChange={(value) => setSidebarRenameProject((prev) => (prev ? { ...prev, name: value } : null))}
+        onSubmit={async () => {
+          const trimmed = sidebarRenameProject?.name.trim()
+          if (!activeWorkspace?.id || !sidebarRenameProject || !trimmed) return
+          try {
+            await window.electronAPI.updateProject(activeWorkspace.id, sidebarRenameProject.slug, { name: trimmed })
+            setSidebarRenameProject(null)
+            toast.success(t('projectInfo.saved'))
+          } catch {
+            toast.error(t('projectInfo.saveFailed'))
+          }
+        }}
       />
 
       <MessagingDialogHost workspaceId={remoteWorkspaceId ?? activeWorkspaceId} />

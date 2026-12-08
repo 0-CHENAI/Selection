@@ -40,6 +40,8 @@ export interface SidebarContextMenuConfig {
   onAddAutomation?: () => void
   /** Handler for "Add Project" action - for projects type */
   onAddProject?: () => void
+  /** Handler for "Add Directory Group" action - for projects type */
+  onAddProjectGroup?: () => void
   /** Source type filter for "Learn More" link - determines which docs page to open */
   sourceType?: 'api' | 'mcp' | 'local'
   /** Handler for "Edit Views" action - for views type */
@@ -80,8 +82,12 @@ export interface LinkItem {
   compact?: boolean
   // Tutorial system
   dataTutorial?: string // data-tutorial attribute for tutorial targeting
+  /** Optional L1 root project group ID so Column 2 drags can drop onto this Column 1 directory. */
+  dataRootGroupId?: string
   // Context menu configuration (optional - if provided, right-click shows context menu)
   contextMenu?: SidebarContextMenuConfig
+  /** Optional custom context menu content rendered inside ContextMenuProvider on right-click. */
+  customContextMenu?: React.ReactNode
   // Drag-and-drop: flat list reorder (e.g., statuses)
   sortable?: SortableConfig
   // Optional element rendered after the title (e.g., label type icon), revealed on hover
@@ -191,6 +197,7 @@ export function LeftSidebar({ links, isCollapsed, getItemProps, focusedItemId, i
         )}
         role="navigation"
         aria-label={isNested ? "Sub navigation" : "Main navigation"}
+        onContextMenu={!isNested ? (e: React.MouseEvent) => e.stopPropagation() : undefined}
         {...navProps}
       >
         {/* Vertical line for nested items - 4px left of chevron center */}
@@ -252,31 +259,34 @@ export function LeftSidebar({ links, isCollapsed, getItemProps, focusedItemId, i
           // so only the clicked item highlights, not the entire section.
           const content = (
             <div className="group/section min-w-0">
-              {link.contextMenu ? (
+              {link.contextMenu || link.customContextMenu ? (
                 <ContextMenu modal={true}>
                   <ContextMenuTrigger asChild>
                     {buttonElement}
                   </ContextMenuTrigger>
                   <StyledContextMenuContent>
                     <ContextMenuProvider>
-                      <SidebarMenu
-                        type={link.contextMenu.type}
-                        statusId={link.contextMenu.statusId}
-                        labelId={link.contextMenu.labelId}
-                        onConfigureStatuses={link.contextMenu.onConfigureStatuses}
-                        onMarkAllRead={link.contextMenu.onMarkAllRead}
-                        onConfigureLabels={link.contextMenu.onConfigureLabels}
-                        onAddLabel={link.contextMenu.onAddLabel}
-                        onDeleteLabel={link.contextMenu.onDeleteLabel}
-                        onAddSource={link.contextMenu.onAddSource}
-                        onAddSkill={link.contextMenu.onAddSkill}
-                        onAddAutomation={link.contextMenu.onAddAutomation}
-                        onAddProject={link.contextMenu.onAddProject}
-                        sourceType={link.contextMenu.sourceType}
-                        onConfigureViews={link.contextMenu.onConfigureViews}
-                        viewId={link.contextMenu.viewId}
-                        onDeleteView={link.contextMenu.onDeleteView}
-                      />
+                      {link.customContextMenu ?? (
+                        <SidebarMenu
+                          type={link.contextMenu!.type}
+                          statusId={link.contextMenu!.statusId}
+                          labelId={link.contextMenu!.labelId}
+                          onConfigureStatuses={link.contextMenu!.onConfigureStatuses}
+                          onMarkAllRead={link.contextMenu!.onMarkAllRead}
+                          onConfigureLabels={link.contextMenu!.onConfigureLabels}
+                          onAddLabel={link.contextMenu!.onAddLabel}
+                          onDeleteLabel={link.contextMenu!.onDeleteLabel}
+                          onAddSource={link.contextMenu!.onAddSource}
+                          onAddSkill={link.contextMenu!.onAddSkill}
+                          onAddAutomation={link.contextMenu!.onAddAutomation}
+                          onAddProject={link.contextMenu!.onAddProject}
+                          onAddProjectGroup={link.contextMenu!.onAddProjectGroup}
+                          sourceType={link.contextMenu!.sourceType}
+                          onConfigureViews={link.contextMenu!.onConfigureViews}
+                          viewId={link.contextMenu!.viewId}
+                          onDeleteView={link.contextMenu!.onDeleteView}
+                        />
+                      )}
                     </ContextMenuProvider>
                   </StyledContextMenuContent>
                 </ContextMenu>
@@ -513,6 +523,8 @@ const SidebarButton = React.forwardRef<HTMLButtonElement, SidebarButtonProps & R
         }}
         onClick={isOverlay ? undefined : link.onClick}
         data-tutorial={link.dataTutorial}
+        data-col1-root-group-id={link.dataRootGroupId}
+        data-col1-root-group-name={link.dataRootGroupId ? link.title : undefined}
         className={cn(
           "group flex w-full items-center gap-2 rounded-[6px] text-[13px] select-none outline-none",
           "focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
