@@ -735,6 +735,16 @@ function AppShellContent({
     && sessionFilter?.kind === 'allSessions'
     && Boolean(activeRootGroup)
 
+  // Guard against stale project bindings across root-directory switches or project moves.
+  const effectiveActiveDirectoryProjectId = useMemo(() => {
+    if (!activeRootGroup || !activeDirectoryProjectId) return null
+    const proj = projects.find((p) => p.config.id === activeDirectoryProjectId)
+    if (proj && getRootGroupIdForGroup(projectGroups, proj.config.groupId) !== activeRootGroup.id) {
+      return null
+    }
+    return activeDirectoryProjectId
+  }, [activeRootGroup, activeDirectoryProjectId, projects, projectGroups])
+
   const projectMenuOptions = useMemo(
     () => projects.map(p => ({
       id: p.config.id,
@@ -1492,7 +1502,7 @@ function AppShellContent({
     onJumpToTaskSessions: handleJumpToTaskSessions,
     onJumpToProjectSessions: handleJumpToProjectSessions,
     orchestrationProjectId: isProjectDirectoryView
-      ? (activeDirectoryProjectId ?? null)
+      ? effectiveActiveDirectoryProjectId
       : (resolveNewSessionParams(listFilter, labelFilter, projectFilter, selectedProjectId)?.project ?? null),
     rightSidebarButton: null,
     isCompactMode: isAutoCompact,
@@ -1511,7 +1521,7 @@ function AppShellContent({
     onReplayAutomation: handleReplayAutomation,
     inlineProjectSettingsSlug,
     onCloseInlineProjectSettings: handleCloseInlineProjectSettings,
-  }), [contextValue, handleDeleteSession, sources, skills, activeSessionWorkingDirectory, displayLabelConfigs, handleSessionLabelsChange, enabledModes, effectiveSessionStatuses, handleSessionSourcesChange, handleJumpToTaskSessions, handleJumpToProjectSessions, isProjectDirectoryView, activeDirectoryProjectId, listFilter, labelFilter, projectFilter, selectedProjectId, isAutoCompact, searchActive, searchQuery, handleChatMatchInfoChange, handleTestAutomation, handleSimulateMatch, handleToggleAutomation, handleDuplicateAutomation, handleDeleteAutomation, automationTestResults, getAutomationHistory, handleReplayAutomation, inlineProjectSettingsSlug, handleCloseInlineProjectSettings])
+  }), [contextValue, handleDeleteSession, sources, skills, activeSessionWorkingDirectory, displayLabelConfigs, handleSessionLabelsChange, enabledModes, effectiveSessionStatuses, handleSessionSourcesChange, handleJumpToTaskSessions, handleJumpToProjectSessions, isProjectDirectoryView, effectiveActiveDirectoryProjectId, listFilter, labelFilter, projectFilter, selectedProjectId, isAutoCompact, searchActive, searchQuery, handleChatMatchInfoChange, handleTestAutomation, handleSimulateMatch, handleToggleAutomation, handleDuplicateAutomation, handleDeleteAutomation, automationTestResults, getAutomationHistory, handleReplayAutomation, inlineProjectSettingsSlug, handleCloseInlineProjectSettings])
 
   // Persist expanded folders to localStorage (workspace-scoped)
   React.useEffect(() => {
@@ -1897,7 +1907,15 @@ function AppShellContent({
         return next
       })
       if (!created.parentId) {
+        setInlineProjectSettingsSlug(null)
         setActiveProjectRootGroupId(created.id)
+        setActiveDirectoryProjectId(null)
+        setHistoryScope('')
+        setViewFiltersMap((prev) => {
+          const existing = prev['allSessions']
+          if (!existing || Object.keys(existing.projects ?? {}).length === 0) return prev
+          return { ...prev, allSessions: clearProjectFilter(existing) }
+        })
         navigate(routes.view.allSessions(), { skipAutoSelect: true })
       }
       toast.success(t('projectTree.groupCreated', { name: created.name }))
@@ -1905,7 +1923,7 @@ function AppShellContent({
       console.error('[AppShell] Failed to create project group:', err)
       toast.error(t('projectTree.createGroupFailed'))
     }
-  }, [activeWorkspace?.id, createGroupDialogState, t])
+  }, [activeWorkspace?.id, createGroupDialogState, setHistoryScope, t])
 
   const openNewSessionForProject = useCallback((projectId: string, explicitGroupId?: string | null) => {
     if (!activeWorkspace) return
@@ -2604,7 +2622,7 @@ function AppShellContent({
                 pinnedSessionIds={pinnedSessionIds}
                 starredSessionIds={starredSessionIds}
                 activeSessionId={focusedSessionId}
-                activeProjectId={activeDirectoryProjectId}
+                activeProjectId={effectiveActiveDirectoryProjectId}
                 unreadProjectIds={completionAttention.projects}
                 runningProjectIds={completionAttention.runningProjects}
                 compensateForStoplight={!isSidebarVisible}
