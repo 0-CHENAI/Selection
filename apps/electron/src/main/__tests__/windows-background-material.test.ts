@@ -37,7 +37,7 @@ describe('Windows background material (#53)', () => {
   })
 
   it('picks a solid window fill that matches light or dark chrome', () => {
-    expect(resolveWindowsWindowBackground(false)).toBe('#fafafb')
+    expect(resolveWindowsWindowBackground(false)).toBe('#ebedef')
     expect(resolveWindowsWindowBackground(true)).toBe('#2b292e')
   })
 

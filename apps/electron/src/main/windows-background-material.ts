@@ -1,7 +1,7 @@
 /** Windows 11 (Sun Valley) introduced Mica. Acrylic on Windows 10 tints chrome dark. */
 export const WINDOWS_11_BUILD = 22000
 
-export const WINDOWS_LIGHT_WINDOW_BACKGROUND = '#fafafb'
+export const WINDOWS_LIGHT_WINDOW_BACKGROUND = '#ebedef'
 export const WINDOWS_DARK_WINDOW_BACKGROUND = '#2b292e'
 
 export function parseWindowsBuildNumber(releaseString: string): number {

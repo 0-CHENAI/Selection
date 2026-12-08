@@ -381,13 +381,14 @@ html[data-theme-override]::before {
   pointer-events: none;
 }
 
-/* Windows / Web UI: the chrome (sidebar, top bar) is itself transparent so
-   vibrancy can show through. Without a native backdrop those regions pick up
-   the OS frame and look like a gray mask over light settings cards (#53). */
+/* Windows / Linux / Web UI: the chrome (sidebar, top bar) is itself transparent so
+   vibrancy can show through. Without a native backdrop, paint a solid soft-grey
+   surface (--foreground-5) instead of bright --background so the outer chrome
+   frames inner cards cleanly and avoids a harsh white glare (#53). */
 html:not([data-theme-override]):not([data-scenic]),
 html:not([data-theme-override]):not([data-scenic]) body,
 html:not([data-theme-override]):not([data-scenic]) #root {
-  background-color: var(--background);
+  background-color: var(--foreground-5);
 }
 
 /* Theme Mismatch - Solid background when theme doesn't support current mode

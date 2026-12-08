@@ -16,9 +16,9 @@ describe('shouldUseVibrancyOverlay (#53)', () => {
 })
 
 describe('Windows solid chrome CSS (#53)', () => {
-  it('fills html/body/#root when the vibrancy overlay is off', () => {
+  it('fills html/body/#root with a soft muted surface when the vibrancy overlay is off', () => {
     const css = readFileSync(join(import.meta.dir, '../../index.css'), 'utf8')
     expect(css).toContain('html:not([data-theme-override]):not([data-scenic])')
-    expect(css).toContain('background-color: var(--background)')
+    expect(css).toContain('background-color: var(--foreground-5)')
   })
 })
