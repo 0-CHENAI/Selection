@@ -2904,6 +2904,7 @@
   "toast.versionIsLatest": "Version {{version}} ist die neueste.",
   "toast.webhookReplayCompleted": "Webhook-Wiedergabe abgeschlossen",
   "toast.workspaceReconnected": "Workspace wiederverbunden",
+  "toolbar.browserActive": "Browser wird gesteuert",
   "toolbar.escapeToInterrupt": "Drücken Sie <kbd>Esc</kbd> erneut, um zu unterbrechen",
   "tools.agent": "Agent",
   "tools.bash": "Terminal",

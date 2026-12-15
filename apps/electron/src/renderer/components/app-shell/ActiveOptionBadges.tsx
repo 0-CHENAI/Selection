@@ -21,6 +21,8 @@ import { useDynamicStack } from '@/hooks/useDynamicStack'
 import type { SessionStatus } from '@/config/session-status-config'
 import { MetadataBadge } from '@/components/ui/metadata-badge'
 import { openLabelLink } from '@/lib/open-label-link'
+import { toolbarAccentSurface, toolbarControlLayout, toolbarControlStyle, toolbarNeutralInteraction, toolbarNeutralSurface } from './input/toolbar-styles'
+import { BrowserStatusBadge } from './input/ToolbarStatusSlot'
 import { SessionInfoPopover } from './SessionInfoPopover'
 import { SwarmToggle } from './input/SwarmToggle'
 
@@ -122,28 +124,8 @@ function occupiedWidth(element: HTMLElement): number {
   return Math.max(0, right - base)
 }
 
-const toolbarAccentSurface = 'bg-accent/5 text-accent'
-const toolbarNeutralSurface = 'bg-[color-mix(in_srgb,var(--background)_97%,var(--foreground)_3%)] text-foreground/80 shadow-minimal'
-
 const toolbarSurfaceMotion = 'motion-safe:transition-[background-color,color,box-shadow,scale] motion-safe:duration-200 motion-safe:ease-out motion-safe:enabled:active:scale-[0.97]'
 const toolbarIconMotion = 'col-start-1 row-start-1 size-full motion-safe:transition-[opacity,rotate,scale] motion-safe:duration-200 motion-safe:ease-out'
-
-function toolbarControlLayout(iconsOnly: boolean, side: 'permission' | 'files') {
-  return cn(
-    'flex shrink-0 items-center rounded-[8px] text-xs font-medium',
-    iconsOnly
-      ? 'justify-center px-0'
-      : side === 'permission'
-        ? 'gap-1.5 pl-2.5 pr-2'
-        : 'gap-1.5 pl-[12px] pr-[14px]',
-  )
-}
-
-function toolbarControlStyle(iconsOnly: boolean): React.CSSProperties {
-  return iconsOnly
-    ? { height: TOOLBAR_CONTROL_HEIGHT, width: TOOLBAR_CONTROL_HEIGHT }
-    : { height: TOOLBAR_CONTROL_HEIGHT }
-}
 
 function useToolbarCapsuleFit(enabled: boolean) {
   const rowRef = React.useRef<HTMLDivElement>(null)
@@ -412,11 +394,12 @@ export function ActiveOptionBadges({
 
       </div>
 
-      {/* Right side: session files. */}
+      {/* Measure browser activity alongside session files. */}
       <div ref={rightRef} className={cn(
         "ml-auto flex max-w-full items-center justify-end gap-2",
         center ? "shrink-0 flex-nowrap" : "w-max flex-wrap",
       )}>
+        <BrowserStatusBadge sessionId={sessionId} />
         <FilesPopoverButton sessionId={sessionId} sessionFolderPath={sessionFolderPath} iconsOnly={iconsOnly} />
       </div>
       <ToolbarWidthProbes permissionMode={permissionMode} />
@@ -521,7 +504,7 @@ function FilesPopoverButton({
     toolbarControlLayout(iconsOnly, 'files'),
     toolbarNeutralSurface,
     "outline-none select-none",
-    sessionId && "transition-colors hover:bg-foreground/5 data-[state=open]:bg-foreground/5",
+    sessionId && toolbarNeutralInteraction,
     !sessionId && "disabled:cursor-default disabled:opacity-100",
   )
   const content = (

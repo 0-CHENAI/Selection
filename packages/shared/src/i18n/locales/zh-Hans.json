@@ -2904,6 +2904,7 @@
   "toast.versionIsLatest": "版本 {{version}} 已是最新。",
   "toast.webhookReplayCompleted": "Webhook 回放完成",
   "toast.workspaceReconnected": "工作区已重新连接",
+  "toolbar.browserActive": "正在操作浏览器",
   "toolbar.escapeToInterrupt": "再次按 <kbd>Esc</kbd> 以中断",
   "tools.agent": "执行子任务",
   "tools.bash": "执行命令",

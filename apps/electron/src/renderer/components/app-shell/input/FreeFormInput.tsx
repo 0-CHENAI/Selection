@@ -2142,13 +2142,9 @@ export function FreeFormInput({
         />
         )}
 
-        {/* Bottom Row: Controls - wrapped in relative container for status slot overlay */}
+        {/* Esc temporarily covers the input controls. */}
         <div className="relative">
-          {/* Status slot overlay - escape interrupt (highest priority), browser status, etc. */}
-          <ToolbarStatusSlot
-            showEscapeOverlay={isProcessing && showEscapeOverlay}
-            sessionId={sessionId}
-          />
+          <ToolbarStatusSlot showEscapeOverlay={isProcessing && showEscapeOverlay} />
 
           <div className={cn("flex flex-wrap items-center gap-1 px-2 py-2", !compactMode && !usePromptAppearance && "border-t border-border/50")}>
           {/* Hidden file input for attach button (shared by compact and desktop) */}

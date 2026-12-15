@@ -2904,6 +2904,7 @@
   "toast.versionIsLatest": "A {{version}} verzió a legújabb.",
   "toast.webhookReplayCompleted": "Webhook visszajátszás befejezve",
   "toast.workspaceReconnected": "Munkaterület újracsatlakoztatva",
+  "toolbar.browserActive": "A böngésző vezérlése folyamatban",
   "toolbar.escapeToInterrupt": "Nyomd meg az <kbd>Esc</kbd> gombot ismét a megszakításhoz",
   "tools.agent": "Ügynök",
   "tools.bash": "Terminál",

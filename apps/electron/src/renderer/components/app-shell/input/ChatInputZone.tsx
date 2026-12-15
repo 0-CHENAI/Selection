@@ -6,6 +6,7 @@ import type { PermissionMode } from '@craft-agent/shared/agent/modes'
 import type { SessionStatus } from '@/config/session-status-config'
 import type { BackgroundTask } from '../ActiveTasksBar'
 import type { Message } from '../../../../shared/types'
+import { BrowserStatusBadge } from './ToolbarStatusSlot'
 import { ActiveOptionBadges } from '../ActiveOptionBadges'
 import { InputContainer } from './InputContainer'
 import { InputErrorBoundary } from './InputErrorBoundary'
@@ -98,6 +99,11 @@ export function ChatInputZone({
       compactMode ? 'px-2 pb-3' : 'px-3 @xs/panel:px-4 pb-4',
       className,
     )}>
+      {!shouldShowOptionBadges && sessionId && (
+        <div className="mb-1 flex justify-end empty:hidden">
+          <BrowserStatusBadge sessionId={sessionId} />
+        </div>
+      )}
       {shouldShowOptionBadges && (
         <ActiveOptionBadges
           messagingWorkspaceId={messagingWorkspaceId}

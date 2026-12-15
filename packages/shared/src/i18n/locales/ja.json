@@ -2904,6 +2904,7 @@
   "toast.versionIsLatest": "バージョン {{version}} は最新です。",
   "toast.webhookReplayCompleted": "Webhookリプレイが完了しました",
   "toast.workspaceReconnected": "Workspaceが再接続されました",
+  "toolbar.browserActive": "ブラウザを操作中",
   "toolbar.escapeToInterrupt": "<kbd>Esc</kbd>を再度押して中断",
   "tools.agent": "エージェント",
   "tools.bash": "ターミナル",
