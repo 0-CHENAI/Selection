@@ -640,6 +640,7 @@
   "chat.titlePlaceholder": "Névtelen",
   "chat.tokensUsed": "{{displayCount}} token felhasználva",
   "chat.turnCancelled": "Megszakítva",
+  "chat.turnFailed": "A végrehajtás sikertelen",
   "chat.usage.cacheRead": "Gyorsítótár-olvasás",
   "chat.usage.cost": "Költség",
   "chat.usage.currentTurn": "Aktuális felhasználói feladat",

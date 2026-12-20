@@ -22,7 +22,7 @@ describe('work status for each user request', () => {
     const timings = getWorkTimings([user(1000), reply(3608000)], {
       startedAt: 3600000, completedAt: 3609000,
     })
-    expect(timings.get(1)).toEqual({ startTime: 3600000, endTime: 3609000, interrupted: false, recorded: true })
+    expect(timings.get(1)).toEqual({ startTime: 3600000, endTime: 3609000, outcome: 'completed', recorded: true })
   })
   it('does not reuse the previous attempt clock for a newer response', () => {
     expect(getWorkTimings([user(1000), reply(3608000)], {
@@ -37,7 +37,7 @@ describe('work status for each user request', () => {
   it('freezes a stopped regeneration using the new execution clock and keeps the cross', () => {
     expect(getWorkTimings([user(1000), reply(3605000), stop(3608000)], {
       startedAt: 3600000, completedAt: 3609000,
-    }).get(1)).toEqual({ startTime: 3600000, endTime: 3609000, interrupted: true, recorded: true })
+    }).get(1)).toEqual({ startTime: 3600000, endTime: 3609000, outcome: 'cancelled', recorded: true })
   })
   it('keeps the completed execution clock with its request when the next prompt arrives', () => {
     const timings = getWorkTimings([user(1000), reply(3608000), user(3610000), reply(3611000)], {
@@ -48,8 +48,8 @@ describe('work status for each user request', () => {
   })
   it('retains completed timings when the next request starts', () => {
     const timings = getWorkTimings([user(1000), reply(8000), user(10000), reply(13000)])
-    expect(timings.get(1)).toEqual({ startTime: 1000, endTime: 8000, interrupted: false })
-    expect(timings.get(3)).toEqual({ startTime: 10000, endTime: 13000, interrupted: false })
+    expect(timings.get(1)).toEqual({ startTime: 1000, endTime: 8000, outcome: 'completed' })
+    expect(timings.get(3)).toEqual({ startTime: 10000, endTime: 13000, outcome: 'completed' })
   })
   it('places one summary above the last card when tools split a reply', () => {
     const timings = getWorkTimings([user(1000), reply(2000), reply(7000)])
@@ -58,16 +58,26 @@ describe('work status for each user request', () => {
   })
   it('marks a stopped partial reply with a cross and includes its stop timestamp', () => {
     expect(getWorkTimings([user(1000), reply(5000), stop(9000)]).get(1))
-      .toEqual({ startTime: 1000, endTime: 9000, interrupted: true })
+      .toEqual({ startTime: 1000, endTime: 9000, outcome: 'cancelled' })
   })
   it('retains work even when stopped before the first assistant token', () => {
     expect(getWorkTimings([user(1000), stop(4000)]).get(1))
-      .toEqual({ startTime: 1000, endTime: 4000, interrupted: true })
+      .toEqual({ startTime: 1000, endTime: 4000, outcome: 'cancelled' })
+  })
+  it('distinguishes repeated failures from a cancelled follow-up, including before the first token', () => {
+    const timings = getWorkTimings([
+      user(1000), reply(2000), stop(3000, 'error'),
+      user(4000), stop(5000, 'error'),
+      user(6000), stop(7000),
+    ], { startedAt: 4000, completedAt: 5000 })
+    expect(timings.get(1)?.outcome).toBe('failed')
+    expect(timings.get(4)).toEqual({ startTime: 4000, endTime: 5000, outcome: 'failed', recorded: true })
+    expect(timings.get(6)?.outcome).toBe('cancelled')
   })
   it('uses a cross for terminal errors and a check after a successful recovery', () => {
     const failed = [user(1000), reply(2000), stop(3000, 'error')]
-    expect(getWorkTimings(failed).get(1)?.interrupted).toBe(true)
-    expect(getWorkTimings([...failed, reply(6000)]).get(3)?.interrupted).toBe(false)
+    expect(getWorkTimings(failed).get(1)?.outcome).toBe('failed')
+    expect(getWorkTimings([...failed, reply(6000)]).get(3)?.outcome).toBe('completed')
   })
   it('does not treat informational messages or recovered tool errors as an interruption', () => {
     const assistant = reply(5000)
@@ -76,14 +86,14 @@ describe('work status for each user request', () => {
     const info = stop(6000)
     if (info.type !== 'system') throw new Error('Expected system fixture')
     info.message.content = 'Compaction complete'
-    expect(getWorkTimings([user(1000), assistant, info]).get(1)?.interrupted).toBe(false)
+    expect(getWorkTimings([user(1000), assistant, info]).get(1)?.outcome).toBe('completed')
   })
   it('treats a localized cancel marker as an interruption', () => {
     const marker = stop(4000)
     if (marker.type !== 'system') throw new Error('Expected system fixture')
     marker.message.content = '已取消'
     marker.message.statusType = 'turn_cancelled'
-    expect(getWorkTimings([user(1000), marker]).get(1)?.interrupted).toBe(true)
+    expect(getWorkTimings([user(1000), marker]).get(1)?.outcome).toBe('cancelled')
   })
 })
 

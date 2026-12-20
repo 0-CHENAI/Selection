@@ -24,7 +24,7 @@ import { toast } from "sonner"
 import { ConversationNavigation, type ConversationNavigationItem } from "./ConversationNavigation"
 import { ChatVirtualHistory, shouldShowTailProcessingIndicator, type ChatVirtualHistoryHandle } from './ChatVirtualHistory'
 import { QuestionScrollAnchor } from './QuestionScrollAnchor'
-import { formatWorkElapsed, getWorkTimings, TAIL_WORK_CHROME_RESERVE_CLASS, WORK_ELAPSED_SLOT_CLASS, WORK_STATUS_CONTENT_CLASS, WORK_STATUS_LABEL_CLASS, workStatusOwnsUser } from './ChatDisplay.work-status'
+import { type WorkTiming, formatWorkElapsed, getWorkTimings, TAIL_WORK_CHROME_RESERVE_CLASS, WORK_ELAPSED_SLOT_CLASS, WORK_STATUS_CONTENT_CLASS, WORK_STATUS_LABEL_CLASS, workStatusOwnsUser } from './ChatDisplay.work-status'
 import { findRetryableCancelledUser, isCancelledTurnMarker } from '@craft-agent/shared/sessions/cancelled-turn'
 import { useComposerEnter } from '@/lib/composer-enter'
 import { shouldReserveConversationNavigationColumn, shouldShowConversationNavigation } from "./conversation-navigation"
@@ -422,7 +422,7 @@ interface ProcessingIndicatorProps {
   statusMessage?: string
   isProcessing?: boolean
   endTime?: number
-  interrupted?: boolean
+  outcome?: WorkTiming['outcome']
   /** Exact start time supplied by the completed backend execution. */
   completedStartTime?: number
   trailing?: React.ReactNode
@@ -434,7 +434,7 @@ interface ProcessingIndicatorProps {
  * ProcessingIndicator - Shows cycling status messages with elapsed time
  * Matches TurnCard header layout for visual continuity
  */
-function ProcessingIndicator({ startTime, statusMessage, isProcessing = true, endTime, interrupted = false, completedStartTime, trailing, reserveWorkChrome = false }: ProcessingIndicatorProps) {
+function ProcessingIndicator({ startTime, statusMessage, isProcessing = true, endTime, outcome = 'completed', completedStartTime, trailing, reserveWorkChrome = false }: ProcessingIndicatorProps) {
   const { t } = useTranslation()
   const clock = React.useRef({
     start: startTime ?? Date.now(),
@@ -491,9 +491,11 @@ function ProcessingIndicator({ startTime, statusMessage, isProcessing = true, en
   // Use status message if provided, otherwise cycle through default messages
   const displayMessage = isProcessing
     ? statusMessage || t(PROCESSING_MESSAGE_KEYS[messageIndex])
-    : interrupted
-      ? t('chat.turnCancelled')
-      : t('chat.processing.worked')
+    : outcome === 'failed'
+      ? t('chat.turnFailed')
+      : outcome === 'cancelled'
+        ? t('chat.turnCancelled')
+        : t('chat.processing.worked')
 
   return (
     // No -mb-1: a margin outside the presence tween pops 4px on unmount.
@@ -501,7 +503,7 @@ function ProcessingIndicator({ startTime, statusMessage, isProcessing = true, en
       <div className="flex items-center gap-2 px-3 pt-1 pb-3 text-[14px] text-muted-foreground">
         {/* Spinner in same location as TurnCard chevron */}
         <div className="size-3.5 flex items-center justify-center shrink-0">
-          <Spinner className="text-[14px]" status={isProcessing ? 'working' : interrupted ? 'error' : 'done'} />
+          <Spinner className="text-[14px]" status={isProcessing ? 'working' : outcome === 'completed' ? 'done' : 'error'} />
         </div>
         {/* Label crossfades in a reserved slot; the timer never mounts/unmounts. */}
         <span className={WORK_STATUS_CONTENT_CLASS}>
@@ -1905,7 +1907,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const showsCancelledRetry = (index: number) => {
     if (!retryUserId) return false
     const timing = displayWorkTimings.get(index)
-    if (!timing?.interrupted) return false
+    if (timing?.outcome !== 'cancelled') return false
     const isProcessing = sessionBusy && sharesUserRequest(allTurns, index, processingTurnIndex)
     return !isProcessing && workStatusOwnsUser(allTurns, index, retryUserId)
   }
@@ -1955,7 +1957,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
             : timing.startTime}
           endTime={timing.endTime}
           completedStartTime={timing.recorded ? timing.startTime : undefined}
-          interrupted={timing.interrupted}
+          outcome={timing.outcome}
           statusMessage={isProcessing ? session?.currentStatus?.message : undefined}
         />
       </HeightPresence>

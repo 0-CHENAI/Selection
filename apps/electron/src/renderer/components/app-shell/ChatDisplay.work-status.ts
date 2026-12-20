@@ -25,7 +25,7 @@ export const TAIL_WORK_CHROME_RESERVE_CLASS = 'h-8 shrink-0'
 export interface WorkTiming {
   startTime: number
   endTime: number
-  interrupted: boolean
+  outcome: 'completed' | 'cancelled' | 'failed'
   /** Backend execution clock, independent of the original user message time. */
   recorded?: boolean
 }
@@ -40,7 +40,7 @@ export function getWorkTimings(
   let startTime: number | undefined
   let statusIndex = -1
   let endTime = 0
-  let interrupted = false
+  let outcome: WorkTiming['outcome'] = 'completed'
   const save = (nextRequestAt = Infinity) => {
     if (statusIndex >= 0 && startTime !== undefined) {
       const recorded = completedRun
@@ -52,8 +52,8 @@ export function getWorkTimings(
           && currentRun.startedAt < nextRequestAt
           && currentRun.startedAt > completedRun.startedAt)
       timings.set(statusIndex, recorded
-        ? { startTime: completedRun.startedAt, endTime: completedRun.completedAt, interrupted, recorded: true }
-        : { startTime, endTime, interrupted })
+        ? { startTime: completedRun.startedAt, endTime: completedRun.completedAt, outcome, recorded: true }
+        : { startTime, endTime, outcome })
     }
   }
   turns.forEach((turn, index) => {
@@ -62,17 +62,17 @@ export function getWorkTimings(
       startTime = turn.timestamp
       statusIndex = -1
       endTime = turn.timestamp
-      interrupted = false
+      outcome = 'completed'
     } else if (turn.type === 'assistant') {
       startTime ??= turn.timestamp
       statusIndex = index
       // A later assistant turn can recover from an earlier error.
-      interrupted = false
+      outcome = 'completed'
       endTime = Math.max(endTime, turn.timestamp, turn.response?.timestamp ?? 0,
         turn.response?.completedRevealStartTime ?? 0)
       for (const activity of turn.activities) endTime = Math.max(endTime, activity.timestamp)
     } else if (turn.type === 'system' && (turn.message.role === 'error' || isCancelledTurnMarker(turn.message))) {
-      interrupted = true
+      outcome = turn.message.role === 'error' ? 'failed' : 'cancelled'
       endTime = Math.max(endTime, turn.timestamp)
       // A stop before the first token still retains its elapsed work status.
       if (statusIndex < 0 && startTime !== undefined) statusIndex = index

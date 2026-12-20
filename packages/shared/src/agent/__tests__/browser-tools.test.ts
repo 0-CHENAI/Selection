@@ -860,6 +860,32 @@ describe('createBrowserTools', () => {
       expect(result.content[0].text).toContain('Navigated forward')
     })
 
+    it('accepts a JSON-encoded string array as one command without splitting JavaScript', async () => {
+      const expression = "window.scrollTo(0, 420); document.querySelector('.view.active').id"
+      const calls: string[] = []
+      mockFns.evaluate = async (expr) => { calls.push(expr); return 'view-result' }
+      const result = await executeTool(tools, 'browser_tool', { command: '  ' + JSON.stringify(['evaluate', expression]) + '  ' })
+      expect(result.content[0].text).toContain('view-result')
+      const batch = await executeTool(tools, 'browser_tool', { command: JSON.stringify(['evaluate', expression]) + '; screenshot' })
+      expect(batch.content[0].text).toContain('Screenshot captured')
+      expect(calls).toEqual([expression, expression])
+      for (const command of ['["evaluate", 42]', '["evaluate", "incomplete"', '[["evaluate", "expr"]]', '[]']) {
+        expect((await executeTool(tools, 'browser_tool', { command })).isError).toBe(true)
+      }
+      expect(calls).toHaveLength(2)
+    })
+
+    it('keeps JS string literals in unquoted evaluate expressions and renders undefined', async () => {
+      const calls: string[] = []
+      mockFns.evaluate = async (expr) => { calls.push(expr); return undefined }
+      const result = await executeTool(tools, 'browser_tool', {
+        command: `evaluate document.querySelector('.view.active').click(); evaluate window.scrollTo(0, 420)`,
+      })
+      expect(calls).toEqual(["document.querySelector('.view.active').click()", 'window.scrollTo(0, 420)'])
+      expect(result.content[0].text).toContain('Evaluate result type: undefined')
+      expect(result.isError).not.toBe(true)
+    })
+
     it('routes evaluate command', async () => {
       mockFns.evaluate = async () => ({ key: 'value' })
       const result = await executeTool(tools, 'browser_tool', { command: 'evaluate 1+1' })

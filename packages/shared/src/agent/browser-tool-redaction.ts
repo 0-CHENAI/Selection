@@ -114,7 +114,10 @@ function redactCommandString(command: string, secrets: SecretEntries): string {
     }
     const secret = secretValue(tokens, secrets);
     if (secret === undefined) continue;
-    redacted += command.slice(copied, start) + commandHead(part, tokens, secret.headWords) + secret.placeholder;
+    const replacement = part.startsWith('[')
+      ? JSON.stringify([...tokens.slice(0, secret.headWords), secret.placeholder])
+      : commandHead(part, tokens, secret.headWords) + secret.placeholder;
+    redacted += command.slice(copied, start) + replacement;
     copied = searchFrom;
   }
   return copied === 0 ? command : redacted + command.slice(copied);

@@ -23,7 +23,7 @@ test('host-owned human/scheduler waits remain cancellable without a conflicting 
 
 test('only standalone built-in screenshots get the recoverable bridge deadline', () => {
   const browser = 'mcp__session__browser_tool';
-  for (const command of ['screenshot --png', ['screenshot', '--annotated'], 'screenshot-region --selector "div[data-x=\'a;b\']"']) {
+  for (const command of ['screenshot --png', '["screenshot", "--annotated"]', ['screenshot', '--annotated'], 'screenshot-region --selector "div[data-x=\'a;b\']"']) {
     expect(isScreenshotProxyCall(browser, { command })).toBe(true);
     expect(proxyReplyDeadlineMs(browser, { command })!).toBeGreaterThan(BROWSER_SCREENSHOT_REPLY_TIMEOUT_MS);
     expect(proxyReplyDeadlineMs(browser, { command })!).toBeLessThan(600_000);

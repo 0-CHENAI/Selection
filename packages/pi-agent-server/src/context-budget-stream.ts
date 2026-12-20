@@ -78,6 +78,29 @@ function annotateCodexTextPhase(
 
 const installedRuntimes = new WeakSet<PiModelRuntime>();
 
+const BROWSER_TOOL = 'mcp__session__browser_tool';
+const BROWSER_TOOL_MISSING_SEPARATOR = 'mcp__session_browser_tool';
+
+// Pi looks up exact names before validation and permission hooks. Repair only
+// this known spelling in fresh model output, never by registering an alias or
+// retrying an execution. Keep the streamed UI and the committed call in sync.
+function repairBrowserCall(event: AssistantMessageEvent): AssistantMessageEvent {
+  if (event.type === 'error') return event;
+  const message = event.type === 'done' ? event.message : event.partial;
+  const repairContent = message.content.some(part =>
+    part.type === 'toolCall' && part.name === BROWSER_TOOL_MISSING_SEPARATOR);
+  const updated = repairContent ? {
+    ...message,
+    content: message.content.map(part => part.type === 'toolCall' && part.name === BROWSER_TOOL_MISSING_SEPARATOR
+      ? { ...part, name: BROWSER_TOOL } : part),
+  } : message;
+  if (event.type === 'toolcall_end' && event.toolCall.name === BROWSER_TOOL_MISSING_SEPARATOR) {
+    return { ...event, partial: updated, toolCall: { ...event.toolCall, name: BROWSER_TOOL } };
+  }
+  if (!repairContent) return event;
+  return event.type === 'done' ? { ...event, message: updated } : { ...event, partial: updated };
+}
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -141,6 +164,7 @@ export function createContextBudgetedStream(
 ): AssistantMessageEventStream {
   // Keep Agent.state.tools intact: old short-name tool calls must still execute.
   const activeToolNames = new Set(getCurrentTools(normalizeContext(context).messages).map(tool => tool.name));
+  const canRepairBrowserCall = activeToolNames.has(BROWSER_TOOL) && !activeToolNames.has(BROWSER_TOOL_MISSING_SEPARATOR);
   const hiddenAliases = new Set<string>(PI_SESSION_TOOL_SHORT_NAME_ALIASES.filter(
     alias => activeToolNames.has(`mcp__session__${alias}`),
   ));
@@ -249,9 +273,10 @@ export function createContextBudgetedStream(
           for await (const rawEvent of stream) {
             if (rawEvent.type === 'done') { outcome = 'success'; terminalUsage = rawEvent.message.usage; }
             if (rawEvent.type === 'error') { outcome = rawEvent.reason === 'aborted' ? 'cancelled' : 'error'; terminalUsage = rawEvent.error.usage; }
-            const phasedEvent = model.api === 'openai-codex-responses'
+            const annotated = model.api === 'openai-codex-responses'
               ? annotateCodexTextPhase(rawEvent, pendingCodexTextPhases, codexTextPhases)
               : rawEvent;
+            const phasedEvent = canRepairBrowserCall ? repairBrowserCall(annotated) : annotated;
             if ('partial' in phasedEvent) lastPartial = phasedEvent.partial;
             const event = phasedEvent.type === 'error' ? { ...phasedEvent, error: withDiagnostic(phasedEvent.error) } : phasedEvent;
             if (attempt > 0 || emittedIrreversibleOutput) {

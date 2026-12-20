@@ -640,6 +640,7 @@
   "chat.titlePlaceholder": "Bez tytułu",
   "chat.tokensUsed": "Użyto {{displayCount}} tokenów",
   "chat.turnCancelled": "Anulowane",
+  "chat.turnFailed": "Wykonanie nie powiodło się",
   "chat.usage.cacheRead": "Odczyt z pamięci podręcznej",
   "chat.usage.cost": "Koszt",
   "chat.usage.currentTurn": "Bieżące zadanie użytkownika",

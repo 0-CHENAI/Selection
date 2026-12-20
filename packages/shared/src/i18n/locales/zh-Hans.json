@@ -640,6 +640,7 @@
   "chat.titlePlaceholder": "无标题",
   "chat.tokensUsed": "{{displayCount}} 个令牌已使用",
   "chat.turnCancelled": "已取消",
+  "chat.turnFailed": "执行失败",
   "chat.usage.cacheRead": "缓存读取",
   "chat.usage.cost": "费用",
   "chat.usage.currentTurn": "当前用户任务",

@@ -29,6 +29,13 @@ function loginPage(passwordRef: string): BrowserPaneFns {
   } as unknown as BrowserPaneFns;
 }
 
+it('redacts a password in a JSON-encoded argument array using the execution grammar', async () => {
+  const command = JSON.stringify(['fill', '@e2', 'a;b c']) + '; click @e3';
+  const { output } = await executeBrowserToolCommand({ command, fns: loginPage('@e2'), sessionId: 'test' });
+  const input = redactBrowserPasswordFills('mcp__session__browser_tool', { command }, output);
+  expect(input?.command).toBe(JSON.stringify(['fill', '@e2', '[password: 5 characters]']) + '; click @e3');
+});
+
 describe('passwordFillRefs', () => {
   it('reads the refs from plain runtime output', () => {
     const output = 'Filled password field @e19 (12 characters)\nActive element before: body\nActive element after: input';

@@ -70,6 +70,36 @@ const overflowText =
   'This model maximum context length is 262144 tokens. However, you requested 214575 output tokens and your prompt contains at least 47570 input tokens. (context_length_exceeded)';
 
 describe('createContextBudgetedStream', () => {
+  it('repairs only the missing browser namespace separator in new calls, including streamed events', async () => {
+    const name = 'mcp__session__browser_tool';
+    const typo = 'mcp__session_browser_tool';
+    const call = { type: 'toolCall' as const, name: typo, id: 'call-1', arguments: { command: 'scroll down 700' } };
+    const other = { ...call, id: 'call-2', name: 'mcp__external_browser_tool' };
+    const partial = { ...message('toolUse'), content: [call, other] };
+    const tool = { name, description: 'Browser', parameters: { type: 'object' as const, properties: {} } };
+    const run = (context: Context) => createContextBudgetedStream(() => eventsStream([
+      { type: 'toolcall_start', contentIndex: 0, partial },
+      { type: 'toolcall_delta', contentIndex: 0, partial, delta: '{}' },
+      { type: 'toolcall_end', contentIndex: 0, partial, toolCall: call },
+      { type: 'done', reason: 'toolUse', message: partial },
+    ]), model, context);
+    const stream = run({ messages: [{ role: 'system', content: '', toolsAdded: [tool], timestamp: 0 }] });
+    const expected = { ...call, name };
+    for (const event of await collect(stream)) {
+      if ('partial' in event) expect(event.partial.content).toEqual([expected, other]);
+      if (event.type === 'toolcall_end') expect(event.toolCall).toEqual(expected);
+    }
+    expect((await stream.result()).content).toEqual([expected, other]);
+    expect(call.name).toBe(typo);
+    for (const context of [
+      emptyContext,
+      { tools: [tool, { ...tool, name: typo }], messages: [] },
+      { tools: [tool], messages: [{ role: 'system' as const, content: '', timestamp: 1, toolsRemoved: [tool] }] },
+    ]) {
+      expect((await run(context).result()).content).toEqual([call, other]);
+    }
+  });
+
   it('preserves the early Codex response phase so text deltas can stream immediately', async () => {
     const codexModel = {
       ...model,
@@ -423,4 +453,51 @@ it('executes legacy aliases through the real Agent registry after hiding their s
   expect(executed).toEqual(['call_llm']);
   expect(agent.state.tools).toHaveLength(2);
   expect(agent.state.messages.some(m => m.role === 'toolResult' && m.toolName === 'call_llm' && !m.isError)).toBe(true);
+});
+
+it.each([true, false])('keeps Pi validation, approval and the unknown-tool guard intact (browser enabled: %s)', async enabled => {
+  const { Agent } = await import('@earendil-works/pi-agent-core');
+  const { Type } = await import('@sinclair/typebox');
+  const { installUnknownToolGuard } = await import('./unknown-tool-guard');
+  const name = 'mcp__session__browser_tool';
+  const approvals: string[] = [];
+  const executions: string[] = [];
+  const commands = ['evaluate "window.scrollTo(0, 760)"', 'screenshot', 'scroll down 700'];
+  let requests = 0;
+  const agent = new Agent({
+    initialState: { model, tools: enabled ? [{
+      name, label: name, description: 'Browser', parameters: Type.Object({ command: Type.String() }),
+      execute: async (_id, args) => {
+        executions.push(args.command);
+        return { content: [{ type: 'text' as const, text: 'ok' }], details: {} };
+      },
+    }] : [] },
+    beforeToolCall: async ({ toolCall }) => {
+      approvals.push(toolCall.name);
+      return toolCall.id === '1' ? { block: true, reason: 'Permission denied' } : undefined;
+    },
+    streamFn: (_model, context) => createContextBudgetedStream(() => {
+      const step = requests++;
+      const reason = step <= commands.length ? 'toolUse' : 'stop';
+      const result = message(reason);
+      if (reason === 'toolUse') result.content = [{
+        type: 'toolCall', name: 'mcp__session_browser_tool', id: String(step),
+        arguments: commands[step] ? { command: commands[step] } : {},
+      }];
+      return eventsStream([{ type: 'done', reason, message: result }]);
+    }, model, context),
+  });
+  installUnknownToolGuard({ agent } as Parameters<typeof installUnknownToolGuard>[0]);
+  await agent.prompt('Continue');
+  const results = agent.state.messages.filter(m => m.role === 'toolResult');
+  expect(approvals).toEqual(enabled ? [name, name, name] : []);
+  expect(executions).toEqual(enabled ? [commands[0], commands[2]] : []);
+  if (enabled) {
+    expect(results.map(m => m.isError)).toEqual([false, true, false, true]);
+    expect(results.every(m => m.toolName === name)).toBe(true);
+    expect(agent.state.messages.at(-1)).toMatchObject({ stopReason: 'stop' });
+  } else {
+    expect(requests).toBe(3);
+    expect(agent.state.messages.at(-1)).toMatchObject({ stopReason: 'error', errorMessage: expect.stringContaining('已停止重复调用') });
+  }
 });

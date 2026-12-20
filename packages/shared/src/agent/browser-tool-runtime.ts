@@ -447,6 +447,26 @@ export function splitBatchCommands(input: string): string[] {
 }
 
 export function tokenizeCommand(input: string): string[] {
+  // A provider may serialize the array form inside a CLI batch. Parse one
+  // complete command at a time so JS semicolons stay inside the expression.
+  if (input.startsWith('[')) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(input);
+    } catch {
+      throw new Error('Invalid browser_tool command array. Expected a JSON array of strings.');
+    }
+    if (!Array.isArray(parsed) || !parsed.length || !parsed.every(part => typeof part === 'string')) {
+      throw new Error('Expected a non-empty browser_tool command array of strings.');
+    }
+    return parsed;
+  }
+
+  // Preserve JavaScript quotes in raw expressions like querySelector('.view').
+  // Fully quoted CLI arguments still use the normal escaping rules below.
+  const evaluate = input.match(/^evaluate\s+([^'"\s][\s\S]*)$/i);
+  if (evaluate) return ['evaluate', evaluate[1]!];
+
   const tokens: string[] = [];
   let current = '';
   let tokenStarted = false;
@@ -654,8 +674,9 @@ export function isStandaloneBrowserScreenshot(command: unknown): boolean {
     verb = command[0];
   } else if (typeof command === 'string') {
     try {
-      if (splitBatchCommands(command).length !== 1) return false;
-      verb = tokenizeCommand(command.trim())[0];
+      const commands = splitBatchCommands(command);
+      if (commands.length !== 1) return false;
+      verb = tokenizeCommand(commands[0]!)[0];
     } catch {
       return false;
     }
@@ -688,7 +709,7 @@ export async function executeBrowserToolCommand(args: {
     return executeBatchCommands({ ...args, commands });
   }
 
-  return executeSingleCommand(args);
+  return executeSingleCommand({ ...args, command: commands[0] ?? trimmed });
 }
 
 async function executeBatchCommands(args: {
@@ -1667,7 +1688,7 @@ async function executeSingleCommand(args: {
       rendered = result;
     } else {
       try {
-        rendered = JSON.stringify(result, null, 2);
+        rendered = JSON.stringify(result, null, 2) ?? String(result);
       } catch {
         rendered = String(result);
       }
