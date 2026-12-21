@@ -449,6 +449,45 @@ describe('explicit answer delivery lifecycle (#330)', () => {
     expect(managed.messages.filter(message => message.content === '可交付正文')).toHaveLength(1)
   })
 
+  it('recalls a nested delivery on revision even without a Markdown link and protects the original', async () => {
+    const folder = join(root, '会议准备')
+    const output = join(folder, '输出文件')
+    mkdirSync(output, { recursive: true })
+    const name = '会议纪要 100%.docx'
+    const original = join(folder, name)
+    const file = join(output, name)
+    writeFileSync(original, 'original')
+    managed.workingDirectory = folder
+    managed.permissionMode = 'allow-all'
+    install(async function* (index) {
+      if (index === 1) writeFileSync(file, 'first')
+      if (index === 2) {
+        const authorize = (path: string) => (manager as any).authorizeSessionOfficeWritePath(managed, path)
+        await expect(authorize(name)).rejects.toThrow('absolute path')
+        const target = await authorize(realpathSync(file))
+        writeFileSync(target, 'second')
+      }
+      await control!.submit({ ...submission, markdown: '已完成会议纪要。' })
+      yield { type: 'complete' }
+    })
+    await manager.sendMessage(managed.id, '在输出文件下生成会议纪要')
+    await manager.sendMessage(managed.id, '修订刚才的纪要')
+    expect(prompts[0]).not.toContain('<recent_deliverables>')
+    expect(prompts[1]).toContain(JSON.stringify(realpathSync(file)))
+    expect(prompts[1]).not.toContain(JSON.stringify(realpathSync(original)))
+    expect(readFileSync(original, 'utf8')).toBe('original')
+    expect(readFileSync(file, 'utf8')).toBe('second')
+    const answers = managed.messages.filter(m => m.answerCommitted)
+    expect(answers[1]?.artifactVersions).toEqual([expect.objectContaining({
+      artifactId: answers[0]?.artifactVersions?.[0]?.artifactId, change: 'modified', ordinal: 2,
+    })])
+    expect(managed.messages.findLast(m => m.role === 'user')?.content).toBe('修订刚才的纪要')
+    managed.workingDirectory = join(root, 'other')
+    mkdirSync(managed.workingDirectory)
+    await manager.sendMessage(managed.id, '开始新任务')
+    expect(prompts[2]).not.toContain('<recent_deliverables>')
+  })
+
   it('records ordinary chat file edits and publishes the same snapshot identity as the saved answer', async () => {
     const file = join(root, 'report.html')
     writeFileSync(file, 'before')

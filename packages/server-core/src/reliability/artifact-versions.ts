@@ -506,9 +506,12 @@ export class ArtifactVersions {
     // Assign legacy ordinals in memory; ordinary reads never rewrite history.
     return normalizeVersionOrdinals(record)
   }
-  hasCurrentFile(id: string): boolean {
+  readCurrentFile(id: string): ArtifactRecord | undefined {
     const record = this.read(id)
-    return existsSync(record.path) && isCurrentFile(record)
+    return existsSync(record.path) && isCurrentFile(record) ? record : undefined
+  }
+  hasCurrentFile(id: string): boolean {
+    return !!this.readCurrentFile(id)
   }
   /** Resolve historical message references without trusting the link text or current path. */
   versionSourceRunIds(versionIds: readonly string[]): Map<string, string | undefined> {

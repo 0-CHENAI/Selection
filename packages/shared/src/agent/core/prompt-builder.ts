@@ -12,6 +12,7 @@
  * - Format user preferences for prompt injection
  */
 
+import { relative } from 'node:path';
 import { isLocalMcpEnabled } from '../../workspaces/storage.ts';
 import { formatPreferencesForPrompt } from '../../config/preferences.ts';
 import { formatSessionState } from '../mode-manager.ts';
@@ -155,7 +156,7 @@ export class PromptBuilder {
    * Pure and idempotent: holds no one-shot state, so it is safe to call any
    * number of times per turn.
    */
-  buildStableContextParts(): string[] {
+  buildStableContextParts(shellCwd?: string): string[] {
     const parts: string[] = [];
 
     // Workspace capabilities
@@ -170,7 +171,7 @@ export class PromptBuilder {
     }
 
     // Working directory context
-    const workingDirContext = this.getWorkingDirectoryContext();
+    const workingDirContext = this.getWorkingDirectoryContext(shellCwd);
     if (workingDirContext) {
       parts.push(workingDirContext);
     }
@@ -219,16 +220,17 @@ export class PromptBuilder {
   /**
    * Get working directory context for prompt injection.
    */
-  getWorkingDirectoryContext(): string | null {
+  getWorkingDirectoryContext(shellCwd = this.config.session?.sdkCwd): string | null {
     const sessionId = this.config.session?.id;
-    const effectiveWorkingDir = this.config.session?.workingDirectory ??
-      (sessionId ? getSessionPath(this.workspaceRootPath, sessionId) : undefined);
-    const isSessionRoot = !this.config.session?.workingDirectory && !!sessionId;
+    const sessionRoot = sessionId ? getSessionPath(this.workspaceRootPath, sessionId) : undefined;
+    const effectiveWorkingDir = this.config.session?.workingDirectory || sessionRoot;
+    // Selecting "none" persists the session path to keep workspace defaults from taking over on reload.
+    const isSessionRoot = !!sessionRoot && !!effectiveWorkingDir && relative(sessionRoot, effectiveWorkingDir) === '';
 
     return getWorkingDirectoryContext(
-      effectiveWorkingDir,
+      isSessionRoot ? sessionRoot : effectiveWorkingDir,
       isSessionRoot,
-      this.config.session?.sdkCwd
+      shellCwd
     );
   }
 

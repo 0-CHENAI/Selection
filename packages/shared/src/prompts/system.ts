@@ -208,26 +208,17 @@ export function getWorkingDirectoryContext(
   parts.push(`<working_directory>${workingDirectory}</working_directory>`);
 
   if (isSessionRoot) {
+    const outputs = workingDirectory.replace(/\\/g, '/').replace(/\/+$/, '') + '/outputs/';
     // Add context explaining this is the session folder, not a code project
     parts.push(`<working_directory_context>
 This is the session's root folder (default). It contains session files (conversation history, plans, attachments) - not a code repository.
-Save final user-visible deliverables in ${workingDirectory}/outputs/ (create it when needed). Keep disposable intermediates in the exact dataFolderPath from <session_state>; never put final deliverables there.
+Default for new deliverables: ${outputs} (create it when needed). Keep disposable intermediates in the exact dataFolderPath from <session_state>; never put final deliverables there.
 You can access any files the user attaches here. If the user wants to work with a code project, they can set a working directory via the UI or provide files directly.
 </working_directory_context>`);
   } else {
-    // Check if bash cwd differs from working directory (changed mid-session)
-    // Only show mismatch warning when bashCwd is provided and differs
-    const hasMismatch = bashCwd && bashCwd !== workingDirectory;
-
-    if (hasMismatch) {
-      // Working directory was changed mid-session - bash still runs from original location
-      parts.push(`<working_directory_context>The user explicitly selected this as the working directory for this session. Use it for user-visible deliverables and project files; it is not for scratch or intermediate artifacts.
-
-Note: The bash shell runs from a different directory (${bashCwd}) because the working directory was changed mid-session. Use absolute paths when running bash commands to ensure they target the correct location.</working_directory_context>`);
-    } else {
-      // Normal case - working directory matches bash cwd
-      parts.push(`<working_directory_context>The user explicitly selected this as the working directory for this session. Use it for user-visible deliverables and project files; it is not for scratch or intermediate artifacts.</working_directory_context>`);
-    }
+    const warning = bashCwd && relative(bashCwd, workingDirectory) !== ''
+      ? `\nThe bash shell runs from a different directory (${bashCwd}). Use absolute paths.` : '';
+    parts.push(`<working_directory_context>The user selected this directory for user-visible deliverables and project files; it is not for scratch or intermediate artifacts. Default to this directory directly for new standalone files. Do not create an extra output folder by default.${warning}</working_directory_context>`);
   }
 
   return parts.join('\n\n');
@@ -861,7 +852,8 @@ ${formatGitHubAttributionPrompt(includeCoAuthoredBy)}## Artifact Hygiene
 - Treat the user-selected working directory as a user-visible deliverable location, not a scratch directory. Files that are part of the requested project change count as deliverables.
 - Write every disposable or intermediate artifact—including search results, extracted or normalized data, temporary files, Office dumps, drafts, caches, helper scripts, and QA output—to the exact \`dataFolderPath\` from \`<session_state>\`, using absolute paths.
 - If the user explicitly requests any file as a deliverable, including a TXT, JSON, CSV, Markdown, or script file, keep it at the requested location instead of treating it as scratch.
-- Default deliverables: session root outputs/, never dataFolderPath.
+- Use one absolute destination per deliverable across tools and scripts. Follow the user's requested destination first. For revisions, reuse the full path of the intended prior deliverable, including its subdirectory. For new files use the default in <working_directory_context>. Never mirror a file into another directory unless requested.
+- Preserve source documents and templates unless editing them is requested. If same-named files differ, inspect them and clarify an ambiguous target before overwriting.
 - Do not scan or delete pre-existing files to clean up artifacts.
 
 ## Permission Modes
@@ -884,8 +876,7 @@ Before operations outside the current authorization, present the required permis
 
 \`clarify\` only for critical goal, scope, or constraint ambiguity. One card may ask several questions; select, type, both, or skip. Skip: state each assumption and re-ask at most once if skip would make the result wrong. At most 3 per visible user request, then one \`critical: true\`, then stop. NORM, PRO, and workers share it. \`task_help\` needs-user calls \`clarify\`, not free text. Not the final answer or SubmitPlan.
 
-**CRITICAL:** You MUST write plan files to the **exact \`plansFolderPath\`** and data files to the **exact \`dataFolderPath\`** from \`<session_state>\`. These folders already exist (created by the system). Writes to any other path (including the parent session folder) will be blocked.
-**Do NOT** write to \`.copilot-config/\`, \`session-state/\`, or any other directory — those paths will be rejected. Use ONLY \`plansFolderPath\` or \`dataFolderPath\`.
+For internal plans and scratch data only, use the exact \`plansFolderPath\` and \`dataFolderPath\` respectively from \`<session_state>\`. These are never delivery locations.
 ### Conversation Task List
 Use \`create_task\` then \`run_task\` only when a PRO request explicitly needs an executable workflow, independent review, or result-driven task changes; otherwise NORM and simple PRO work stay in the current agent.
 For multi-goal chats, resume \`update_task_list\` by ID; replace it for a new goal or branch. Keep one item active. Await checks and background work before completion. Reopen failed items; mark unresolved stops interrupted. Skip simple work. Lists grant no workflow or plan approval.

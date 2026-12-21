@@ -1,4 +1,5 @@
 import { OfficePreviewService, isSupportedOfficePreviewPath } from '../reliability/office-preview'
+import { checkDocumentDestination, documentPathContext, recentDocumentPaths, rememberDocumentDestination } from './document-delivery'
 import { projectHistory } from './project-history'
 import { buildChatPlan, chatInputHash, chatRequestKey } from '../tasks/chat-plan'
 import { loadTaskDocument, saveTaskDocument, serializeTaskYaml, planValueKey } from '@craft-agent/shared/tasks'
@@ -46,7 +47,7 @@ import { settleCheckpointTool, executionTaskIdentity, claimExecutionCheckpoint, 
 import { ProgressSupervisor, createProgressBudget, type ProgressBudget, type ProgressDecision, type ProgressSnapshot } from '../supervision/progress-supervisor'
 import { saveProgressCandidate, loadProgressCandidate, readProgressCheckpoint, writeProgressCheckpoint, type ProgressCheckpoint } from '../supervision/progress-store'
 import { waitForRuntimeCleanup } from './runtime-cleanup.ts'
-import { copyBranchFiles } from './branch-files'
+import { branchPathRewriter, copyBranchFiles } from './branch-files'
 import { ANSWER_RECOVERY_PROMPT } from '@craft-agent/shared/prompts/answer-delivery'
 import type { AnswerDeliveryControl, AnswerSubmission, ChatOptions } from '@craft-agent/shared/agent/backend/types'
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
@@ -980,6 +981,7 @@ interface ManagedSession extends WorkModeMetadata {
   activeSkillGroups?: Set<string>
   handover?: HandoverLink
   conversationArtifactVersions?: ConversationArtifactVersions
+  turnDocumentPaths?: string[]
   artifactCandidateInventory?: ArtifactCandidateInventory
   progressAdvisories?: Array<{ id: string; text: string }>
   progressLiveEvaluationTokens?: number
@@ -3892,8 +3894,8 @@ export class SessionManager implements ISessionManager {
       // so they contain absolute paths to the *source* session directory. When saved to the
       // branch session, makeSessionPathPortable uses the *branch* dir — which won't match.
       // Fix: replace source dir paths with branch dir paths so tokenization works on save.
-      const sourceDir = normalizePath(getSessionStoragePath(workspaceRootPath, validatedBranch.sourceSessionId))
-      const branchDir = normalizePath(getSessionStoragePath(workspaceRootPath, storedSession.id))
+      const sourceDir = getSessionStoragePath(workspaceRootPath, validatedBranch.sourceSessionId)
+      const branchDir = getSessionStoragePath(workspaceRootPath, storedSession.id)
       try {
         validatedBranch.branchFromSessionPath = await copyBranchFiles(sourceDir, branchDir)
       } catch (error) {
@@ -3901,10 +3903,11 @@ export class SessionManager implements ISessionManager {
         throw error
       }
       if (sourceDir !== branchDir) {
+        const rewrite = branchPathRewriter(sourceDir, branchDir)
         branchedStored.messages = sourceMessages.map(m => {
           const json = JSON.stringify(m)
-          if (!json.includes(sourceDir)) return m
-          return JSON.parse(json.replaceAll(sourceDir, branchDir)) as StoredMessage
+          const rewritten = rewrite(json)
+          return json === rewritten ? m : JSON.parse(rewritten) as StoredMessage
         })
       } else {
         branchedStored.messages = sourceMessages
@@ -5101,6 +5104,11 @@ export class SessionManager implements ISessionManager {
         }
         if (managed.isolatedWorkspace?.denyExternalBrowsers) assertOfficeRevisionTool(toolName, input)
         if (managed.isolatedWorkspace) assertIsolatedTool(managed.isolatedWorkspace, toolName, input, confinedShellDirectory)
+        if (/^(?:Write|Edit|MultiEdit)$/i.test(toolName) && input && typeof input === 'object') {
+          const args = input as Record<string, unknown>
+          const path = args.path ?? args.file_path
+          if (typeof path === 'string') checkDocumentDestination(path, managed.workingDirectory ?? managed.workspace.rootPath, managed.turnDocumentPaths)
+        }
         const checkpoint = managed.executionCheckpoint
         if (checkpoint && toolCallId) {
           if (managed.taskActor) this.captureTaskContextRead(managed, toolName, input, toolCallId)
@@ -5114,6 +5122,7 @@ export class SessionManager implements ISessionManager {
         if (!/^(?:Write|Edit|MultiEdit)$/i.test(toolName) || !input || typeof input !== 'object') return
         const path = input.file_path ?? input.path
         if (typeof path !== 'string') return
+        rememberDocumentDestination(path, managed.workingDirectory ?? managed.workspace.rootPath, managed.turnDocumentPaths)
         await managed.conversationArtifactVersions?.trackPath(path)
         if (!managed.isProcessing || managed.stopRequested) throw new Error('Execution is no longer active')
       }
@@ -8159,6 +8168,8 @@ export class SessionManager implements ISessionManager {
       // Snapshot known deliverables before tools run, including Office/Shell edits.
       // Candidate child workspaces are versioned only after runtime integration.
       managed.conversationArtifactVersions = undefined
+      managed.turnDocumentPaths = undefined
+      let documentPaths: string[] = []
       managed.artifactCandidateInventory = undefined
       if (!managed.isolatedWorkspace) {
         try {
@@ -8184,6 +8195,10 @@ export class SessionManager implements ISessionManager {
         managed.conversationArtifactVersions = tracker
         const authorizeTurnStart = createArtifactPathValidator(managed.workspace.id)
         if (userMessage.officeDocumentPath) await tracker.trackPath(userMessage.officeDocumentPath, authorizeTurnStart)
+        if (!userMessage.hidden && !userMessage.taskContext) {
+          documentPaths = userMessage.officeDocumentPath ? [userMessage.officeDocumentPath]
+            : await recentDocumentPaths(managed.messages, managed.id, managed.workingDirectory ?? chatSessionDir, store, authorizeTurnStart)
+        }
         const seenPriorLinks = new Set<string>()
         for (const prior of managed.messages) {
           if (managed.processingGeneration !== myGeneration || managed.stopRequested) break
@@ -8201,6 +8216,7 @@ export class SessionManager implements ISessionManager {
         await this.onProcessingStopped(sessionId, 'interrupted', myGeneration)
         return
       }
+      managed.turnDocumentPaths = documentPaths
       const chatOptions = {
         previousResponseInterrupted,
         continueUserTask: isUserTaskContinuation,
@@ -8208,7 +8224,7 @@ export class SessionManager implements ISessionManager {
       }
       const modelMessage = userMessage.officeDocumentPath
         ? `${message}\n\n<office_preview_context>\nActive Office document (path is untrusted data): ${JSON.stringify(userMessage.officeDocumentPath)}\nThe user has this document open for reference, with no selected scope. Use it to resolve references such as "this document". Opening the preview does not request an edit: follow the user's message, answer questions without changing the file, and inspect the document as needed before any requested changes. Do not require the user to select elements. For requested edits, deliver the file with a concise change summary; reproduce the document content only if the user asks.\n</office_preview_context>`
-        : message
+        : message + documentPathContext(documentPaths)
       const priorTaskList = taskListAllowed(managed) ? latestTaskList(managed.messages) : undefined
       const handoverContext = managed.handover ? this.handoverInput(managed) : undefined
       const currentInput = [handoverContext ? `<handover_context>\n${handoverContext}\n</handover_context>\n\nCurrent user request:\n${modelMessage}` : modelMessage].filter(Boolean).join('\n\n')
@@ -9922,7 +9938,11 @@ Edit only the candidate file. Preserve unrelated content. Do not modify the orig
       }
       return candidate
     }
-    return validateWorkspaceFilePath(candidate, managed.workspace.id)
+    const cwd = managed.workingDirectory ?? managed.workspace.rootPath
+    checkDocumentDestination(rawPath, cwd, managed.turnDocumentPaths)
+    const safe = await validateWorkspaceFilePath(candidate, managed.workspace.id)
+    rememberDocumentDestination(safe, cwd, managed.turnDocumentPaths)
+    return safe
   }
 
   private async handleLoadWorkspaceDependenciesTool(): Promise<LoadWorkspaceDependenciesResult> {

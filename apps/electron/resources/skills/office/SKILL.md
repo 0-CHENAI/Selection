@@ -24,4 +24,6 @@ Call `load_workspace_dependencies` for Selection's offline Python (`python-pptx`
 - **Excel**: Edit existing workbooks via `openpyxl.load_workbook(path)` (never `pandas.DataFrame.to_excel()`, which wipes sheets/formulas/charts). Apply clean `numFmt`, column widths, wrap text, freeze panes, and `fitToWidth` print setup. Run `document_recalculate` after formula edits to verify 0 errors and key totals, and `document_render` when checking visual/print layout.
 
 ## Delivery
-- Preserve user originals unless asked to overwrite; keep scripts/scratch in session `data/` and save final deliverables to the target path.
+- Choose one absolute target per deliverable. Honor explicit destinations first. For revisions, inspect the intended prior file and reuse its full path, including any subdirectory. For new files follow `<working_directory_context>`.
+- Pass that same absolute target to Python saves, native tools and final links. Never save a basename in the shell directory and then copy it to the destination. Keep scripts, drafts and QA files in `dataFolderPath`.
+- Preserve user originals and templates unless asked to edit them. Create an additional copy only on request.

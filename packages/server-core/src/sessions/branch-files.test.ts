@@ -2,7 +2,15 @@ import { afterEach, expect, it } from 'bun:test'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { copyBranchFiles } from './branch-files'
+import { branchPathRewriter, copyBranchFiles } from './branch-files'
+
+it('remaps native Windows document paths and portable Markdown links together', () => {
+  const rewrite = branchPathRewriter('C:\\会话\\旧', 'C:\\会话\\新')
+  const json = JSON.stringify({ path: 'C:\\会话\\旧\\outputs\\纪要.docx', link: '[纪要](C:/会话/旧/outputs/纪要.docx)' })
+  expect(JSON.parse(rewrite(json))).toEqual({
+    path: 'C:\\会话\\新\\outputs\\纪要.docx', link: '[纪要](C:/会话/新/outputs/纪要.docx)',
+  })
+})
 
 const roots: string[] = []
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }) })

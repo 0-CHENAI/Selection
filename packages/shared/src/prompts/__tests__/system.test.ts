@@ -125,6 +125,10 @@ describe('system prompt guidance', () => {
     expect(prompt).toContain('explicitly requests any file as a deliverable')
     expect(prompt).toContain('including a TXT, JSON, CSV, Markdown, or script file')
     expect(prompt).toContain('Do not scan or delete pre-existing files')
+    expect(prompt).toContain('reuse the full path of the intended prior deliverable')
+    expect(prompt).toContain('Never mirror a file into another directory unless requested')
+    expect(prompt).not.toContain('Default deliverables: session root outputs/')
+    expect(prompt).not.toContain('Writes to any other path')
   })
 
   it('separates default session deliverables from scratch files', () => {

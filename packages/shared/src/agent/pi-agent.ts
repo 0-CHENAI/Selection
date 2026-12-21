@@ -3050,7 +3050,8 @@ export class PiAgent extends BaseAgent {
         ? join(this.config.isolatedShellDirectory!, '.qa', 'plans') : getSessionPlansPath(this.config.workspace.rootPath, this._sessionId);
       const dataFolderPath = this.config.isolatedOfficeDocumentPath
         ? join(this.config.isolatedShellDirectory!, '.qa') : undefined;
-      const stableParts = this.promptBuilder.buildStableContextParts();
+      // Pi respawns on folder changes. sdkCwd can still point at the old transcript directory.
+      const stableParts = this.promptBuilder.buildStableContextParts(this.resolvedCwd());
       stableParts.push(buildPiExecutionScope(this.config.session, this._sessionId));
       const volatileParts = this.promptBuilder.buildVolatileContextParts(
         {
