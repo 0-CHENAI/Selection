@@ -1,14 +1,22 @@
 import { lstatSync, realpathSync } from 'node:fs'
-import { basename, isAbsolute, normalize, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path'
 import type { Message } from '@craft-agent/core'
 import { isArtifactCardPath } from '@craft-agent/shared/utils/artifact-links'
 import type { ArtifactVersions } from '../reliability/artifact-versions'
+import { canonicalPath } from '../reliability/artifact-candidate-inventory'
 import { inside } from '../reliability/isolated-workspace'
 
 // Bound both version lookups and prompt size for sessions with large batches.
 const MAX_LOOKUPS = 24
 const MAX_PATHS = 12
 const MAX_PATH_CHARS = 3000
+const nativeRealpath = realpathSync.native ?? realpathSync
+
+function matchesAuthorizedFile(path: string, safe: string): boolean {
+  if (relative(path, safe) === '') return true
+  // A short Windows path can name the same file. Do not follow a replacement file symlink.
+  return process.platform === 'win32' && lstatSync(path).isFile() && relative(nativeRealpath(path), safe) === ''
+}
 
 /** Only offer live destinations from this conversation. Never search the disk by filename. */
 export async function recentDocumentPaths(
@@ -29,13 +37,14 @@ export async function recentDocumentPaths(
       seen.add(ref.artifactId)
       if (ref.change === 'deleted' || !isAbsolute(ref.path) || !isArtifactCardPath(ref.path)) continue
       try {
-        root ??= realpathSync(directory)
-        if (!inside(root, ref.path)) continue
+        // Match fs/promises.realpath used by authorization, including Windows 8.3 aliases.
+        root ??= nativeRealpath(directory)
+        if (!inside(root, ref.path) && !inside(directory, ref.path)) continue
         const safe = await authorize(ref.path)
-        if (!inside(root, safe) || relative(ref.path, safe) !== '' || !lstatSync(safe).isFile()) continue
+        if (!inside(root, safe) || !lstatSync(safe).isFile() || !matchesAuthorizedFile(ref.path, safe)) continue
         if (safe.length > remaining || paths.has(safe)) continue
         const record = store.readCurrentFile(ref.artifactId)
-        if (!record || record.currentVersion !== ref.versionId || relative(record.path, safe) !== '') continue
+        if (!record || record.currentVersion !== ref.versionId || !matchesAuthorizedFile(record.path, safe)) continue
         const run = record.lastRestore?.versionId === ref.versionId ? record.lastRestore.sourceRunId
           : record.versions.find(v => v.id === ref.versionId)?.sourceRunId
         if (!run?.startsWith(sessionId + '/')) continue
@@ -56,8 +65,9 @@ export function documentPathContext(paths: readonly string[]): string {
 /** Reserve an approved nested destination for later tools in this turn, before the next history snapshot. */
 export function rememberDocumentDestination(rawPath: string, cwd: string, paths?: string[]): void {
   if (!paths || !isArtifactCardPath(rawPath)) return
-  const path = resolve(cwd, rawPath)
-  if (inside(cwd, path) && relative(cwd, path) !== basename(path) && !paths.includes(path)) paths.push(path)
+  const root = canonicalPath(cwd)
+  const path = canonicalPath(resolve(cwd, rawPath))
+  if (inside(root, path) && relative(root, path) !== basename(path) && !paths.includes(path)) paths.push(path)
 }
 
 /** A bare name resolves against the tool cwd. Ask the tool for an explicit target instead of redirecting a write. */
@@ -65,9 +75,10 @@ export function checkDocumentDestination(rawPath: string, cwd: string, paths?: r
   if (!paths?.length || isAbsolute(rawPath) || !isArtifactCardPath(rawPath)) return
   const name = normalize(rawPath)
   if (basename(name) !== name) return
-  const target = resolve(cwd, name)
+  const root = canonicalPath(cwd)
+  const target = join(root, name)
   const conflicts = paths.some(path =>
-    relative(resolve(cwd, basename(path)), target) === '' && relative(path, target) !== '')
+    relative(join(root, basename(path)), target) === '' && relative(canonicalPath(dirname(path)), root) !== '')
   if (conflicts) {
     throw new Error('A recent document with this filename lives in a different directory. Retry with the absolute path of the intended document or the explicitly requested new destination.')
   }

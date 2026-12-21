@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ArtifactDeliveryRef, Message } from '@craft-agent/core'
@@ -37,9 +38,15 @@ test('only current, accessible deliveries of this conversation are eligible', as
     ]
     const authorize = async (path: string) => {
       if (path === denied.path) throw new Error('denied')
-      return path
+      return realpath(path)
     }
-    expect(await recentDocumentPaths(messages, 'chat', folder, store, authorize)).toEqual([kept.path])
+    const paths = await recentDocumentPaths(messages, 'chat', folder, store, authorize)
+    expect(paths).toEqual([await realpath(kept.path)])
+    expect(() => checkDocumentDestination('纪要.docx', folder, paths)).not.toThrow()
+    expect(() => checkDocumentDestination('纪要.docx', root, paths)).toThrow('absolute path')
+    const reserved: string[] = []
+    rememberDocumentDestination(paths[0]!, root, reserved)
+    expect(reserved).toEqual(paths)
     expect(await recentDocumentPaths(messages, 'chat', join(root, 'versions'), store, authorize)).toEqual([])
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
