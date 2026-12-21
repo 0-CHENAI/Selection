@@ -46,7 +46,12 @@ export function makeSessionPathPortable(jsonLine: string, sessionDir: string): s
  */
 export function expandSessionPath(jsonLine: string, sessionDir: string): string {
   if (!jsonLine.includes(SESSION_PATH_TOKEN)) return jsonLine;
-  return jsonLine.replaceAll(SESSION_PATH_TOKEN, normalizePath(sessionDir));
+  // Native Windows artifact paths keep a JSON-escaped backslash after the
+  // token. Preserve it throughout the path without changing Markdown links.
+  const portable = JSON.stringify(normalizePath(sessionDir)).slice(1, -1);
+  const native = JSON.stringify(sessionDir).slice(1, -1);
+  return jsonLine.replaceAll(SESSION_PATH_TOKEN, (token, offset: number) =>
+    jsonLine.startsWith('\\\\', offset + token.length) ? native : portable);
 }
 
 function normalizePermissionMode(value: unknown): PermissionMode | undefined {

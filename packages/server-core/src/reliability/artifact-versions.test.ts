@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { expect, test } from 'bun:test'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ArtifactVersions } from './artifact-versions'
@@ -606,6 +606,13 @@ test('indexed registry stays consistent across sibling instances and batch regis
     // A corrupt record mid-sync must not leave a partially mutated index behind.
     const badRecord = join(storage, '00000000-0000-4000-8000-000000000000.json')
     writeFileSync(badRecord, '{not-json')
+    if (process.platform === 'win32') {
+      // Reproduce two directory changes within one Windows timestamp tick, even on a slow runner.
+      const stamp = statSync(storage, { bigint: true })
+      const cached = (reader as unknown as { index: { dirMtimeNs: bigint; dirCtimeNs: bigint } }).index
+      cached.dirMtimeNs = stamp.mtimeNs
+      cached.dirCtimeNs = stamp.ctimeNs
+    }
     expect(() => reader.findByPath(moved)).toThrow()
     rmSync(badRecord)
     expect(reader.findByPath(moved)?.id).toBe(initial[0]!.id)

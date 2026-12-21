@@ -116,6 +116,7 @@ export function atomicWrite(path: string, data: string | Buffer, mode = 0o600): 
   finally { if (fd !== undefined) closeSync(fd); if (existsSync(temp)) unlinkSync(temp) }
 }
 const STORE_MUTATION_CACHE_LIMIT = 512
+const RECORD_FILENAME = /^[a-f0-9-]+\.json$/
 const storeMutationGeneration = new Map<string, number>()
 function bumpStoreGeneration(canonicalRoot: string): number {
   const next = (storeMutationGeneration.get(canonicalRoot) ?? 0) + 1
@@ -229,6 +230,19 @@ export class ArtifactVersions {
       idx.byVersionId.set(v.id, { recordId: id, sourceRunId: v.sourceRunId })
     }
   }
+  private indexIsCurrent(index: RegistryIndex, dir: BigIntStats, generation: number): boolean {
+    if (index.dirMtimeNs !== dir.mtimeNs || index.dirCtimeNs !== dir.ctimeNs || index.mutationGen !== generation) return false
+    // Windows can reuse both directory timestamps across consecutive writes.
+    // Check membership without statting every record, once per locked batch.
+    if (process.platform !== 'win32' || this.indexSyncedUnderLock) return true
+    let count = 0
+    for (const name of readdirSync(this.root)) {
+      if (!RECORD_FILENAME.test(name)) continue
+      if (!index.entries.has(name.slice(0, -5))) return false
+      count++
+    }
+    return count === index.entries.size
+  }
   private writeRecord(id: string, record: ArtifactRecord): void {
     const path = this.recordPath(id)
     let indexWasFresh = false
@@ -236,10 +250,7 @@ export class ArtifactVersions {
       try {
         const beforeDirStat = statSync(this.root, { bigint: true })
         const beforeGen = storeMutationGeneration.get(this.canonicalRoot) ?? 0
-        indexWasFresh =
-          this.index.dirMtimeNs === beforeDirStat.mtimeNs
-          && this.index.dirCtimeNs === beforeDirStat.ctimeNs
-          && this.index.mutationGen === beforeGen
+        indexWasFresh = this.indexIsCurrent(this.index, beforeDirStat, beforeGen)
       } catch {
         indexWasFresh = false
       }
@@ -272,12 +283,7 @@ export class ArtifactVersions {
     if (this.index && this.registryLockDepth > 0 && this.indexSyncedUnderLock) return this.index
     const dirStat = statSync(this.root, { bigint: true })
     const gen = storeMutationGeneration.get(this.canonicalRoot) ?? 0
-    if (
-      this.index
-      && this.index.dirMtimeNs === dirStat.mtimeNs
-      && this.index.dirCtimeNs === dirStat.ctimeNs
-      && this.index.mutationGen === gen
-    ) {
+    if (this.index && this.indexIsCurrent(this.index, dirStat, gen)) {
       if (this.registryLockDepth > 0) this.indexSyncedUnderLock = true
       return this.index
     }
@@ -296,7 +302,7 @@ export class ArtifactVersions {
     const present = new Set<string>()
     try {
       for (const entry of readdirSync(this.root)) {
-        if (!/^[a-f0-9-]+\.json$/.test(entry)) continue
+        if (!RECORD_FILENAME.test(entry)) continue
         const id = entry.slice(0, -5)
         present.add(id)
         const filePath = join(this.root, entry)
@@ -506,9 +512,12 @@ export class ArtifactVersions {
     // Assign legacy ordinals in memory; ordinary reads never rewrite history.
     return normalizeVersionOrdinals(record)
   }
-  hasCurrentFile(id: string): boolean {
+  readCurrentFile(id: string): ArtifactRecord | undefined {
     const record = this.read(id)
-    return existsSync(record.path) && isCurrentFile(record)
+    return existsSync(record.path) && isCurrentFile(record) ? record : undefined
+  }
+  hasCurrentFile(id: string): boolean {
+    return !!this.readCurrentFile(id)
   }
   /** Resolve historical message references without trusting the link text or current path. */
   versionSourceRunIds(versionIds: readonly string[]): Map<string, string | undefined> {

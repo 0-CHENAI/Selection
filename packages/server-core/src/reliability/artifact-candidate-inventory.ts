@@ -11,7 +11,7 @@ const nativeRealpathSync = realpathSync.native ?? realpathSync
  * Windows 8.3 short paths (e.g. RUNNER~1) and long paths (runneradmin) agree
  * with `fs/promises.realpath` used by file-access authorization.
  */
-function canonicalPath(path: string): string {
+export function canonicalPath(path: string): string {
   let ancestor = resolve(path)
   const missing: string[] = []
   for (;;) {
