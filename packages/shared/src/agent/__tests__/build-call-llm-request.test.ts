@@ -453,10 +453,10 @@ describe('preExecuteCallLlm vision gate', () => {
 
   it('sends images for a custom-gateway alias that collides with a catalog text-only id', async () => {
     const agent = new TestAgent(createMockBackendConfig({
-      model: 'o3-mini',
+      model: 'codestral-2508',
       runtime: {
         customEndpoint: { api: 'openai-completions' },
-        customModels: ['o3-mini'],
+        customModels: ['codestral-2508'],
       },
     }));
     const seen: LLMQueryRequest[] = [];
@@ -473,16 +473,16 @@ describe('preExecuteCallLlm vision gate', () => {
     });
 
     expect(result.text).toBe('saw the slide');
-    expect(seen[0]?.model).toBe('o3-mini');
+    expect(seen[0]?.model).toBe('codestral-2508');
     expect(seen[0]?.images?.[0]?.mimeType).toBe('image/png');
   });
 
   it('still refuses an explicit off override on a colliding custom-gateway alias', async () => {
     const agent = new TestAgent(createMockBackendConfig({
-      model: 'o3-mini',
+      model: 'codestral-2508',
       runtime: {
         customEndpoint: { api: 'openai-completions' },
-        customModels: [{ id: 'o3-mini', imageSupport: 'off', supportsImages: false }],
+        customModels: [{ id: 'codestral-2508', imageSupport: 'off', supportsImages: false }],
       },
     }));
     agent.queryLlm = async () => ({ text: 'should not run' });
@@ -492,13 +492,13 @@ describe('preExecuteCallLlm vision gate', () => {
     }).preExecuteCallLlm({
       prompt: 'Read the cover slide',
       attachments: [join(TMP_DIR, 'image.png')],
-    })).rejects.toThrow('not supported by "o3-mini"');
+    })).rejects.toThrow('not supported by "codestral-2508"');
   });
 
   it('still skips the same catalog id on a built-in connection', async () => {
     const agent = new TestAgent(createMockBackendConfig({
-      model: 'o3-mini',
-      runtime: { customModels: ['o3-mini'] },
+      model: 'codestral-2508',
+      runtime: { customModels: ['codestral-2508'] },
     }));
     agent.queryLlm = async () => ({ text: 'should not run' });
 
@@ -507,7 +507,7 @@ describe('preExecuteCallLlm vision gate', () => {
     }).preExecuteCallLlm({
       prompt: 'Read the cover slide',
       attachments: [join(TMP_DIR, 'image.png')],
-    })).rejects.toThrow('not supported by "o3-mini"');
+    })).rejects.toThrow('not supported by "codestral-2508"');
   });
 });
 

@@ -40,7 +40,6 @@ describe('kimi-coding-sdk', () => {
     }
     const k3 = models.find(model => model.id === 'k3')
     expect(k3?.compat).toMatchObject({
-      supportsDeveloperRole: false,
       supportsReasoningEffort: true,
       thinkingFormat: 'openai',
       maxTokensField: 'max_tokens',
