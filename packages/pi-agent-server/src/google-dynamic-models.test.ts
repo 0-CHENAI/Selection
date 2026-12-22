@@ -7,7 +7,7 @@ import type { CustomEndpointModelPayload } from '../../shared/src/config/model-i
 import { resolvePiModel } from './model-resolution.ts'
 
 describe('withGoogleModels dynamic native registration', () => {
-  it('resolves live Gemini 4 models not in Pi 1.5.0 snapshot via native google-generative-ai transport', async () => {
+  it('resolves live Gemini 4 models not in Pi 1.11.0 snapshot via native google-generative-ai transport', async () => {
     const runtime = await ModelRuntime.create({
       credentials: new InMemoryCredentialStore(),
       modelsStore: new InMemoryModelsStore(),
@@ -17,14 +17,14 @@ describe('withGoogleModels dynamic native registration', () => {
 
     let configured: CustomEndpointModelPayload[] | undefined = [
       {
-        id: 'pi/gemini-4-neon',
+        id: 'pi/gemini-4-xenon',
         contextWindow: 1_048_576,
         maxTokens: 65_536,
         supportedThinkingLevels: ['low', 'medium', 'high', 'xhigh'],
         thinkingMode: 'levels',
       },
       {
-        id: 'pi/gemini-4-carbon',
+        id: 'pi/gemini-4-krypton',
         contextWindow: 1_048_576,
         maxTokens: 65_536,
       },
@@ -35,29 +35,32 @@ describe('withGoogleModels dynamic native registration', () => {
     const registry = new ModelRegistry(runtime)
 
     // Bundled models remain available alongside live models
+    const neon = resolvePiModel(registry, 'pi/gemini-4-neon', 'google')
+    expect(neon?.api).toBe('google-generative-ai')
+    expect(resolveGoogleThinkingLevel(neon!, 'xhigh')).toBe('xhigh')
     expect(resolvePiModel(registry, 'pi/gemini-4-argon', 'google')?.api).toBe('google-generative-ai')
     expect(resolvePiModel(registry, 'pi/gemini-3.8-flash', 'google')?.api).toBe('google-generative-ai')
 
     // Newly discovered Gemini 4 models resolve on the native google provider
-    const neon = resolvePiModel(registry, 'pi/gemini-4-neon', 'google')
-    expect(neon).toBeDefined()
-    expect(neon!.provider).toBe('google')
-    expect(neon!.api).toBe('google-generative-ai')
-    expect(neon!.contextWindow).toBe(1_048_576)
-    expect(neon!.maxTokens).toBe(65_536)
-    expect(neon!.input).toContain('image')
-    expect(usesGoogleThinkingLevel(neon!)).toBe(true)
-    // xhigh is clamped out for pi-ai 1.5.0's google-shared adapter; low/medium/high work
-    expect((neon!.thinkingLevelMap as Record<string, string | null> | undefined)?.xhigh).toBeNull()
-    expect((neon!.thinkingLevelMap as Record<string, string | null> | undefined)?.off).toBeNull()
-    expect(resolveGoogleThinkingLevel(neon!, 'high')).toBe('high')
-    expect(resolveGoogleThinkingLevel(neon!, 'low')).toBe('low')
+    const xenon = resolvePiModel(registry, 'pi/gemini-4-xenon', 'google')
+    expect(xenon).toBeDefined()
+    expect(xenon!.provider).toBe('google')
+    expect(xenon!.api).toBe('google-generative-ai')
+    expect(xenon!.contextWindow).toBe(1_048_576)
+    expect(xenon!.maxTokens).toBe(65_536)
+    expect(xenon!.input).toContain('image')
+    expect(usesGoogleThinkingLevel(xenon!)).toBe(true)
+    // Dynamic fallback caps unbundled Gemini 4 models at low/medium/high
+    expect((xenon!.thinkingLevelMap as Record<string, string | null> | undefined)?.xhigh).toBeNull()
+    expect((xenon!.thinkingLevelMap as Record<string, string | null> | undefined)?.off).toBeNull()
+    expect(resolveGoogleThinkingLevel(xenon!, 'high')).toBe('high')
+    expect(resolveGoogleThinkingLevel(xenon!, 'low')).toBe('low')
 
     // Lazily sees models added after a runtime config update
-    expect(resolvePiModel(registry, 'pi/gemini-4-hydrogen', 'google')).toBeUndefined()
+    expect(resolvePiModel(registry, 'pi/gemini-4-lithium', 'google')).toBeUndefined()
     configured = [
       ...configured,
-      'pi/gemini-4-hydrogen',
+      'pi/gemini-4-lithium',
       {
         id: 'pi/gemini-4-plain',
         thinkingMode: 'unsupported',
@@ -69,9 +72,9 @@ describe('withGoogleModels dynamic native registration', () => {
         supportsImages: false,
       },
     ]
-    const hydrogen = resolvePiModel(registry, 'pi/gemini-4-hydrogen', 'google')
-    expect(hydrogen?.provider).toBe('google')
-    expect(hydrogen?.api).toBe('google-generative-ai')
+    const lithium = resolvePiModel(registry, 'pi/gemini-4-lithium', 'google')
+    expect(lithium?.provider).toBe('google')
+    expect(lithium?.api).toBe('google-generative-ai')
 
     // Non-thinking dynamic model must not inherit transport's thinkingLevelMap
     const plain = resolvePiModel(registry, 'pi/gemini-4-plain', 'google')

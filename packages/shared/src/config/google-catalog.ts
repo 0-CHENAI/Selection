@@ -65,6 +65,7 @@ const GOOGLE_SDK_SUPPORTED_LEVELS: ReadonlySet<ThinkingLevel> = new Set([
   'low',
   'medium',
   'high',
+  'xhigh',
 ])
 
 export interface GoogleCatalogModel {
