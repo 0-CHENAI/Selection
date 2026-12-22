@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { InMemoryCredentialStore, InMemoryModelsStore } from '@earendil-works/pi-ai'
 import { resolveGoogleThinkingLevel, usesGoogleThinkingLevel } from '@earendil-works/pi-ai/api/google-shared'
 import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent'
-import { withGoogleModels } from '../../shared/src/config/google-catalog.ts'
+import { googleCatalogToModelDefinitions, withGoogleModels } from '../../shared/src/config/google-catalog.ts'
 import type { CustomEndpointModelPayload } from '../../shared/src/config/model-image-support.ts'
 import { resolvePiModel } from './model-resolution.ts'
 
@@ -88,5 +88,45 @@ describe('withGoogleModels dynamic native registration', () => {
     expect(argon?.maxTokens).toBe(65_536)
     expect(argon?.input).toEqual(['text'])
     expect(argon?.cost.input).toBeGreaterThan(0)
+  })
+
+  it('preserves xhigh thinking level when live AI Studio catalog definitions wrap Neon and Hydrogen', async () => {
+    const runtime = await ModelRuntime.create({
+      credentials: new InMemoryCredentialStore(),
+      modelsStore: new InMemoryModelsStore(),
+      modelsPath: null,
+      allowModelNetwork: false,
+    })
+
+    const liveDefs = googleCatalogToModelDefinitions([
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        description: 'Live Neon',
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+        reasoning: true,
+      },
+      {
+        id: 'gemini-4-hydrogen',
+        name: 'Gemini 4 Hydrogen',
+        description: 'Live Hydrogen',
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+        reasoning: true,
+      },
+    ])
+
+    const googleProvider = runtime.getProvider('google')!
+    runtime.registerNativeProvider(withGoogleModels(googleProvider, () => liveDefs))
+    const registry = new ModelRegistry(runtime)
+
+    const neon = resolvePiModel(registry, 'pi/gemini-4-neon', 'google')
+    expect(neon).toBeDefined()
+    expect(resolveGoogleThinkingLevel(neon!, 'xhigh')).toBe('xhigh')
+
+    const hydrogen = resolvePiModel(registry, 'pi/gemini-4-hydrogen', 'google')
+    expect(hydrogen).toBeDefined()
+    expect(resolveGoogleThinkingLevel(hydrogen!, 'xhigh')).toBe('xhigh')
   })
 })

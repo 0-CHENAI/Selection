@@ -97,14 +97,15 @@ describe('parseGoogleModelsPayload and sorting', () => {
       contextWindow: 1_048_576,
       maxTokens: 65_536,
       supportsThinking: true,
-      supportedThinkingLevels: ['low', 'medium', 'high'],
+      supportedThinkingLevels: ['low', 'medium', 'high', 'xhigh'],
     })
   })
 
-  it('infers Gemini 4 thinking levels as low/medium/high in fallbackThinkingCapability', () => {
-    expect(fallbackThinkingCapability('gemini-4-neon')?.levels).toEqual(['low', 'medium', 'high'])
+  it('infers Gemini 4 thinking levels in fallbackThinkingCapability', () => {
+    expect(fallbackThinkingCapability('gemini-4-neon')?.levels).toEqual(['low', 'medium', 'high', 'xhigh'])
     expect(fallbackThinkingCapability('gemini-4-carbon')?.levels).toEqual(['low', 'medium', 'high'])
-    expect(fallbackThinkingCapability('gemini-4-hydrogen')?.levels).toEqual(['low', 'medium', 'high'])
+    expect(fallbackThinkingCapability('gemini-4-hydrogen')?.levels).toEqual(['low', 'medium', 'high', 'xhigh'])
+    expect(fallbackThinkingCapability('gemini-helium')?.levels).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh'])
   })
 
   it('respects explicit thinking: false from Google API instead of falling back to thinking-enabled', () => {
