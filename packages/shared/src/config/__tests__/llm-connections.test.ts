@@ -170,7 +170,7 @@ describe('getDefaultModelForConnection', () => {
     const defaultModel = getDefaultModelForConnection('pi', 'google')
     const models = getDefaultModelsForConnection('pi', 'google')
     const modelIds = models.map(model => typeof model === 'string' ? model : model.id)
-    expect(defaultModel).toBe('pi/gemini-4-argon')
+    expect(defaultModel).toBe('pi/gemini-4-neon')
     expect(modelIds[0]).toBe(defaultModel)
     expect(defaultModel).not.toBe('pi/gemini-2.5-flash')
     expect(getMiniModel({

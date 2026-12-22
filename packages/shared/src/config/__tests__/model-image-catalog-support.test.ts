@@ -45,13 +45,13 @@ describe('Pi SDK catalog image support', () => {
   })
 
   it('lets a custom gateway skip a colliding built-in catalog text-only id', () => {
-    expect(lookupPiCatalogImageSupport('o3-mini')).toBe(false)
-    expect(resolveModelImageSupportFromCatalog({ modelId: 'pi/o3-mini' })).toMatchObject({
+    expect(lookupPiCatalogImageSupport('codestral-2508')).toBe(false)
+    expect(resolveModelImageSupportFromCatalog({ modelId: 'pi/codestral-2508' })).toMatchObject({
       supportsImages: false,
       source: 'catalog',
     })
     expect(resolveModelImageSupportFromCatalog({
-      modelId: 'pi/o3-mini',
+      modelId: 'pi/codestral-2508',
       allowCatalogLookup: false,
     })).toMatchObject({
       supportsImages: true,

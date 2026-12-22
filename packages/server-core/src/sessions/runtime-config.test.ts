@@ -194,23 +194,23 @@ describe('filterAttachmentsForModelInput', () => {
     const connection: LlmConnection = {
       ...baseCompat,
       customEndpoint: { api: 'openai-completions' },
-      models: ['o3-mini'],
+      models: ['codestral-2508'],
     }
-    const result = filterAttachmentsForModelInput([imageAttachment], connection, 'o3-mini')
+    const result = filterAttachmentsForModelInput([imageAttachment], connection, 'codestral-2508')
     expect(result.omittedImages).toHaveLength(0)
     expect(result.attachments).toEqual([imageAttachment])
   })
 
   it('soft-skips the same catalog id on a built-in Pi connection', () => {
     const connection: LlmConnection = {
-      slug: 'openai',
-      name: 'OpenAI',
+      slug: 'mistral',
+      name: 'Mistral',
       providerType: 'pi',
       authType: 'api_key',
       createdAt: 1,
-      models: ['o3-mini'],
+      models: ['codestral-2508'],
     }
-    const result = filterAttachmentsForModelInput([imageAttachment], connection, 'pi/o3-mini')
+    const result = filterAttachmentsForModelInput([imageAttachment], connection, 'pi/codestral-2508')
     expect(result.resolution?.source).toBe('catalog')
     expect(result.omittedImages).toEqual([imageAttachment])
   })

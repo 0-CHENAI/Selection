@@ -151,7 +151,7 @@ it.each(['oauth', 'api_key'] as const)('sends Kimi Code %s as Chat Completions B
     expect(header(request.headers, 'authorization')).toBe('Bearer kimi-access-token')
     expect(header(request.headers, 'x-api-key')).toBeUndefined()
     expect(header(request.headers, 'accept-encoding')).toBe('identity')
-    expect(header(request.headers, 'user-agent')).toMatch(/^pi\/1\.5\.0 \([^;]+; (?:bun|node)\/[^;]+; [^)]+\)$/)
+    expect(header(request.headers, 'user-agent')).toMatch(/^pi\/\d+\.\d+\.\d+ \([^;]+; (?:bun|node)\/[^;]+; [^)]+\)$/)
 
     const body = request.body as {
       model?: string
